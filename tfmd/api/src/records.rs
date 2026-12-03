@@ -629,11 +629,30 @@ fn patch_set(ctx: &mut Ctx, id: &[u8], fields: &Json, pre: &Pre, raw: bool, part
 
 
 pub fn create_record(ctx: &mut Ctx) -> ApiResult<Response> {
-    let fields = body_fields(&ctx.json_body()?, None)?;
+    let body = ctx.json_body()?;
+    let fields = body_fields(&body, None)?;
     let raw = ctx.raw_view()?;
     let (dbh, file) = (ctx.dbh()?.clone(), ctx.file()?.clone());
-    let name = format!("id:{}", file.ks);
     let pre = Pre { if_match: None, none_match_star: true };
+    // an id in the body is the record's id (as PUT's path is): it must keep the id rule, and a record that has it is never replaced (409)
+    if let Some(given) = body.get("id") {
+        let Json::Str(given) = given else {
+            return Err(ApiError::new(422, "record.bad_id", "A record id is a text of 1 to 4096 bytes and no control characters. Use another id.").with("pointer", jx::s("/id")));
+        };
+        let id = valid_write_id(given)?;
+        return match write_one(ctx, &id, &fields, raw, &pre, Kind::Put) {
+            Ok(w) => {
+                let loc = format!("/api/v1/dbs/{}/files/{}/records/{}", dbh.name, file.name, String::from_utf8_lossy(&id));
+                Ok(record_response(&w.shown, 201).header("Location", &loc))
+            }
+            Err(mut e) if &*e.code == "record.duplicate" => {
+                e.status = 409;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        };
+    }
+    let name = format!("id:{}", file.ks);
     for _ in 0..50 {
         let n = with_txn(ctx, |s, _| Ok(s.next_sequence(name.as_bytes())?))?;
         let id = n.to_string().into_bytes();

@@ -156,8 +156,13 @@ impl Vm {
 
     /// The grants in force (a definer's inside its subroutine, else the caller's) must allow this.
     pub(crate) fn need(&self, f: &FileVar, n: crate::Need) -> R<()> {
+        self.need_id(f, n, "")
+    }
+
+    /// As `need`, for the record `id` (a refused write is audited under that file and record).
+    pub(crate) fn need_id(&self, f: &FileVar, n: crate::Need, id: &str) -> R<()> {
         if let Some(a) = self.access_now() {
-            a.allow(&f.name, n).map_err(|why| Raise::fatal("sys.permission.denied", format!("File {}: {}", f.name, why)))?;
+            a.allow_id(&f.name, n, id).map_err(|why| Raise::fatal("sys.permission.denied", format!("File {}: {}", f.name, why)))?;
         }
         Ok(())
     }
@@ -312,7 +317,7 @@ impl Vm {
                 let f = self.file_of(&fv)?;
                 self.need(&f, crate::Need::Read)?;
                 if *lock > 0 {
-                    self.need(&f, crate::Need::Write)?;
+                    self.need_id(&f, crate::Need::Write, &id)?;
                 }
                 if self.db.is_none() {
                     return Err(no_db());
@@ -372,7 +377,7 @@ impl Vm {
                 let fv = self.pop()?;
                 let val = self.pop()?;
                 let f = self.file_of(&fv)?;
-                self.need(&f, crate::Need::Write)?;
+                self.need_id(&f, crate::Need::Write, &id)?;
                 if id.is_empty() {
                     return Err(Raise::new("sys.file.illegal_id", "Illegal record id: it is empty"));
                 }
@@ -415,7 +420,7 @@ impl Vm {
                 let id = self.pop_s()?;
                 let fv = self.pop()?;
                 let f = self.file_of(&fv)?;
-                self.need(&f, crate::Need::Delete)?;
+                self.need_id(&f, crate::Need::Delete, &id)?;
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.delete_waiting(f.ks, id.as_bytes()) {
                     Ok(()) => {
@@ -738,7 +743,7 @@ impl Vm {
                 };
                 let info = meta.info.clone();
                 let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some((*info).clone()) };
-                self.need(&fv, crate::Need::Write)?;
+                self.need_id(&fv, crate::Need::Write, to_id.as_deref().or(meta.id.as_deref()).unwrap_or(""))?;
                 let (id, creating) = match (&to_id, &meta.id) {
                     (Some(i), _) => (i.clone(), true),
                     (None, Some(i)) => (i.clone(), false),
@@ -797,7 +802,7 @@ impl Vm {
                 let id = self.pop_s()?;
                 let fname = self.pop_s()?;
                 let (info, fv) = self.file_named(&fname)?;
-                self.need(&fv, crate::Need::Delete)?;
+                self.need_id(&fv, crate::Need::Delete, &id)?;
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.read(info.keyspace, id.as_bytes()) {
                     Err(e) => return self.failed(e, Clauses::default()),

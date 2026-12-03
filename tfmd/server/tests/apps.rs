@@ -476,7 +476,8 @@ fn the_row_scope_holds_on_get_put_and_delete_by_id_and_in_lists_with_me_and_toda
     assert_eq!((r.status, r.code().as_str()), (422, "form.out_of_scope"), "{}", r.text());
     assert_eq!(fx.dev.get(&format!("{}/files/ORDERS/records/S1", DB)).status, 404, "nothing was written");
     let audit_after = fx.env.server.as_ref().unwrap().api().dbs.get("main").unwrap().unwrap().db.journals().audit.count();
-    assert_eq!(audit_before, audit_after, "no write, no trigger, no audit entry of a write: the journal did not grow");
+    // no write and no trigger - but each refused write leaves exactly its one entry (the audit trail of a refused write, 3 Dec 2026)
+    assert_eq!(audit_before + 2, audit_after, "the journal grew by the two refusals and nothing else");
     assert!(raw_json(&fx.dev, "O1").contains("user1"), "O1 stayed in the scope");
     let r = fx.user.put(&format!("{}/S1", recs("scoped")), &[("If-None-Match", "*")], r#"{"fields":{"status":"open","owner":"user1"}}"#);
     assert_eq!(r.status, 201, "inside the scope it is created: {}", r.text());

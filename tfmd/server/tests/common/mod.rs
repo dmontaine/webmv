@@ -6,6 +6,7 @@
 //! client that speaks to it over that socket.
 #![allow(dead_code)]
 
+pub mod browser;
 pub mod jschema;
 
 use auth::jx::Get;

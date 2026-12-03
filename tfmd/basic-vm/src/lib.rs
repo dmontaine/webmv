@@ -139,6 +139,10 @@ pub enum Need {
 pub trait Access: Send + Sync {
     /// `Err(reason)` refuses.
     fn allow(&self, file: &str, need: Need) -> Result<(), String>;
+    /// As `allow`, for an access to the record `id` of the file (the id is what a refusal's audit entry names).
+    fn allow_id(&self, file: &str, need: Need, _id: &str) -> Result<(), String> {
+        self.allow(file, need)
+    }
 }
 
 /// Why a program may not use the operating system.

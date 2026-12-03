@@ -547,10 +547,19 @@ fn call_inner(api: &Api, req: &Request, auth: &str, agent: &Agent, name: &str, a
         if !agent_writes::allowed(agent.token, name) {
             return None;
         }
-        return Some(match agent_writes::run(&c, agent, name, &Args { j: args }) {
+        let out = match agent_writes::run(&c, agent, name, &Args { j: args }) {
             Ok(o) => o,
             Err(m) => refused("mcp.invalid_arguments", &m),
-        });
+        };
+        // a refused attempt to write a record leaves its entry in the database's audit trail (never the fields that were refused)
+        if out.is_error && matches!(name, "put_record" | "delete_record") {
+            let code = json::parse(&out.text).ok().and_then(|j| j.str("code").map(str::to_string)).unwrap_or_else(|| "mcp.invalid_arguments".to_string());
+            if let Some(db) = args.str("db") {
+                let actor = format!("token {} ({})", agent.token.id, agent.user.name);
+                crate::refused::note_agent(api, db, &actor, &agent.addr, name, args.str("file").unwrap_or(""), args.str("id").unwrap_or(""), &code);
+            }
+        }
+        return Some(out);
     }
     let tool = TOOLS.iter().find(|t| t.name == name)?;
     let out = match run(&c, tool.name, &Args { j: args }) {

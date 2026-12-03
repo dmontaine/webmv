@@ -589,6 +589,24 @@ datetime is shown exactly as it is stored in the raw view and as `null` with its
 is read the same way, in either form (`WHERE ODATE >= "2026-04-09"` and `WHERE ODATE >= "20260409"` give the same rows), and a sort key,
 an index and a comparison are on the digits.
 
+### Unknown members, the id of a `POST`, and refused writes in the audit trail
+
+**Every route that takes a JSON body refuses a top-level member it does not take**: `400 request.invalid` with `member` (its name) and
+`pointer` (`/NAME`), and nothing is done. The members a route takes are the ones its request schema lists in `openapi.json`; a route
+with no request schema takes no member at all (`{}` is fine). The settings routes name the setting (`422 settings.invalid`), and
+`POST /mcp` answers in JSON-RPC form (an unknown member of the message, or of its `params`, is `-32600` / `-32602` with `data.member`).
+
+`POST /dbs/{db}/files/{file}/records` with an **`id`** in the body makes the record under that id, as `PUT` does: `409
+record.duplicate` when the record exists (it is never replaced), `422 record.bad_id` when the id breaks the id rule. Without an `id` the
+next sequential one is used.
+
+**A refused write leaves an entry.** Every refused attempt to write a record - a `403` on a `PUT`, an unknown member, a field the file or
+the form does not have, a stale precondition, a batch refused whole (an item of a batch that goes on has its own), an app write, an
+agent's `put_record`, a call or a job writing a file the person may not - is one entry in the database's audit trail
+(`GET /dbs/{db}/audit`): `outcome` `denied` (a `403`) or `failed`, `file` and `id` of the record, `code` `write.refused`, and `params`
+with `door` (`api`, `app`, `mcp`, `call`, `job`), `file`, `refusal` (the problem's code) and `status` (and `program` for a call or a job). The refused values are never in it.
+Refused reads are not audited.
+
 ### ETags and optimistic concurrency
 
 No lock is held between reading and saving. There is **one kind of ETag**: the keyed ETag of the record as the caller can see it (an
@@ -1222,8 +1240,8 @@ The answer: `items` (the records, as on the records route, each with its keyed `
   key in its order: `{"key","empty","count","ordinal","withheld","totals"}`, `ordinal` being the group's first row number; a withheld group hides its
   count and the ordinals of every group after it. At most 1000 groups (`422 table.too_many_breaks`).
 
-**`POST .../table/distinct`** `{"field","filters","q","limit"}` - the distinct values of one column with their counts ("pick from values"), inside
-the row scope and the given filters, as `items`; `limit` (a cap on how many values are looked at, not a page) default 100, largest 500; `capped` says
+**`POST .../table/distinct`** `{"field","filters","q","page_size"}` - the distinct values of one column with their counts ("pick from values"), inside
+the row scope and the given filters, as `items`; `page_size` (a cap on how many values are looked at, not a page) default 100, largest 1000; `capped` says
 there are more, `too_many` that the engine stopped.
 
 **The person's layout** - `GET`, `PUT` and `DELETE .../table/layout`: `{"columns":[field keys],"widths":{key: 48 to 1200},"frozen":0 to 5}` for
@@ -1725,7 +1743,7 @@ The table below is generated from the routing table that also serves the API and
 | `getReport` | `GET /api/v1/dbs/{db}/reports/{name}` | read | role developer or higher in the database | A report of the live deployment: its file and the parameters it asks for (its own and its saved query's). |
 | `runReport` | `POST /api/v1/dbs/{db}/reports/{name}/run` | read | role developer or higher in the database | Run a report as the caller, with the caller's grants (a field they may not read in clear shows ***), and answer the laid-out document: text/html (a page with a style and no script), text/csv, text/plain or application/pdf (format pdf: deflated, deterministic, inline). |
 | `defaultReport` | `GET /api/v1/dbs/{db}/files/{file}/report` | read | role developer or higher in the database | The generated list report of a file (the id first, a column for each field), run as the caller. |
-| `runSavedQuery` | `POST /api/v1/dbs/{db}/queries/{name}/run` | read | role developer or higher in the database | Run a saved query of the live deployment by name, with typed params and its fixed condition, as the caller (the rights of POST /query; a field they may not read in clear shows ***). Answered as POST /query answers; a held answer is paged by next. 404 query.not_found for an unknown name. |
+| `runSavedQuery` | `POST /api/v1/dbs/{db}/queries/{name}/run` | read | role developer or higher in the database | Run a saved query of the live deployment by name, with typed params and its fixed condition, as the caller (rights of POST /dbs/{db}/query; a field they may not read in clear shows ***). Answered as POST /dbs/{db}/query is; a held answer is paged by next. 404 query.not_found for an unknown name. |
 | `appGetReport` | `GET /api/v1/dbs/{db}/apps/{app}/reports/{name}` | read | role user or higher in the database | A report of the app's menu: its label, the form whose row scope limits it (scope_form) and the parameters it asks for. A report the app does not list is 404 report.not_found. |
 | `appRunReport` | `POST /api/v1/dbs/{db}/apps/{app}/reports/{name}/run` | read | role user or higher in the database | Run a report of the app's menu as the caller (their grants; masked fields masked; the scope_form's row scope added when the entry names one) and answer text/html, text/csv, text/plain or application/pdf. |
 | `printReport` | `POST /api/v1/dbs/{db}/reports/{name}/print` | create | role developer or higher in the database | Run a report as the caller (the same run as .../run: grants, masking, audit) and print its PDF on a printer the database names: {printer, copies, duplex, params}. Audited: who, report, printer, pages, never the content. 409 report.printing_off when no printer is named. |
@@ -1751,7 +1769,7 @@ The table below is generated from the routing table that also serves the API and
 | `appRunQuery` | `POST /api/v1/dbs/{db}/apps/{app}/queries/{query}/run` | read | role user or higher in the database | Run a saved query of the app with typed params, its fixed condition and the caller's grants; a large answer is held under a result id bound to this session. ?format=csv exports. |
 | `appResults` | `GET /api/v1/dbs/{db}/apps/{app}/results/{id}` | read | role user or higher in the database | A page of a held app query answer; another session's result id is 404. |
 | `appTableQuery` | `POST /api/v1/dbs/{db}/apps/{app}/forms/{form}/table` | read | role user or higher in the database | A page of the form's rows for the table control: sort, filters, q on visible, unmasked, unencrypted fields only. The count is exact up to the table_count_cap setting (the list is held: offset), capped above it (MAC'd cursor, seek) or unknown. Also ids, totals, break; see the API guide. |
-| `appTableDistinct` | `POST /api/v1/dbs/{db}/apps/{app}/forms/{form}/table/distinct` | read | role user or higher in the database | The distinct values of a column with their counts, inside the row scope and the given filters, at most `limit` (default 100, largest 500): `capped` says more exist, `too_many` that the engine stopped. A hidden, masked, encrypted or multivalued column is refused. |
+| `appTableDistinct` | `POST /api/v1/dbs/{db}/apps/{app}/forms/{form}/table/distinct` | read | role user or higher in the database | The distinct values of a column with their counts, inside the row scope and the given filters, at most `page_size` (default 100, largest 1000): `capped` says more exist, `too_many` that the engine stopped. A hidden, masked, encrypted or multivalued column is refused. |
 | `appTableHeld` | `GET /api/v1/dbs/{db}/apps/{app}/forms/{form}/table/held/{held}` | read | role user or higher in the database | A page of a held result (cursor and page_size, 1 to 500, 50 when left out); a held result belongs to the session that made it (404 table.held_gone otherwise, or when it expired after 15 minutes). |
 | `appTableRelease` | `DELETE /api/v1/dbs/{db}/apps/{app}/forms/{form}/table/held/{held}` | read | role user or higher in the database | Release a held result (its quota is per session). |
 | `appTableLayoutGet` | `GET /api/v1/dbs/{db}/apps/{app}/forms/{form}/table/layout` | read | role user or higher in the database | The person's own layout of this table (columns, widths, frozen leading columns), or null. |

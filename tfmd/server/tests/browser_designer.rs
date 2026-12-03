@@ -2,8 +2,8 @@
 // Licensed under the BSD 2-Clause License (SPDX-License-Identifier: BSD-2-Clause); the full text is in LICENSE.
 // Written in a clean room from a behavioural specification; contains no GPL or other copyleft code.
 
-//! The form designer in a real browser (W2b): headless Chrome driven over the DevTools protocol (the harness of `browser_studio.rs`,
-//! copied: a test file cannot share it without editing `common`), against a real server on a loopback port.  A developer opens a
+//! The form designer in a real browser (W2b): headless Chrome driven over the DevTools protocol (the shared harness, `common/browser.rs`),
+//! against a real server on a loopback port.  A developer opens a
 //! form of the project in the designer, drags a field from the palette, moves controls with the mouse and with the keyboard (Alt and
 //! the arrows), undoes and redoes, edits properties (the id checked as typed), sees the diagnostics at their controls and the changes
 //! as the server's diff, makes a fragment, previews at three widths in light and dark on a masked sample record, and saves a
@@ -15,168 +15,10 @@ mod common;
 use auth::jx::Get;
 use auth::Level;
 use common::*;
-use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
+use common::browser::{chrome_path, Browser};
 use text::json::{self, Json};
 
-fn chrome_path() -> Option<&'static str> {
-    ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].into_iter().find(|b| Command::new(b).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok())
-}
-
-struct Browser {
-    child: Child,
-    w: std::fs::File,
-    rx: Receiver<String>,
-    next: u64,
-    session: String,
-    pub events: Vec<Json>,
-    dir: PathBuf,
-    pressed: bool,
-}
-
 impl Browser {
-    fn launch(chrome: &str) -> Browser {
-        static LAUNCHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let dir = PathBuf::from(format!("/tmp/wmv-chrome-{}-{}-{}", std::process::id(), http::timefmt::now_ms(), LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (fin, fout) = (dir.join("in"), dir.join("out"));
-        for f in [&fin, &fout] {
-            assert!(Command::new("mkfifo").arg(f).status().unwrap().success());
-        }
-        let script = format!(
-            "exec {} --headless=new --no-sandbox --disable-gpu --no-first-run --disable-extensions --user-data-dir={} --remote-debugging-pipe about:blank 3<{} 4>{}",
-            chrome,
-            dir.join("profile").display(),
-            fin.display(),
-            fout.display()
-        );
-        let child = Command::new("sh").arg("-c").arg(script).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let w = std::fs::OpenOptions::new().write(true).open(&fin).unwrap();
-        let mut r = std::fs::File::open(&fout).unwrap();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 65536];
-            loop {
-                match r.read(&mut tmp) {
-                    Ok(0) | Err(_) => return,
-                    Ok(n) => {
-                        buf.extend_from_slice(&tmp[..n]);
-                        while let Some(i) = buf.iter().position(|&b| b == 0) {
-                            let msg: Vec<u8> = buf.drain(..=i).take(i).collect();
-                            if tx.send(String::from_utf8_lossy(&msg).into_owned()).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        let mut b = Browser { child, w, rx, next: 0, session: String::new(), events: Vec::new(), dir, pressed: false };
-        let t = b.call("Target.createTarget", "{\"url\":\"about:blank\"}", false);
-        let target = t.get("targetId").and_then(|x| match x { Json::Str(s) => Some(s.clone()), _ => None }).expect("a target");
-        let a = b.call("Target.attachToTarget", &format!("{{\"targetId\":\"{}\",\"flatten\":true}}", target), false);
-        b.session = a.str("sessionId").expect("a session").to_string();
-        for d in ["Page.enable", "Runtime.enable", "Log.enable"] {
-            b.call(d, "{}", true);
-        }
-        b
-    }
-
-    fn call(&mut self, method: &str, params: &str, in_session: bool) -> Json {
-        self.next += 1;
-        let id = self.next;
-        let sess = if in_session { format!(",\"sessionId\":\"{}\"", self.session) } else { String::new() };
-        let msg = format!("{{\"id\":{},\"method\":\"{}\",\"params\":{}{}}}", id, method, params, sess);
-        self.w.write_all(msg.as_bytes()).unwrap();
-        self.w.write_all(&[0]).unwrap();
-        let t0 = Instant::now();
-        loop {
-            let m = self.rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("no answer to {} after {:?}", method, t0.elapsed()));
-            let j = json::parse(&m).unwrap();
-            if j.num("id") == Some(id) {
-                if let Some(e) = j.get("error") {
-                    panic!("{} failed: {}", method, e.to_text());
-                }
-                return j.get("result").cloned().unwrap_or(Json::Null);
-            }
-            self.events.push(j);
-        }
-    }
-
-    fn eval(&mut self, expr: &str) -> Json {
-        let params = format!("{{\"expression\":{},\"awaitPromise\":true,\"returnByValue\":true}}", Json::Str(expr.to_string()).to_text());
-        let r = self.call("Runtime.evaluate", &params, true);
-        if let Some(d) = r.get("exceptionDetails") {
-            panic!("the page script failed: {}\nexpression: {}", d.to_text(), expr);
-        }
-        r.get("result").and_then(|x| x.get("value")).cloned().unwrap_or(Json::Null)
-    }
-
-    fn eval_str(&mut self, expr: &str) -> String {
-        match self.eval(expr) {
-            Json::Str(s) => s,
-            other => other.to_text(),
-        }
-    }
-
-    fn wait_for(&mut self, cond: &str, what: &str) {
-        let t0 = Instant::now();
-        loop {
-            if matches!(self.eval(&format!("(() => {{ try {{ return Boolean({}); }} catch (e) {{ return false; }} }})()", cond)), Json::Bool(true)) {
-                return;
-            }
-            if t0.elapsed() > Duration::from_secs(15) {
-                let page = self.eval_str("(() => { try { return location.href + ' | ' + document.body.innerText.slice(0, 900) + ' | main: ' + document.getElementById('main').outerHTML.slice(0, 600); } catch (e) { return '(no page)'; } })()");
-                let bad = self.problems();
-                panic!("waited 15 s for {} ({}); the page shows: {}; problems: {:?}", what, cond, page, bad);
-            }
-            std::thread::sleep(Duration::from_millis(60));
-        }
-    }
-
-    fn navigate(&mut self, url: &str) {
-        let target = Json::Str(url.to_string()).to_text();
-        self.eval(&format!("(() => {{ try {{ if (location.href.split('#')[0] !== {}.split('#')[0]) document.documentElement.dataset.ready = 'false'; }} catch (e) {{}} return true; }})()", target));
-        self.call("Page.navigate", &format!("{{\"url\":{}}}", Json::Str(url.to_string()).to_text()), true);
-        self.wait_for("document.documentElement.dataset.ready === 'true'", "the console to start");
-        self.install();
-    }
-
-    fn install(&mut self) {
-        self.eval(
-            r#"window.T = {
-  el(s) { const e = document.querySelector(s); if (!e) throw new Error('nothing matches ' + s + ' on: ' + document.body.innerText.slice(0, 300)); return e; },
-  set(s, v) { const e = this.el(s); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); return true; },
-  click(s) { this.el(s).click(); return true; },
-  text(s) { const e = document.querySelector(s); return e ? e.textContent : null; },
-  ids() { return [...document.querySelectorAll('#fd-tree li[data-control]')].map((x) => x.dataset.control).join(','); },
-  rect(s) { const r = this.el(s).getBoundingClientRect(); return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height }); },
-}; true"#,
-        );
-    }
-
-    fn set(&mut self, sel: &str, v: &str) {
-        self.eval(&format!("T.set({}, {})", Json::Str(sel.into()).to_text(), Json::Str(v.into()).to_text()));
-    }
-    fn click(&mut self, sel: &str) {
-        self.eval(&format!("T.click({})", Json::Str(sel.into()).to_text()));
-    }
-    fn text(&mut self, sel: &str) -> String {
-        self.eval_str(&format!("T.text({}) ?? ''", Json::Str(sel.into()).to_text()))
-    }
-    fn wait_sel(&mut self, sel: &str) {
-        self.wait_for(&format!("document.querySelector({})", Json::Str(sel.into()).to_text()), sel);
-    }
-    fn goto(&mut self, hash: &str) {
-        self.eval(&format!("location.hash = {}; true", Json::Str(hash.into()).to_text()));
-    }
-    fn count(&mut self, sel: &str) -> usize {
-        self.eval_str(&format!("String(document.querySelectorAll({}).length)", Json::Str(sel.into()).to_text())).parse().unwrap()
-    }
     fn ids(&mut self) -> String {
         self.eval_str("T.ids()")
     }
@@ -218,37 +60,6 @@ impl Browser {
         }
         self.mouse("mouseReleased", x, y);
         self.pressed = false;
-    }
-
-    fn problems(&mut self) -> Vec<String> {
-        while let Ok(m) = self.rx.try_recv() {
-            self.events.push(json::parse(&m).unwrap());
-        }
-        let mut out = Vec::new();
-        for e in &self.events {
-            let method = e.str("method").unwrap_or("");
-            let text = e.to_text();
-            let bad = method == "Runtime.exceptionThrown"
-                || (method == "Runtime.consoleAPICalled" && e.get("params").and_then(|p| p.str("type")) == Some("error"))
-                || (method == "Log.entryAdded" && e.get("params").and_then(|p| p.get("entry")).and_then(|x| x.str("level")) == Some("error"));
-            if bad && !text.contains("Failed to load resource") {
-                out.push(text);
-            }
-        }
-        out
-    }
-}
-
-impl Drop for Browser {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        for _ in 0..10 {
-            if std::fs::remove_dir_all(&self.dir).is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
     }
 }
 

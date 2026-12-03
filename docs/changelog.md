@@ -6,6 +6,41 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Fixes (3 Dec 2026)
+
+**Fixed:** every command that opens the data folder (`wmv dump`, `wmv query`, `wmv db migrate`, `wmv user list` ...) used to rename a
+database made under the first name (`NAME.tfmd` -> `NAME.wmv`) without a word in the audit trail unless it opened the system database -
+old: renamed silently; new: exactly one `db.data_file_renamed` entry per renamed database in the SYSTEM audit trail, none in the
+database's own, none when nothing was renamed, never two for one rename. **Fixed:** `POST /dbs/{db}/queries/{name}/run` only reads, but
+the OpenAPI document declared `Idempotency-Key` on it - old: declared; new: not (a POST that only looks takes no key). **Fixed:** the
+summary of that route named `POST /query`, which is not a route - old: `POST /query`; new: `POST /dbs/{db}/query`. **Fixed:** `wmv basic
+explain --help` (and `-h`) answered "unknown code" - old: unknown code; new: `usage: wmv basic explain CODE`, exit 0, as every `wmv
+basic` subcommand answers `--help`.
+
+## Security fixes: the unknown member, the formula in BASIC, the command line's guard, the refused write (3 Dec 2026)
+
+Four rules, each made in one place so every door follows it. **Security fix:** a program run as a person (a call, a job) that read a
+record and then a computed field whose formula follows a ref (or a same-key member) to a file that person may not read used to get the
+value - old: shown; new: reading that field raises `sys.permission.denied` (the BASIC form of `403`, naming the field and the file;
+over HTTP a call answers `403 permission.denied`, reason `grant`, with `basic_code`), never the value. **Security fix:** a JSON body
+whose top-level member the route does not take used to be accepted with that member ignored - and the write still happened - on about
+fifty routes (change password, users, tokens, grants, catalog changes, files, deployments, jobs, a batch's top level, app records and
+tables, call, sign-in, elevate, second factor, `/mcp`'s message and params ...) - old: ignored; new: `400 request.invalid` naming the
+member (`member`, `pointer`), nothing done; the settings routes keep `422 settings.invalid`, `/mcp` answers its own JSON-RPC error. A
+route takes the members its request schema in the OpenAPI document lists, so a route added later is covered the day it is added; a route
+with no request schema takes none. **Changed:** `POST /dbs/{db}/files/{file}/records` with an `id` in the body used to ignore it and
+make record `1` - old: ignored; new: the record is made under that id (as `PUT` does), `409 record.duplicate` when it exists, `422
+record.bad_id` when it breaks the id rule. **Security fix:** the command line's `wmv catalog drop`, `retype --apply` and `computed` with
+the server stopped used to change fields and formulas the live deployment uses - old: changed; new: refused `catalog.breaks_live`
+exactly as the API's catalog change is, naming everything (a drop that a live query uses **and** a formula reads is ONE refusal; before,
+the formula's `catalog.invalid` came first and hid the live uses), nothing changed. **Security fix:** a refused write left no entry in
+the audit trail - old: none; new: every refused write of a record - a `403` on a `PUT`, an unknown member, a field not on the form, a
+batch refused whole (or each refused item of one that goes on), an app write, an agent's `put_record` or `delete_record`, a call or job
+writing a file the person may not - leaves exactly one entry in the database's audit trail: who, the door (`api`, `app`, `mcp`,
+`call`, `job`), the file and record, the refusal's `code` (`write.refused`; its `params.refusal` is the problem code), outcome `denied`
+for a `403` and `failed` for another refusal; never the refused values. A stale write (`412 record.conflict`) keeps the entry it always
+had. Refused reads are not audited.
+
 ## Files that share a key: same-key sets (2 Dec 2026)
 
 New, and one old behaviour made strict. **New:** the catalog's **same-key set** - two or more files whose records correspond one to one,

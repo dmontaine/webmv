@@ -292,6 +292,13 @@ impl Vm {
     fn computed_answer(&mut self, meta: &Arc<RecMeta>, text_: &str, name: &str) -> R<(String, bool)> {
         let id = meta.id.clone().unwrap_or_default();
         let d = self.db.as_ref().ok_or_else(no_db)?;
+        // the same rule as a query and a record read: a computed field whose formula reads, through a ref or a same-key member, a file the
+        // run's person may not read is not theirs to see - the named exception, never the value
+        if let Some(a) = self.access_now() {
+            if let Some((target, step)) = d.catalog.computed_unreadable(&meta.info.name, name, &|n| a.allow(n, crate::Need::Read).is_ok()) {
+                return Err(Raise::fatal("sys.permission.denied", format!("The computed field {} of {} reads the file {} through {}, which you may not read: ask an administrator for the read right on it", name, meta.info.name, target, step)));
+            }
+        }
         match d.catalog.computed_member(&meta.info.name, &id, text_, name) {
             Some(Ok(a)) => Ok(a),
             Some(Err(e)) => Err(Raise::new("field.computed", format!("{} is computed and could not be worked out: {}", name, e))),

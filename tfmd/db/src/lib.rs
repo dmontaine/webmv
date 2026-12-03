@@ -21,6 +21,7 @@ pub mod moverec;
 pub mod recovery;
 pub mod recoveryin;
 pub mod rekey;
+pub mod renamed;
 pub mod sealedkit;
 pub mod share;
 mod verifymove;
@@ -243,6 +244,7 @@ impl Paths {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(&self.data).is_ok() => return Ok(false),
             Err(e) => return Err(format!("{} could not be renamed to {}: {}", old.display(), self.data.display(), master::reason(&e))),
         }
+        renamed::note(&self.base);
         for side in ["-wal", "-shm"] {
             let (mut from, mut to): (OsString, OsString) = (old.as_os_str().to_owned(), self.data.as_os_str().to_owned());
             from.push(side);
@@ -636,7 +638,9 @@ impl Database {
         }
         // the rename writes NOTHING into this database (a command that is then refused leaves its files byte for byte); the move is
         // audited once in the SYSTEM journal by whoever holds the system database (`System::open`, the directory pass)
-        let _ = renamed;
+        if renamed {
+            self::renamed::note_key(base, master);
+        }
         if data_id.is_none() {
             let mut b = store::Batch::new();
             b.put(ks::DB_ID, DB_ID_KEY, db.keyfile.db_id.as_bytes());

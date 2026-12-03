@@ -95,6 +95,13 @@ impl CatalogView for catalog::Catalog {
         Some(Ok(PartnerRef { file: target, key, by_id: r.by.is_none(), index }))
     }
 
+    fn computed_unreadable(&self, file: &str, name: &str, readable: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
+        let st = self.state();
+        let m = st.file(file).ok().flatten()?;
+        let f = m.def.as_ref()?.field(name).filter(|f| f.is_virtual())?;
+        catalog::computed::first_unreadable(&st, &m.row.name, f, readable)
+    }
+
     fn computed_member(&self, file: &str, id: &str, record: &str, name: &str) -> Option<Result<(String, bool), String>> {
         let st = self.state();
         let m = st.file(file).ok().flatten()?;

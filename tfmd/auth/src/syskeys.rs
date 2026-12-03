@@ -142,6 +142,18 @@ impl System {
         let note = Note::new("db.data_file_renamed", text).s("database", name);
         self.audit_note(actor, "local", Action::KeyEvent, Outcome::Success, name, &note)
     }
+
+    /// Writes ONE system audit entry for each rename of a data file in this system's directory that has not been audited yet
+    /// (`db::renamed`: noted by the one place a rename is made).  Nothing renamed, nothing written; a rename is never written twice.
+    /// Returns the names audited.
+    pub fn audit_renamed(&self) -> Result<Vec<String>, String> {
+        let mut done = Vec::new();
+        for r in db::renamed::take_in(&self.dir) {
+            self.audit_data_file_renamed(&r.name, "wmv (start)")?;
+            done.push(r.name);
+        }
+        Ok(done)
+    }
 }
 
 #[cfg(test)]

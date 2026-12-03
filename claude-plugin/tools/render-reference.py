@@ -1,5 +1,5 @@
 # WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
-# Licensed under CC BY-SA 4.0 (the plugin's text, like WebMV's documentation).
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0) - the plugin's text, like WebMV's documentation.
 # Written in a clean room from a behavioural specification; contains no GPL or other copyleft code.
 #
 # Renders the compiler's machine-readable BASIC reference (JSON, on standard input) as the Markdown file

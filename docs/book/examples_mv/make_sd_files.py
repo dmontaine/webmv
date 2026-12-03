@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (c) Donald Montaine. Licensed under CC BY-SA 4.0.
+# WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0), like WebMV's documentation.
 #
 # Chapter 18: builds the small SD files of the old bicycle-shop application.
 #

@@ -247,6 +247,15 @@ fn dashboard_runs(a: &AppCtx, query: &str) -> bool {
     })
 }
 
+/// The file a form of the live version is over (for the audit entry of a refused write: the form's file is a fact of the version, not a
+/// right of the person).
+pub(crate) fn form_file(dbh: &DbHandle, form: &str) -> Option<String> {
+    let st = dbh.catalog_state().ok()?;
+    let loaded = dbh.programs.current(&dbh.db, st.version).ok()?;
+    let j = frozen_forms(&loaded).into_iter().find(|f| f.str("name") == Some(form))?;
+    ff_of_json(&j).map(|ff| ff.file)
+}
+
 /// A form of the app, with the file's catalog row, for a caller who may read the file.
 pub(crate) fn open_form(a: &AppCtx, form: &str) -> ApiResult<(FF, FileInfo)> {
     let no = || ApiError::new(404, "form.not_found", "There is no such form in this app. Read the app to see its forms.");
@@ -1591,6 +1600,10 @@ pub fn batch_records(ctx: &mut Ctx) -> ApiResult<Response> {
             } else {
                 with_txn(ctx, |s, lm| locked(s, lm, info.ks, &o.id, wait, |s| write_core(ctx, &a, &ff, &info, s, &o.id, &o.body, &o.pre, false)))
             };
+            // each refused row of a batch that goes on leaves its own entry
+            if let Err(e) = &r {
+                crate::refused::note_item(ctx, &a.dbh, "app", &info.name, &s(&o.id), false, e);
+            }
             results.push(item(i, &r, &o.id));
         }
     }

@@ -205,6 +205,12 @@ pub trait CatalogView: Send + Sync {
     fn computed_member(&self, _file: &str, _id: &str, _record: &str, _name: &str) -> Option<Result<(String, bool), String>> {
         None
     }
+    /// The first file, other than its own, that the formula of computed member `name` of `file` reads through a ref or a same-key
+    /// member and that `readable` refuses: `(the file, the name followed to it)`.  None when every file it reads is readable (or this
+    /// catalog has no formulas).  A formula is read with the rights of whoever reads its answer.
+    fn computed_unreadable(&self, _file: &str, _name: &str, _readable: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
+        None
+    }
     /// The same-key member `name` of a set the file `file` belongs to, for its record `id` (stored text `record`): where its partner is
     /// (round C-SK).  None when this catalog has no same-key sets; an error is a sentence.
     fn partner_ref(&self, _file: &str, _name: &str, _id: &str, _record: &str) -> Option<Result<PartnerRef, String>> {

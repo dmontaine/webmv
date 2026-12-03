@@ -254,17 +254,11 @@ impl System {
     /// configuration is for repair): nothing is ever silently mapped.
     pub fn open(dir: &Path, master: &SecretKey, cfg: Config) -> Result<System, String> {
         let base = base_path(dir, crate::SYSTEM_NAME);
-        // a system database still under the product's first name (`system.tfmd`) is renamed by this open; the move is audited once,
-        // here, in the system journal (the other databases' renames are audited by the directory pass, `db::adopt_dir`)
-        let adopting = {
-            let p = db::Paths::of(&base);
-            std::fs::symlink_metadata(&p.data).is_err() && std::fs::symlink_metadata(p.old_data()).is_ok()
-        };
+        // a system database still under the product's first name (`system.tfmd`) is renamed by this open, and so may any other database
+        // of this directory be; each rename is noted (`db::renamed`) and audited once, here, in the system journal
         let db = Database::open(&base, master).map_err(|e| format!("system database: {}", e))?;
         let sys = System::assemble(db, dir, master, cfg)?;
-        if adopting {
-            sys.audit_data_file_renamed(crate::SYSTEM_NAME, "wmv (start)")?;
-        }
+        sys.audit_renamed()?;
         sys.register_recovery_k();
         if !sys.cfg.repair {
             sys.verify_stored()?;

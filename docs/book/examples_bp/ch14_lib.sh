@@ -1,3 +1,5 @@
+# WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0), like WebMV's documentation.
 # Chapters 14 and 16: small helpers for the examples. Run from a chapter's folder that holds data/ (and the one-time password
 # ShopPass-4711-xx for every person). The examples need `jq`.
 

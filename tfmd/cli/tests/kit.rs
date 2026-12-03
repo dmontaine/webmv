@@ -233,6 +233,62 @@ fn the_adopt_writes_one_system_entry_each_and_nothing_into_the_database_even_whe
     assert!(moved.iter().any(|t| t.contains("renamed from system.tfmd to system.wmv")) && moved.iter().any(|t| t.contains("renamed from main.tfmd to main.wmv")), "{:?}", moved);
 }
 
+fn old_names(e: &Env) {
+    for n in ["main", "shop", "system"] {
+        std::fs::rename(e.data().join(format!("{}.wmv", n)), e.data().join(format!("{}.tfmd", n))).unwrap();
+    }
+}
+
+fn renamed_entries(e: &Env) -> Vec<String> {
+    let mut v: Vec<String> = e.audit().into_iter().filter(|(c, _)| c == "db.data_file_renamed").map(|(_, t)| t).collect();
+    v.sort();
+    v
+}
+
+fn all_chains_verify(e: &Env) {
+    for n in ["main", "shop", "system"] {
+        let (c, out, err) = e.run(&["audit", "verify", "--db", n]);
+        assert_eq!(c, 0, "audit verify {}: {}{}", n, out, err);
+    }
+}
+
+/// Every command that opens the data folder audits what it renamed: `wmv user list` and `wmv dump` each write ONE system entry for each of the
+/// three databases (the system database's included), none into the databases' own trails, none on a second open.
+#[test]
+fn every_command_that_opens_the_data_folder_audits_its_renames_once() {
+    for command in ["user list", "dump"] {
+        let e = Env::new();
+        assert_eq!(e.run(&["db", "create", "shop"]).0, 0);
+        old_names(&e);
+        let (c, err) = if command == "dump" {
+            let o = Command::new(BIN).args(["dump", "--catalog", "--key-file"]).arg(e.key()).arg(e.data().join("main")).current_dir(&e.root).output().unwrap();
+            (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned())
+        } else {
+            let (c, _, err) = e.run(&["user", "list"]);
+            (c, err)
+        };
+        assert_eq!(c, 0, "{}: {}", command, err);
+        // `user list` adopts the whole folder; `dump` adopts only the database it opens (and the system database, to audit it)
+        let expect: &[&str] = if command == "dump" { &["main", "system"] } else { &["main", "shop", "system"] };
+        for n in expect {
+            assert!(e.data().join(format!("{}.wmv", n)).is_file() && !e.data().join(format!("{}.tfmd", n)).exists(), "{} renamed by {}: {}", n, command, err);
+        }
+        let moved = renamed_entries(&e);
+        assert_eq!(moved.len(), expect.len(), "{}: {:?}", command, moved);
+        for n in expect {
+            assert_eq!(moved.iter().filter(|t| t.contains(&format!("renamed from {}.tfmd to {}.wmv", n, n))).count(), 1, "{} {:?}", n, moved);
+        }
+        if command == "user list" {
+            all_chains_verify(&e);
+        }
+        // a second open adds nothing new for what was done; the rest is adopted by `user list`, once each
+        let (c, _, err) = e.run(&["user", "list"]);
+        assert_eq!(c, 0, "{}", err);
+        assert_eq!(renamed_entries(&e).len(), 3);
+        all_chains_verify(&e);
+    }
+}
+
 /// `n` characters in a row of `secret` (or more) in `text`: part of a key leaked.
 fn holds_a_run_of(text: &str, secret: &str, n: usize) -> bool {
     let t = text.to_ascii_uppercase();

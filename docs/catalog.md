@@ -461,6 +461,14 @@ integrity.violation: cannot delete CUSTOMERS C1001: referred to by ORDERS O1 (fi
 
 ## Changing a definition
 
+**The command line is guarded as the API is.** With the server stopped, `wmv catalog drop`, `retype --apply`, `computed` (redefining a
+formula), `natural` and the rest change the catalog through the same guard as `POST /dbs/{db}/catalog/changes`: a change the **live
+deployment** uses (a form, a saved query, a report, a dashboard that names the field) is refused, `catalog.breaks_live`, naming every
+use, and nothing is changed. A drop that would also leave a formula unable to compile names that formula in the same refusal, with the
+live uses - you learn everything at once, not one thing at a time. Redefining a computed field may change its type too
+(`wmv catalog computed FILE NAME --formula ... --type T`, or `type` on the API's change): a new type in the same family (one number
+type for another) goes through, and a type out of its family is refused with `catalog.breaks_live` when anything live uses the field.
+
 - `wmv catalog retype FILE FIELD TYPE --db DB` **reports first** and changes nothing until you add `--apply`:
 
   ```

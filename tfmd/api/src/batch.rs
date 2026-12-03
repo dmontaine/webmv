@@ -43,6 +43,10 @@ pub fn batch(ctx: &mut Ctx) -> ApiResult<Response> {
             match one {
                 Ok(d) => results.push(result_of(i, &d[0])),
                 Err(e) => {
+                    // each refused item of a batch that goes on leaves its own entry (an atomic batch refused whole leaves one for the whole)
+                    if let Ok(dbh) = ctx.dbh() {
+                        crate::refused::note_item(ctx, dbh, "api", item.str("file").unwrap_or(""), item.str("id").unwrap_or(""), item.str("op") == Some("delete"), &e);
+                    }
                     let e = if e.extra.iter().any(|(k, _)| k == "pointer") { e } else { crate::records::at(i, e) };
                     results.push(jx::obj(vec![("index", jx::n(i as u64)), ("ok", jx::b(false)), ("status", jx::n(e.status as u64)), ("problem", e.problem_json(Some(&ctx.req_id)))]));
                 }

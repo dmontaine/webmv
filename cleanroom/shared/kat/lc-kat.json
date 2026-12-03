@@ -1,0 +1,3493 @@
+{
+ "_about": "Known answers of the LC round (locales and world currencies), derived by make-lc-kat.py from the pinned Unicode CLDR 49.0.0 JSON and the names table cleanroom/shared/lc-locales-currencies-names.md (rows named in each case). READABLE BY IMPLEMENTERS. `locale` null = no `locale =` (formats.locale, delivered en-US); `baseline` = today's EN answer (L30). Text escapes: U+00A0 no-break space, U+202F narrow no-break space, U+2212 minus. Parse `expect` null = does not convert.",
+ "_cldr": {
+  "version": "49.0.0",
+  "sha256": {
+   "cldr-core-49.0.0.tgz": "085b1c7d83f00692505c79d575c21eea89534466eb3e70b455688851a45c87bc",
+   "cldr-numbers-full-49.0.0.tgz": "753da9481ac5c0d0566a23ab89c3945d7e4cb1dae6f6d5a87c0329a8640e7593",
+   "cldr-dates-full-49.0.0.tgz": "3e194fae3317cfceb1548a223f849407d4f97c827015c1280ddd981eca4214a6",
+   "cldr-localenames-full-49.0.0.tgz": "d00bafb534848f142b3645d6046be81a1094fb00e809cd2c519f5e031198ba11"
+  }
+ },
+ "format": [
+  {
+   "id": "base-date.short",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "baseline": true,
+   "expect": "11/23/2026"
+  },
+  {
+   "id": "base-date.long",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.long",
+   "options": {},
+   "baseline": true,
+   "expect": "November 23, 2026"
+  },
+  {
+   "id": "base-date.iso",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.iso",
+   "options": {},
+   "baseline": true,
+   "expect": "2026-11-23"
+  },
+  {
+   "id": "base-time.short-15:05",
+   "rows": [
+    "L30",
+    "L31",
+    "L12"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "baseline": true,
+   "expect": "3:05 PM"
+  },
+  {
+   "id": "base-time.short-00:30",
+   "rows": [
+    "L30",
+    "L31",
+    "L12"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "00:30:00",
+   "format": "time.short",
+   "options": {},
+   "baseline": true,
+   "expect": "12:30 AM"
+  },
+  {
+   "id": "base-time.short-12:05",
+   "rows": [
+    "L30",
+    "L31",
+    "L12"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "12:05:00",
+   "format": "time.short",
+   "options": {},
+   "baseline": true,
+   "expect": "12:05 PM"
+  },
+  {
+   "id": "base-time.short-09:07",
+   "rows": [
+    "L30",
+    "L31",
+    "L12"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "09:07:00",
+   "format": "time.short",
+   "options": {},
+   "baseline": true,
+   "expect": "9:07 AM"
+  },
+  {
+   "id": "base-time.iso",
+   "rows": [
+    "L30",
+    "L14"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.iso",
+   "options": {},
+   "baseline": true,
+   "expect": "15:05:00"
+  },
+  {
+   "id": "base-datetime.short",
+   "rows": [
+    "L30",
+    "L31",
+    "L13"
+   ],
+   "locale": null,
+   "type": "datetime",
+   "value": "2026-11-23T15:05:00",
+   "format": "datetime.short",
+   "options": {},
+   "baseline": true,
+   "expect": "11/23/2026 3:05 PM"
+  },
+  {
+   "id": "base-datetime.iso",
+   "rows": [
+    "L30",
+    "L14"
+   ],
+   "locale": null,
+   "type": "datetime",
+   "value": "2026-11-23T15:05:00",
+   "format": "datetime.iso",
+   "options": {},
+   "baseline": true,
+   "expect": "2026-11-23T15:05:00"
+  },
+  {
+   "id": "base-mmmm-1",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-01-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "January"
+  },
+  {
+   "id": "base-mmm-1",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-01-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Jan"
+  },
+  {
+   "id": "base-mmmm-2",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-02-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "February"
+  },
+  {
+   "id": "base-mmm-2",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-02-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Feb"
+  },
+  {
+   "id": "base-mmmm-3",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-03-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "March"
+  },
+  {
+   "id": "base-mmm-3",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-03-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Mar"
+  },
+  {
+   "id": "base-mmmm-4",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-04-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "April"
+  },
+  {
+   "id": "base-mmm-4",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-04-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Apr"
+  },
+  {
+   "id": "base-mmmm-5",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-05-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "May"
+  },
+  {
+   "id": "base-mmm-5",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-05-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "May"
+  },
+  {
+   "id": "base-mmmm-6",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-06-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "June"
+  },
+  {
+   "id": "base-mmm-6",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-06-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Jun"
+  },
+  {
+   "id": "base-mmmm-7",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-07-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "July"
+  },
+  {
+   "id": "base-mmm-7",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-07-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Jul"
+  },
+  {
+   "id": "base-mmmm-8",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-08-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "August"
+  },
+  {
+   "id": "base-mmm-8",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-08-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Aug"
+  },
+  {
+   "id": "base-mmmm-9",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-09-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "September"
+  },
+  {
+   "id": "base-mmm-9",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-09-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Sep"
+  },
+  {
+   "id": "base-mmmm-10",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-10-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "October"
+  },
+  {
+   "id": "base-mmm-10",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-10-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Oct"
+  },
+  {
+   "id": "base-mmmm-11",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "November"
+  },
+  {
+   "id": "base-mmm-11",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Nov"
+  },
+  {
+   "id": "base-mmmm-12",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-12-15",
+   "format": "mmmm",
+   "options": {},
+   "baseline": true,
+   "expect": "December"
+  },
+  {
+   "id": "base-mmm-12",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-12-15",
+   "format": "mmm",
+   "options": {},
+   "baseline": true,
+   "expect": "Dec"
+  },
+  {
+   "id": "base-dddd-22",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-22",
+   "format": "dddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Sunday"
+  },
+  {
+   "id": "base-ddd-22",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-22",
+   "format": "ddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Sun"
+  },
+  {
+   "id": "base-dddd-23",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "dddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Monday"
+  },
+  {
+   "id": "base-ddd-23",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "ddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Mon"
+  },
+  {
+   "id": "base-dddd-24",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-24",
+   "format": "dddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Tuesday"
+  },
+  {
+   "id": "base-ddd-24",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-24",
+   "format": "ddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Tue"
+  },
+  {
+   "id": "base-dddd-25",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-25",
+   "format": "dddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Wednesday"
+  },
+  {
+   "id": "base-ddd-25",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-25",
+   "format": "ddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Wed"
+  },
+  {
+   "id": "base-dddd-26",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-26",
+   "format": "dddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Thursday"
+  },
+  {
+   "id": "base-ddd-26",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-26",
+   "format": "ddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Thu"
+  },
+  {
+   "id": "base-dddd-27",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-27",
+   "format": "dddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Friday"
+  },
+  {
+   "id": "base-ddd-27",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-27",
+   "format": "ddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Fri"
+  },
+  {
+   "id": "base-dddd-28",
+   "rows": [
+    "L30",
+    "L31"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-28",
+   "format": "dddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Saturday"
+  },
+  {
+   "id": "base-ddd-28",
+   "rows": [
+    "L30",
+    "L31",
+    "L7a"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-28",
+   "format": "ddd",
+   "options": {},
+   "baseline": true,
+   "expect": "Sat"
+  },
+  {
+   "id": "base-pattern-long",
+   "rows": [
+    "L30"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "dddd d mmmm yyyy",
+   "options": {},
+   "baseline": true,
+   "expect": "Monday 23 November 2026"
+  },
+  {
+   "id": "base-money",
+   "rows": [
+    "L30",
+    "L15"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "baseline": true,
+   "expect": "$1,234.50"
+  },
+  {
+   "id": "base-money-E1",
+   "rows": [
+    "L30",
+    "M3",
+    "E1"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "123.4567",
+   "format": "money",
+   "options": {
+    "decimals": 4
+   },
+   "baseline": true,
+   "expect": "$123.4567"
+  },
+  {
+   "id": "base-money-E1b",
+   "rows": [
+    "L30",
+    "M3",
+    "E1"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "123.4567",
+   "format": "money",
+   "options": {},
+   "baseline": true,
+   "expect": "$123.46"
+  },
+  {
+   "id": "base-money-neg",
+   "rows": [
+    "L30",
+    "M5"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {},
+   "baseline": true,
+   "expect": "-$1,234.50"
+  },
+  {
+   "id": "base-money-paren",
+   "rows": [
+    "L30",
+    "M5",
+    "E8"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {
+    "negative": "parentheses"
+   },
+   "baseline": true,
+   "expect": "($1,234.50)"
+  },
+  {
+   "id": "base-number",
+   "rows": [
+    "L30",
+    "L16"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "number",
+   "options": {},
+   "baseline": true,
+   "expect": "1,234.5"
+  },
+  {
+   "id": "base-percent",
+   "rows": [
+    "L30",
+    "L16"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "0.255",
+   "format": "percent",
+   "options": {},
+   "baseline": true,
+   "expect": "25.5%"
+  },
+  {
+   "id": "base-percent-half",
+   "rows": [
+    "L30",
+    "L16"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "0.5",
+   "format": "percent",
+   "options": {},
+   "baseline": true,
+   "expect": "50%"
+  },
+  {
+   "id": "base-money-round",
+   "rows": [
+    "L30",
+    "M3"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "0.125",
+   "format": "money",
+   "options": {},
+   "baseline": true,
+   "expect": "$0.13"
+  },
+  {
+   "id": "base-money-round-neg",
+   "rows": [
+    "L30",
+    "M3"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "-0.125",
+   "format": "money",
+   "options": {},
+   "baseline": true,
+   "expect": "-$0.13"
+  },
+  {
+   "id": "base-hh-mi",
+   "rows": [
+    "L30",
+    "T1"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "15:05:00",
+   "format": "hh:mi",
+   "options": {},
+   "baseline": true,
+   "expect": "15:05"
+  },
+  {
+   "id": "enUS-date.short",
+   "rows": [
+    "L6",
+    "L10"
+   ],
+   "locale": "en-US",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "11/23/2026"
+  },
+  {
+   "id": "enUS-time.short",
+   "rows": [
+    "L6",
+    "L12"
+   ],
+   "locale": "en-US",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "expect": "3:05 PM"
+  },
+  {
+   "id": "enUS-money",
+   "rows": [
+    "L6",
+    "L15"
+   ],
+   "locale": "en-US",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "$1,234.50"
+  },
+  {
+   "id": "enUS-case",
+   "rows": [
+    "L1"
+   ],
+   "locale": "EN-us",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "$1,234.50"
+  },
+  {
+   "id": "enGB-date.short",
+   "rows": [
+    "L10",
+    "E9"
+   ],
+   "locale": "en-GB",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "23/11/2026"
+  },
+  {
+   "id": "enGB-date.long",
+   "rows": [
+    "L11"
+   ],
+   "locale": "en-GB",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.long",
+   "options": {},
+   "expect": "23 November 2026"
+  },
+  {
+   "id": "enGB-time.short",
+   "rows": [
+    "L12"
+   ],
+   "locale": "en-GB",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "expect": "15:05"
+  },
+  {
+   "id": "enGB-datetime.short",
+   "rows": [
+    "L13"
+   ],
+   "locale": "en-GB",
+   "type": "datetime",
+   "value": "2026-11-23T15:05:00",
+   "format": "datetime.short",
+   "options": {},
+   "expect": "23/11/2026 15:05"
+  },
+  {
+   "id": "enGB-money",
+   "rows": [
+    "L15"
+   ],
+   "locale": "en-GB",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "\u00a31,234.50"
+  },
+  {
+   "id": "enGB-money-neg",
+   "rows": [
+    "M5"
+   ],
+   "locale": "en-GB",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "-\u00a31,234.50"
+  },
+  {
+   "id": "enGB-mmm-sep",
+   "rows": [
+    "L7a"
+   ],
+   "locale": "en-GB",
+   "type": "date",
+   "value": "2026-09-15",
+   "format": "mmm",
+   "options": {},
+   "expect": "Sept"
+  },
+  {
+   "id": "enGB-usd",
+   "rows": [
+    "M2"
+   ],
+   "locale": "en-GB",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "USD"
+   },
+   "expect": "US$1,234.50"
+  },
+  {
+   "id": "enIN-money-E5",
+   "rows": [
+    "L7",
+    "E5"
+   ],
+   "locale": "en-IN",
+   "type": "number",
+   "value": "1234567",
+   "format": "money",
+   "options": {},
+   "expect": "\u20b912,34,567.00"
+  },
+  {
+   "id": "enIN-number",
+   "rows": [
+    "L7",
+    "L16"
+   ],
+   "locale": "en-IN",
+   "type": "number",
+   "value": "1234567.5",
+   "format": "number",
+   "options": {},
+   "expect": "12,34,567.5"
+  },
+  {
+   "id": "enIN-time.short",
+   "rows": [
+    "L12",
+    "6a-2"
+   ],
+   "locale": "en-IN",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "note": "CLDR 49's abbreviated en-IN marker is `PM` (`pm` is only its alt-variant; Deno's older ICU writes `pm`) - clarification 2: the pinned CLDR is the reference",
+   "expect": "3:05 PM"
+  },
+  {
+   "id": "deDE-eur-E2",
+   "rows": [
+    "M2",
+    "L8",
+    "E2"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "EUR"
+   },
+   "expect": "1.234,50\u00a0\u20ac"
+  },
+  {
+   "id": "deDE-money-own",
+   "rows": [
+    "L15"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "1.234,50\u00a0\u20ac"
+  },
+  {
+   "id": "deDE-date.short-E9",
+   "rows": [
+    "L10",
+    "E9"
+   ],
+   "locale": "de-DE",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "23.11.2026"
+  },
+  {
+   "id": "deDE-date.long",
+   "rows": [
+    "L11"
+   ],
+   "locale": "de-DE",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.long",
+   "options": {},
+   "expect": "23. November 2026"
+  },
+  {
+   "id": "deDE-time.short",
+   "rows": [
+    "L12"
+   ],
+   "locale": "de-DE",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "expect": "15:05"
+  },
+  {
+   "id": "deDE-percent",
+   "rows": [
+    "L16"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "0.255",
+   "format": "percent",
+   "options": {},
+   "expect": "25,5\u00a0%"
+  },
+  {
+   "id": "deDE-number",
+   "rows": [
+    "L7",
+    "L16"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "1234.5",
+   "format": "number",
+   "options": {},
+   "expect": "1.234,5"
+  },
+  {
+   "id": "deDE-mmm",
+   "rows": [
+    "L7a"
+   ],
+   "locale": "de-DE",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "mmm",
+   "options": {},
+   "expect": "Nov."
+  },
+  {
+   "id": "deDE-ddd",
+   "rows": [
+    "L7a"
+   ],
+   "locale": "de-DE",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "ddd",
+   "options": {},
+   "expect": "Mo."
+  },
+  {
+   "id": "deDE-money-neg",
+   "rows": [
+    "M5"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "-1.234,50\u00a0\u20ac"
+  },
+  {
+   "id": "deDE-money-paren",
+   "rows": [
+    "M5"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {
+    "negative": "parentheses"
+   },
+   "expect": "(1.234,50\u00a0\u20ac)"
+  },
+  {
+   "id": "deDE-fill",
+   "rows": [
+    "M8"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "12.5",
+   "format": "money",
+   "options": {
+    "fill": "0",
+    "width": 9
+   },
+   "expect": "0012,50\u00a0\u20ac"
+  },
+  {
+   "id": "deDE-dem",
+   "rows": [
+    "M2",
+    "M1"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "DEM"
+   },
+   "expect": "1.234,50\u00a0DM"
+  },
+  {
+   "id": "deDE-T5",
+   "rows": [
+    "T5"
+   ],
+   "locale": "de-DE",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "dd \"am\" mmmm",
+   "options": {},
+   "expect": "23 am November"
+  },
+  {
+   "id": "deCH-own-E4",
+   "rows": [
+    "L15",
+    "E4"
+   ],
+   "locale": "de-CH",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "note": "CLDR 49's de-CH group mark is ASCII `'` (U+0027; Deno's older ICU U+2019) - E4 as corrected by clarification 9",
+   "expect": "CHF\u00a01'234.50"
+  },
+  {
+   "id": "deCH-neg",
+   "rows": [
+    "M5"
+   ],
+   "locale": "de-CH",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "CHF-1'234.50"
+  },
+  {
+   "id": "deCH-number",
+   "rows": [
+    "L7"
+   ],
+   "locale": "de-CH",
+   "type": "number",
+   "value": "1234.5",
+   "format": "number",
+   "options": {},
+   "expect": "1'234.5"
+  },
+  {
+   "id": "deCH-percent",
+   "rows": [
+    "L16"
+   ],
+   "locale": "de-CH",
+   "type": "number",
+   "value": "0.255",
+   "format": "percent",
+   "options": {},
+   "expect": "25.5%"
+  },
+  {
+   "id": "deDE-case",
+   "rows": [
+    "L1"
+   ],
+   "locale": "DE-de",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "1.234,50\u00a0\u20ac"
+  },
+  {
+   "id": "frFR-eur-E3",
+   "rows": [
+    "M2",
+    "L8",
+    "E3"
+   ],
+   "locale": "fr-FR",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "EUR"
+   },
+   "expect": "1\u202f234,50\u00a0\u20ac"
+  },
+  {
+   "id": "frFR-number",
+   "rows": [
+    "L8",
+    "L16"
+   ],
+   "locale": "fr-FR",
+   "type": "number",
+   "value": "1234.5",
+   "format": "number",
+   "options": {},
+   "expect": "1\u202f234,5"
+  },
+  {
+   "id": "frFR-percent",
+   "rows": [
+    "L16"
+   ],
+   "locale": "fr-FR",
+   "type": "number",
+   "value": "0.255",
+   "format": "percent",
+   "options": {},
+   "expect": "25,5\u00a0%"
+  },
+  {
+   "id": "frFR-date.short",
+   "rows": [
+    "L10"
+   ],
+   "locale": "fr-FR",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "23/11/2026"
+  },
+  {
+   "id": "frFR-time.short",
+   "rows": [
+    "L12"
+   ],
+   "locale": "fr-FR",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "expect": "15:05"
+  },
+  {
+   "id": "frFR-mmm",
+   "rows": [
+    "L7a"
+   ],
+   "locale": "fr-FR",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "mmm",
+   "options": {},
+   "expect": "nov."
+  },
+  {
+   "id": "frFR-usd",
+   "rows": [
+    "M2"
+   ],
+   "locale": "fr-FR",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "USD"
+   },
+   "expect": "1\u202f234,50\u00a0$US"
+  },
+  {
+   "id": "frJP-money",
+   "rows": [
+    "L3",
+    "L15"
+   ],
+   "locale": "fr-JP",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "1\u202f235\u00a0JPY"
+  },
+  {
+   "id": "frJP-date.short",
+   "rows": [
+    "L3",
+    "L10"
+   ],
+   "locale": "fr-JP",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "23/11/2026"
+  },
+  {
+   "id": "nlNL-neg-E8",
+   "rows": [
+    "M5",
+    "E8"
+   ],
+   "locale": "nl-NL",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {
+    "currency": "EUR"
+   },
+   "expect": "\u20ac\u00a0-1.234,50"
+  },
+  {
+   "id": "nlNL-pos",
+   "rows": [
+    "M2"
+   ],
+   "locale": "nl-NL",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "\u20ac\u00a01.234,50"
+  },
+  {
+   "id": "nlNL-paren",
+   "rows": [
+    "M5"
+   ],
+   "locale": "nl-NL",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {
+    "negative": "parentheses"
+   },
+   "expect": "(\u20ac\u00a01.234,50)"
+  },
+  {
+   "id": "nlNL-date.short",
+   "rows": [
+    "L10"
+   ],
+   "locale": "nl-NL",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "23-11-2026"
+  },
+  {
+   "id": "jaJP-date.short-E9",
+   "rows": [
+    "L10",
+    "E9"
+   ],
+   "locale": "ja-JP",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "2026/11/23"
+  },
+  {
+   "id": "jaJP-date.long",
+   "rows": [
+    "L11"
+   ],
+   "locale": "ja-JP",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.long",
+   "options": {},
+   "expect": "2026\u5e7411\u670823\u65e5"
+  },
+  {
+   "id": "jaJP-money-E6",
+   "rows": [
+    "L15",
+    "M3",
+    "E6"
+   ],
+   "locale": "ja-JP",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "\uffe51,235"
+  },
+  {
+   "id": "jaJP-time.short",
+   "rows": [
+    "L12"
+   ],
+   "locale": "ja-JP",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "expect": "15:05"
+  },
+  {
+   "id": "jaJP-am",
+   "rows": [
+    "T1"
+   ],
+   "locale": "ja-JP",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "amh:mi",
+   "options": {},
+   "expect": "\u5348\u5f8c3:05"
+  },
+  {
+   "id": "svSE-neg",
+   "rows": [
+    "L7",
+    "M5"
+   ],
+   "locale": "sv-SE",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "\u22121\u00a0234,50\u00a0kr"
+  },
+  {
+   "id": "svSE-number-neg",
+   "rows": [
+    "L7"
+   ],
+   "locale": "sv-SE",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "number",
+   "options": {},
+   "expect": "\u22121\u00a0234,5"
+  },
+  {
+   "id": "svSE-date.short",
+   "rows": [
+    "L10"
+   ],
+   "locale": "sv-SE",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "2026-11-23"
+  },
+  {
+   "id": "fiFI-date.short",
+   "rows": [
+    "L10"
+   ],
+   "locale": "fi-FI",
+   "type": "date",
+   "value": "2026-02-01",
+   "format": "date.short",
+   "options": {},
+   "expect": "01.02.2026"
+  },
+  {
+   "id": "fiFI-time.short",
+   "rows": [
+    "L12"
+   ],
+   "locale": "fi-FI",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "expect": "15.05"
+  },
+  {
+   "id": "fiFI-number-neg",
+   "rows": [
+    "L7"
+   ],
+   "locale": "fi-FI",
+   "type": "number",
+   "value": "-1234.5",
+   "format": "number",
+   "options": {},
+   "expect": "\u22121\u00a0234,5"
+  },
+  {
+   "id": "pt-money",
+   "rows": [
+    "L15"
+   ],
+   "locale": "pt",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "expect": "R$\u00a01.234,50"
+  },
+  {
+   "id": "pt-date.long",
+   "rows": [
+    "L11",
+    "L31a"
+   ],
+   "locale": "pt",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.long",
+   "options": {},
+   "expect": "23 de novembro de 2026"
+  },
+  {
+   "id": "es419-usd",
+   "rows": [
+    "M2"
+   ],
+   "locale": "es-419",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "USD"
+   },
+   "expect": "USD\u00a01,234.50"
+  },
+  {
+   "id": "es419-date.short",
+   "rows": [
+    "L10"
+   ],
+   "locale": "es-419",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "23/11/2026"
+  },
+  {
+   "id": "es419-time.short",
+   "rows": [
+    "L12"
+   ],
+   "locale": "es-419",
+   "type": "time",
+   "value": "15:05:00",
+   "format": "time.short",
+   "options": {},
+   "expect": "3:05 p.m."
+  },
+  {
+   "id": "en001-eur",
+   "rows": [
+    "L15",
+    "M1"
+   ],
+   "locale": "en-001",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "EUR"
+   },
+   "expect": "\u20ac1,234.50"
+  },
+  {
+   "id": "ruRU-mmmm-sa",
+   "rows": [
+    "L7a"
+   ],
+   "locale": "ru-RU",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "mmmm",
+   "options": {},
+   "expect": "\u043d\u043e\u044f\u0431\u0440\u044c"
+  },
+  {
+   "id": "ruRU-mmmm-fmt",
+   "rows": [
+    "L7a"
+   ],
+   "locale": "ru-RU",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "d mmmm",
+   "options": {},
+   "expect": "23 \u043d\u043e\u044f\u0431\u0440\u044f"
+  },
+  {
+   "id": "enUS-jpy-E6",
+   "rows": [
+    "M2",
+    "M3",
+    "E6"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "JPY"
+   },
+   "expect": "\u00a51,235"
+  },
+  {
+   "id": "enUS-jpy-round",
+   "rows": [
+    "M3"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "2.5",
+   "format": "money",
+   "options": {
+    "currency": "JPY"
+   },
+   "expect": "\u00a53"
+  },
+  {
+   "id": "enUS-bhd-E7",
+   "rows": [
+    "M2",
+    "M3",
+    "E7"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "BHD"
+   },
+   "expect": "BHD\u00a01,234.500"
+  },
+  {
+   "id": "enUS-dem",
+   "rows": [
+    "M2",
+    "M1"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "DEM"
+   },
+   "expect": "DEM\u00a01,234.50"
+  },
+  {
+   "id": "enUS-eur",
+   "rows": [
+    "M2"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "EUR"
+   },
+   "expect": "\u20ac1,234.50"
+  },
+  {
+   "id": "enUS-eur-lower",
+   "rows": [
+    "M1"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "eur"
+   },
+   "expect": "\u20ac1,234.50"
+  },
+  {
+   "id": "enUS-code",
+   "rows": [
+    "M4"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "USD",
+    "currency_display": "code"
+   },
+   "expect": "USD\u00a01,234.50"
+  },
+  {
+   "id": "enUS-false",
+   "rows": [
+    "M1"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": false
+   },
+   "expect": "1,234.50"
+  },
+  {
+   "id": "enUS-true",
+   "rows": [
+    "M1"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": true
+   },
+   "expect": "$1,234.50"
+  },
+  {
+   "id": "enCA-usd",
+   "rows": [
+    "M2"
+   ],
+   "locale": "en-CA",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "USD"
+   },
+   "expect": "US$1,234.50"
+  },
+  {
+   "id": "enCA-usd-narrow",
+   "rows": [
+    "M4"
+   ],
+   "locale": "en-CA",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {
+    "currency": "USD",
+    "currency_display": "narrow"
+   },
+   "expect": "$1,234.50"
+  },
+  {
+   "id": "enUS-fill",
+   "rows": [
+    "M8"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "12.5",
+   "format": "money",
+   "options": {
+    "fill": "0",
+    "width": 8
+   },
+   "expect": "$0012.50"
+  },
+  {
+   "id": "enUS-fill-neg",
+   "rows": [
+    "M8"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "-12.5",
+   "format": "money",
+   "options": {
+    "fill": "0",
+    "width": 9
+   },
+   "expect": "-$0012.50"
+  },
+  {
+   "id": "cat-amt0",
+   "rows": [
+    "M10",
+    "M14"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1235",
+   "format": "money",
+   "options": {
+    "currency": "USD",
+    "decimals": 2
+   },
+   "note": "a number(0) field with currency USD: places max(0, 2) = 2",
+   "expect": "$1,235.00"
+  },
+  {
+   "id": "cat-amt4",
+   "rows": [
+    "M10",
+    "M14"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "123.4567",
+   "format": "money",
+   "options": {
+    "currency": "USD",
+    "decimals": 4
+   },
+   "note": "a number(4) field with currency USD: places max(4, 2) = 4",
+   "expect": "$123.4567"
+  },
+  {
+   "id": "cat-bhd",
+   "rows": [
+    "M10",
+    "M14"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.50",
+   "format": "money",
+   "options": {
+    "currency": "BHD",
+    "decimals": 3
+   },
+   "note": "a number(2) field with currency BHD: places max(2, 3) = 3",
+   "expect": "BHD\u00a01,234.500"
+  },
+  {
+   "id": "cat-line-eur",
+   "rows": [
+    "M11"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "10.00",
+   "format": "money",
+   "options": {
+    "currency": "EUR",
+    "decimals": 2
+   },
+   "expect": "\u20ac10.00"
+  },
+  {
+   "id": "cat-line-usd",
+   "rows": [
+    "M11"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "20.00",
+   "format": "money",
+   "options": {
+    "currency": "USD",
+    "decimals": 2
+   },
+   "expect": "$20.00"
+  },
+  {
+   "id": "m15-eur",
+   "rows": [
+    "M15"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1200.00",
+   "format": "money",
+   "options": {
+    "currency": "EUR",
+    "currency_display": "code"
+   },
+   "expect": "EUR\u00a01,200.00"
+  },
+  {
+   "id": "m15-usd",
+   "rows": [
+    "M15"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "300.00",
+   "format": "money",
+   "options": {
+    "currency": "USD",
+    "currency_display": "code"
+   },
+   "expect": "USD\u00a0300.00"
+  },
+  {
+   "id": "m15-one",
+   "rows": [
+    "M15"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1200.00",
+   "format": "money",
+   "options": {
+    "currency": "EUR"
+   },
+   "expect": "\u20ac1,200.00"
+  },
+  {
+   "id": "deCH-date.short",
+   "rows": [
+    "L10",
+    "R2"
+   ],
+   "locale": "de-CH",
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "date.short",
+   "options": {},
+   "expect": "23.11.2026"
+  },
+  {
+   "id": "T1-h-am-15:05",
+   "rows": [
+    "T1",
+    "E10"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "15:05:00",
+   "format": "h:mi am",
+   "options": {},
+   "expect": "3:05 PM"
+  },
+  {
+   "id": "T1-h-am-00:30",
+   "rows": [
+    "T1",
+    "E10"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "00:30:00",
+   "format": "h:mi am",
+   "options": {},
+   "expect": "12:30 AM"
+  },
+  {
+   "id": "T1-h-am-12:05",
+   "rows": [
+    "T1",
+    "E10"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "12:05:00",
+   "format": "h:mi am",
+   "options": {},
+   "expect": "12:05 PM"
+  },
+  {
+   "id": "T1-hh-am-09",
+   "rows": [
+    "T1"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "09:05:00",
+   "format": "hh:mi am",
+   "options": {},
+   "expect": "09:05 AM"
+  },
+  {
+   "id": "T1-upper-AM",
+   "rows": [
+    "T1"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "15:05:00",
+   "format": "h:mi AM",
+   "options": {},
+   "expect": "3:05 PM"
+  },
+  {
+   "id": "T1-ss-am",
+   "rows": [
+    "T1",
+    "T6"
+   ],
+   "locale": null,
+   "type": "time",
+   "value": "15:05:00",
+   "format": "hh:mi:ssam",
+   "options": {},
+   "expect": "03:05:00PM"
+  },
+  {
+   "id": "T5-quote",
+   "rows": [
+    "T5",
+    "6a-17"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "d \"x\"\"y\" mmmm",
+   "options": {},
+   "expect": "23 x\"y November"
+  },
+  {
+   "id": "T5-empty",
+   "rows": [
+    "T5",
+    "6a-17"
+   ],
+   "locale": null,
+   "type": "date",
+   "value": "2026-11-23",
+   "format": "d \"\"mmmm",
+   "options": {},
+   "expect": "23 November"
+  },
+  {
+   "id": "plain-2",
+   "rows": [
+    "9",
+    "M11",
+    "6a-6"
+   ],
+   "locale": null,
+   "type": "number",
+   "value": "1234.50",
+   "format": "number",
+   "options": {
+    "decimals": 2
+   },
+   "expect": "1,234.50"
+  },
+  {
+   "id": "q11-usd-de",
+   "rows": [
+    "M10",
+    "6a-11"
+   ],
+   "locale": "de-DE",
+   "type": "number",
+   "value": "1234.50",
+   "format": "money",
+   "options": {
+    "currency": "USD"
+   },
+   "note": "a field with catalog currency USD formatted 'money' in de-DE with no currency =: the field's USD",
+   "expect": "1.234,50\u00a0$"
+  }
+ ],
+ "errors": [
+  {
+   "id": "es419-money-none",
+   "rows": [
+    "L15"
+   ],
+   "locale": "es-419",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "error": "format.currency"
+  },
+  {
+   "id": "en001-money-none",
+   "rows": [
+    "L15"
+   ],
+   "locale": "en-001",
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "options": {},
+   "error": "format.currency"
+  },
+  {
+   "id": "err-percent-currency",
+   "rows": [
+    "M9"
+   ],
+   "computed": {
+    "currency": "EUR"
+   },
+   "type": "number",
+   "value": "0.5",
+   "format": "percent",
+   "error": "format.currency"
+  },
+  {
+   "id": "err-unknown-code",
+   "rows": [
+    "M1"
+   ],
+   "computed": {
+    "currency": "QQQ"
+   },
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "error": "format.currency"
+  },
+  {
+   "id": "err-locale-region",
+   "rows": [
+    "L3"
+   ],
+   "computed": {
+    "locale": "en-QQ"
+   },
+   "type": "number",
+   "value": "1",
+   "format": "number",
+   "error": "locale.unknown"
+  },
+  {
+   "id": "err-locale-language",
+   "rows": [
+    "L3"
+   ],
+   "computed": {
+    "locale": "qx"
+   },
+   "type": "number",
+   "value": "1",
+   "format": "number",
+   "error": "locale.unknown"
+  },
+  {
+   "id": "err-locale-underscore",
+   "rows": [
+    "L1"
+   ],
+   "computed": {
+    "locale": "en_US"
+   },
+   "type": "number",
+   "value": "1",
+   "format": "number",
+   "error": "locale.unknown",
+   "names": "en-US"
+  },
+  {
+   "id": "err-locale-extension",
+   "rows": [
+    "L1"
+   ],
+   "computed": {
+    "locale": "en-US-u-nu-thai"
+   },
+   "type": "number",
+   "value": "1",
+   "format": "number",
+   "error": "locale.unknown"
+  },
+  {
+   "id": "err-money-no-currency",
+   "rows": [
+    "L15",
+    "6a-18"
+   ],
+   "computed": {
+    "locale": "es-419"
+   },
+   "type": "number",
+   "value": "1234.5",
+   "format": "money",
+   "error": "format.currency"
+  },
+  {
+   "id": "err-locale-long",
+   "rows": [
+    "L1",
+    "9"
+   ],
+   "computed": {
+    "locale": "en-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "type": "number",
+   "value": "1",
+   "format": "number",
+   "error": "locale.unknown"
+  }
+ ],
+ "parse": [
+  {
+   "id": "p-base-money",
+   "rows": [
+    "L30",
+    "M6"
+   ],
+   "locale": null,
+   "text": "$1,234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50",
+   "made_from": "base-money"
+  },
+  {
+   "id": "p-base-noround",
+   "rows": [
+    "L30",
+    "M6"
+   ],
+   "locale": null,
+   "text": "$1,234.567",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": null,
+   "pair": "p-base-money"
+  },
+  {
+   "id": "p-base-date-E12",
+   "rows": [
+    "L30",
+    "L5",
+    "E12"
+   ],
+   "locale": null,
+   "text": "03/04/2026",
+   "kind": "date",
+   "format": null,
+   "options": {},
+   "expect": "2026-03-04"
+  },
+  {
+   "id": "p-enGB-date",
+   "rows": [
+    "L6",
+    "L5"
+   ],
+   "locale": "en-GB",
+   "text": "03/04/2026",
+   "kind": "date",
+   "format": null,
+   "options": {},
+   "expect": "2026-04-03"
+  },
+  {
+   "id": "p-enIN-E5",
+   "rows": [
+    "M6",
+    "E5"
+   ],
+   "locale": "en-IN",
+   "text": "\u20b912,34,567.00",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234567.00",
+   "made_from": "enIN-money-E5"
+  },
+  {
+   "id": "p-enIN-threes",
+   "rows": [
+    "M6"
+   ],
+   "locale": "en-IN",
+   "text": "\u20b91,234,567.00",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234567.00"
+  },
+  {
+   "id": "p-deDE-E11",
+   "rows": [
+    "M6",
+    "E11"
+   ],
+   "locale": "de-DE",
+   "text": "1.234,50\u00a0\u20ac",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50",
+   "made_from": "deDE-eur-E2"
+  },
+  {
+   "id": "p-deDE-dollar-E11",
+   "rows": [
+    "M6",
+    "E11"
+   ],
+   "locale": "de-DE",
+   "text": "$1,234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": null,
+   "pair": "p-deDE-E11"
+  },
+  {
+   "id": "p-deDE-number",
+   "rows": [
+    "M6"
+   ],
+   "locale": "de-DE",
+   "text": "1.234,5",
+   "kind": "number(1)",
+   "format": null,
+   "options": {},
+   "expect": "1234.5"
+  },
+  {
+   "id": "p-deDE-nomarks",
+   "rows": [
+    "M6"
+   ],
+   "locale": "de-DE",
+   "text": "1234,50\u00a0\u20ac",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50"
+  },
+  {
+   "id": "p-frFR-202f",
+   "rows": [
+    "M6",
+    "L8"
+   ],
+   "locale": "fr-FR",
+   "text": "1\u202f234,50\u00a0\u20ac",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50",
+   "made_from": "frFR-eur-E3"
+  },
+  {
+   "id": "p-frFR-00a0",
+   "rows": [
+    "M6"
+   ],
+   "locale": "fr-FR",
+   "text": "1\u00a0234,50\u00a0\u20ac",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50"
+  },
+  {
+   "id": "p-frFR-space",
+   "rows": [
+    "M6"
+   ],
+   "locale": "fr-FR",
+   "text": "1 234,50 \u20ac",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50"
+  },
+  {
+   "id": "p-deCH-apos",
+   "rows": [
+    "M6"
+   ],
+   "locale": "de-CH",
+   "text": "CHF\u00a01'234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50",
+   "made_from": "deCH-own-E4"
+  },
+  {
+   "id": "p-deCH-2019",
+   "rows": [
+    "M6",
+    "6a-9"
+   ],
+   "locale": "de-CH",
+   "text": "CHF\u00a01\u2019234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50"
+  },
+  {
+   "id": "p-svSE-2212",
+   "rows": [
+    "M6"
+   ],
+   "locale": "sv-SE",
+   "text": "\u22121\u00a0234,50\u00a0kr",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "-1234.50",
+   "made_from": "svSE-neg"
+  },
+  {
+   "id": "p-svSE-hyphen",
+   "rows": [
+    "M6"
+   ],
+   "locale": "sv-SE",
+   "text": "-1\u00a0234,50\u00a0kr",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "-1234.50"
+  },
+  {
+   "id": "p-paren",
+   "rows": [
+    "M6"
+   ],
+   "locale": null,
+   "text": "($1,234.50)",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "-1234.50",
+   "made_from": "base-money-paren"
+  },
+  {
+   "id": "p-code",
+   "rows": [
+    "M6",
+    "M4"
+   ],
+   "locale": null,
+   "text": "USD\u00a01,234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": "1234.50",
+   "made_from": "enUS-code"
+  },
+  {
+   "id": "p-enCA-narrow",
+   "rows": [
+    "M6"
+   ],
+   "locale": "en-CA",
+   "text": "$1,234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {
+    "currency": "USD"
+   },
+   "expect": "1234.50",
+   "made_from": "enCA-usd-narrow"
+  },
+  {
+   "id": "p-enCA-symbol",
+   "rows": [
+    "M6"
+   ],
+   "locale": "en-CA",
+   "text": "US$1,234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {
+    "currency": "USD"
+   },
+   "expect": "1234.50",
+   "made_from": "enCA-usd"
+  },
+  {
+   "id": "p-eur-in-force",
+   "rows": [
+    "M6"
+   ],
+   "locale": null,
+   "text": "\u20ac1,234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {
+    "currency": "EUR"
+   },
+   "expect": "1234.50",
+   "made_from": "enUS-eur"
+  },
+  {
+   "id": "p-other-symbol",
+   "rows": [
+    "M6",
+    "M7"
+   ],
+   "locale": null,
+   "text": "\u20ac1,234.50",
+   "kind": "number(2)",
+   "format": "money",
+   "options": {},
+   "expect": null,
+   "pair": "p-eur-in-force"
+  },
+  {
+   "id": "p-deDE-date",
+   "rows": [
+    "L6"
+   ],
+   "locale": "de-DE",
+   "text": "23.11.2026",
+   "kind": "date",
+   "format": null,
+   "options": {},
+   "expect": "2026-11-23",
+   "made_from": "deDE-date.short-E9"
+  },
+  {
+   "id": "p-jaJP-date",
+   "rows": [
+    "L6"
+   ],
+   "locale": "ja-JP",
+   "text": "2026/11/23",
+   "kind": "date",
+   "format": null,
+   "options": {},
+   "expect": "2026-11-23",
+   "made_from": "jaJP-date.short-E9"
+  },
+  {
+   "id": "p-T2-pm",
+   "rows": [
+    "T2"
+   ],
+   "locale": null,
+   "text": "3:05 pm",
+   "kind": "time",
+   "format": "h:mi am",
+   "options": {},
+   "expect": "15:05:00"
+  },
+  {
+   "id": "p-T2-PM",
+   "rows": [
+    "T2"
+   ],
+   "locale": null,
+   "text": "3:05 PM",
+   "kind": "time",
+   "format": "h:mi am",
+   "options": {},
+   "expect": "15:05:00",
+   "made_from": "T1-h-am-15:05"
+  },
+  {
+   "id": "p-T2-p.m.",
+   "rows": [
+    "T2"
+   ],
+   "locale": null,
+   "text": "3:05 p.m.",
+   "kind": "time",
+   "format": "h:mi am",
+   "options": {},
+   "expect": "15:05:00"
+  },
+  {
+   "id": "p-T2-12am",
+   "rows": [
+    "T2"
+   ],
+   "locale": null,
+   "text": "12:30 AM",
+   "kind": "time",
+   "format": "h:mi am",
+   "options": {},
+   "expect": "00:30:00",
+   "made_from": "T1-h-am-00:30"
+  },
+  {
+   "id": "p-T2-13pm",
+   "rows": [
+    "T2"
+   ],
+   "locale": null,
+   "text": "13:05 pm",
+   "kind": "time",
+   "format": "h:mi am",
+   "options": {},
+   "expect": null,
+   "pair": "p-T2-PM"
+  },
+  {
+   "id": "p-T2-ja",
+   "rows": [
+    "T2"
+   ],
+   "locale": "ja-JP",
+   "text": "\u5348\u5f8c3:05",
+   "kind": "time",
+   "format": "amh:mi",
+   "options": {},
+   "expect": "15:05:00",
+   "made_from": "jaJP-am"
+  },
+  {
+   "id": "p-bool-true",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "true",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-false",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "false",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  },
+  {
+   "id": "p-bool-1",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "1",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-0",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "0",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  },
+  {
+   "id": "p-bool-on",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "on",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-off",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "off",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  },
+  {
+   "id": "p-bool-yes",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "yes",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-no",
+   "rows": [
+    "L7",
+    "L30"
+   ],
+   "locale": null,
+   "text": "no",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  },
+  {
+   "id": "p-bool-deDE-true",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "true",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-deDE-false",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "false",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  },
+  {
+   "id": "p-bool-deDE-1",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "1",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-deDE-0",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "0",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  },
+  {
+   "id": "p-bool-deDE-on",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "on",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-deDE-off",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "off",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  },
+  {
+   "id": "p-bool-deDE-yes",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "yes",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "1"
+  },
+  {
+   "id": "p-bool-deDE-no",
+   "rows": [
+    "L7",
+    "6a-12"
+   ],
+   "locale": "de-DE",
+   "text": "no",
+   "kind": "boolean",
+   "format": null,
+   "options": {},
+   "expect": "0"
+  }
+ ],
+ "own_currency": {
+  "en-US": "USD",
+  "en": "USD",
+  "en-GB": "GBP",
+  "en-IN": "INR",
+  "de-DE": "EUR",
+  "de": "EUR",
+  "de-CH": "CHF",
+  "fr-FR": "EUR",
+  "nl-NL": "EUR",
+  "ja-JP": "JPY",
+  "sv-SE": "SEK",
+  "fi-FI": "EUR",
+  "pt": "BRL",
+  "zh": "CNY",
+  "es-419": null,
+  "en-001": null,
+  "en-150": null,
+  "en-CA": "CAD",
+  "fr-JP": "JPY"
+ },
+ "iso_digits": {
+  "USD": 2,
+  "EUR": 2,
+  "JPY": 0,
+  "BHD": 3,
+  "DEM": 2,
+  "CHF": 2,
+  "INR": 2,
+  "GBP": 2
+ },
+ "l2_superset": [
+  "af",
+  "af-NA",
+  "af-ZA",
+  "ak",
+  "ak-GH",
+  "am",
+  "am-ET",
+  "az",
+  "az-Latn",
+  "az-Latn-AZ",
+  "be",
+  "be-BY",
+  "be-tarask",
+  "bg",
+  "bg-BG",
+  "bn-IN",
+  "bs",
+  "bs-Latn",
+  "bs-Latn-BA",
+  "ca",
+  "ca-AD",
+  "ca-ES",
+  "ca-ES-valencia",
+  "ca-FR",
+  "ca-IT",
+  "chr",
+  "chr-US",
+  "cs",
+  "cs-CZ",
+  "cv",
+  "cv-RU",
+  "cy",
+  "cy-GB",
+  "da",
+  "da-DK",
+  "da-GL",
+  "de",
+  "de-AT",
+  "de-BE",
+  "de-CH",
+  "de-DE",
+  "de-IT",
+  "de-LI",
+  "de-LU",
+  "dsb",
+  "dsb-DE",
+  "el",
+  "el-CY",
+  "el-GR",
+  "el-polyton",
+  "en",
+  "en-001",
+  "en-150",
+  "en-AE",
+  "en-AG",
+  "en-AI",
+  "en-AS",
+  "en-AT",
+  "en-AU",
+  "en-BB",
+  "en-BE",
+  "en-BI",
+  "en-BM",
+  "en-BS",
+  "en-BW",
+  "en-BZ",
+  "en-CA",
+  "en-CC",
+  "en-CH",
+  "en-CK",
+  "en-CM",
+  "en-CX",
+  "en-CY",
+  "en-CZ",
+  "en-DE",
+  "en-DG",
+  "en-DK",
+  "en-DM",
+  "en-EE",
+  "en-ER",
+  "en-ES",
+  "en-FI",
+  "en-FJ",
+  "en-FK",
+  "en-FM",
+  "en-FR",
+  "en-GB",
+  "en-GD",
+  "en-GE",
+  "en-GG",
+  "en-GH",
+  "en-GI",
+  "en-GM",
+  "en-GS",
+  "en-GU",
+  "en-GY",
+  "en-HK",
+  "en-HU",
+  "en-ID",
+  "en-IE",
+  "en-IL",
+  "en-IM",
+  "en-IN",
+  "en-IO",
+  "en-IT",
+  "en-JE",
+  "en-JM",
+  "en-JP",
+  "en-KE",
+  "en-KI",
+  "en-KN",
+  "en-KY",
+  "en-LC",
+  "en-LR",
+  "en-LS",
+  "en-LT",
+  "en-LV",
+  "en-MG",
+  "en-MH",
+  "en-MO",
+  "en-MP",
+  "en-MS",
+  "en-MT",
+  "en-MU",
+  "en-MV",
+  "en-MW",
+  "en-MY",
+  "en-NA",
+  "en-NF",
+  "en-NG",
+  "en-NL",
+  "en-NO",
+  "en-NR",
+  "en-NU",
+  "en-NZ",
+  "en-PG",
+  "en-PH",
+  "en-PK",
+  "en-PL",
+  "en-PN",
+  "en-PR",
+  "en-PT",
+  "en-PW",
+  "en-RO",
+  "en-RW",
+  "en-SB",
+  "en-SC",
+  "en-SD",
+  "en-SE",
+  "en-SG",
+  "en-SH",
+  "en-SI",
+  "en-SK",
+  "en-SL",
+  "en-SS",
+  "en-SX",
+  "en-SZ",
+  "en-TC",
+  "en-TK",
+  "en-TO",
+  "en-TT",
+  "en-TV",
+  "en-TZ",
+  "en-UA",
+  "en-UG",
+  "en-UM",
+  "en-US",
+  "en-VC",
+  "en-VG",
+  "en-VI",
+  "en-VU",
+  "en-WS",
+  "en-ZA",
+  "en-ZM",
+  "en-ZW",
+  "es",
+  "es-419",
+  "es-AR",
+  "es-BO",
+  "es-BR",
+  "es-BZ",
+  "es-CL",
+  "es-CO",
+  "es-CR",
+  "es-CU",
+  "es-DO",
+  "es-EA",
+  "es-EC",
+  "es-ES",
+  "es-GQ",
+  "es-GT",
+  "es-HN",
+  "es-IC",
+  "es-MX",
+  "es-NI",
+  "es-PA",
+  "es-PE",
+  "es-PH",
+  "es-PR",
+  "es-PY",
+  "es-SV",
+  "es-US",
+  "es-UY",
+  "es-VE",
+  "et",
+  "et-EE",
+  "eu",
+  "eu-ES",
+  "fi",
+  "fi-FI",
+  "fil",
+  "fil-PH",
+  "fr",
+  "fr-BE",
+  "fr-BF",
+  "fr-BI",
+  "fr-BJ",
+  "fr-BL",
+  "fr-CA",
+  "fr-CD",
+  "fr-CF",
+  "fr-CG",
+  "fr-CH",
+  "fr-CI",
+  "fr-CM",
+  "fr-DJ",
+  "fr-DZ",
+  "fr-FR",
+  "fr-GA",
+  "fr-GF",
+  "fr-GN",
+  "fr-GP",
+  "fr-GQ",
+  "fr-HT",
+  "fr-KM",
+  "fr-LU",
+  "fr-MA",
+  "fr-MC",
+  "fr-MF",
+  "fr-MG",
+  "fr-ML",
+  "fr-MQ",
+  "fr-MR",
+  "fr-MU",
+  "fr-NC",
+  "fr-NE",
+  "fr-PF",
+  "fr-PM",
+  "fr-RE",
+  "fr-RW",
+  "fr-SC",
+  "fr-SN",
+  "fr-SY",
+  "fr-TD",
+  "fr-TG",
+  "fr-TN",
+  "fr-VU",
+  "fr-WF",
+  "fr-YT",
+  "ga",
+  "ga-GB",
+  "ga-IE",
+  "gd",
+  "gd-GB",
+  "gl",
+  "gl-ES",
+  "gu",
+  "gu-IN",
+  "ha",
+  "ha-GH",
+  "ha-NE",
+  "ha-NG",
+  "hi",
+  "hi-IN",
+  "hi-Latn",
+  "hi-Latn-IN",
+  "hr",
+  "hr-BA",
+  "hr-HR",
+  "hsb",
+  "hsb-DE",
+  "hu",
+  "hu-HU",
+  "hy",
+  "hy-AM",
+  "id",
+  "id-ID",
+  "ig",
+  "ig-NG",
+  "is",
+  "is-IS",
+  "it",
+  "it-CH",
+  "it-IT",
+  "it-SM",
+  "it-VA",
+  "ja",
+  "ja-JP",
+  "jv",
+  "jv-ID",
+  "ka",
+  "ka-GE",
+  "kk",
+  "kk-Cyrl",
+  "kk-Cyrl-KZ",
+  "kk-KZ",
+  "km",
+  "km-KH",
+  "kn",
+  "kn-IN",
+  "ko",
+  "ko-CN",
+  "ko-KP",
+  "ko-KR",
+  "kok",
+  "kok-Deva",
+  "kok-Deva-IN",
+  "ky",
+  "ky-KG",
+  "lo",
+  "lo-LA",
+  "lt",
+  "lt-LT",
+  "lv",
+  "lv-LV",
+  "mk",
+  "mk-MK",
+  "ml",
+  "ml-IN",
+  "mn",
+  "mn-MN",
+  "ms",
+  "ms-BN",
+  "ms-ID",
+  "ms-MY",
+  "ms-SG",
+  "nl",
+  "nl-AW",
+  "nl-BE",
+  "nl-BQ",
+  "nl-CW",
+  "nl-NL",
+  "nl-SR",
+  "nl-SX",
+  "nn",
+  "nn-NO",
+  "no",
+  "or",
+  "or-IN",
+  "pa",
+  "pa-Guru",
+  "pa-Guru-IN",
+  "pcm",
+  "pcm-NG",
+  "pl",
+  "pl-PL",
+  "pt",
+  "pt-AO",
+  "pt-BR",
+  "pt-CH",
+  "pt-CV",
+  "pt-GQ",
+  "pt-GW",
+  "pt-LU",
+  "pt-MO",
+  "pt-MZ",
+  "pt-PT",
+  "pt-ST",
+  "pt-TL",
+  "qu",
+  "qu-BO",
+  "qu-EC",
+  "qu-PE",
+  "ro",
+  "ro-MD",
+  "ro-RO",
+  "ru",
+  "ru-BY",
+  "ru-KG",
+  "ru-KZ",
+  "ru-MD",
+  "ru-RU",
+  "ru-UA",
+  "si",
+  "si-LK",
+  "sk",
+  "sk-SK",
+  "sl",
+  "sl-SI",
+  "so",
+  "so-DJ",
+  "so-ET",
+  "so-KE",
+  "so-SO",
+  "sq",
+  "sq-AL",
+  "sq-MK",
+  "sq-XK",
+  "sr",
+  "sr-Cyrl",
+  "sr-Cyrl-BA",
+  "sr-Cyrl-ME",
+  "sr-Cyrl-RS",
+  "sr-Cyrl-XK",
+  "sr-Latn",
+  "sr-Latn-BA",
+  "sr-Latn-ME",
+  "sr-Latn-RS",
+  "sr-Latn-XK",
+  "sv",
+  "sv-AX",
+  "sv-FI",
+  "sv-SE",
+  "sw",
+  "sw-CD",
+  "sw-KE",
+  "sw-TZ",
+  "sw-UG",
+  "ta",
+  "ta-IN",
+  "ta-LK",
+  "ta-MY",
+  "ta-SG",
+  "te",
+  "te-IN",
+  "th",
+  "th-TH",
+  "tk",
+  "tk-TM",
+  "tr",
+  "tr-CY",
+  "tr-TR",
+  "uk",
+  "uk-UA",
+  "und",
+  "uz",
+  "uz-Latn",
+  "uz-Latn-UZ",
+  "vi",
+  "vi-VN",
+  "yo",
+  "yo-BJ",
+  "yo-NG",
+  "yue",
+  "yue-Hans",
+  "yue-Hans-CN",
+  "yue-Hant",
+  "yue-Hant-CN",
+  "yue-Hant-HK",
+  "yue-Hant-MO",
+  "zh",
+  "zh-Hans",
+  "zh-Hans-CN",
+  "zh-Hans-HK",
+  "zh-Hans-MO",
+  "zh-Hans-MY",
+  "zh-Hans-SG",
+  "zh-Hant",
+  "zh-Hant-HK",
+  "zh-Hant-MO",
+  "zh-Hant-MY",
+  "zh-Hant-TW",
+  "zu",
+  "zu-ZA"
+ ],
+ "deno_crosscheck": {
+  "deno": [
+   "deno 2.9.8 (stable, release, x86_64-unknown-linux-gnu)",
+   "v8 15.0.245.2-rusty",
+   "typescript 6.0.3"
+  ],
+  "sample": 95,
+  "agree": 88,
+  "differences": [
+   {
+    "id": "base-datetime.short",
+    "kat": "11/23/2026 3:05 PM",
+    "deno": "11/23/2026, 3:05 PM",
+    "reason": "L13 (deliberate): date.short, one U+0020, time.short - Intl writes CLDR's `{1}, {0}` and U+202F"
+   },
+   {
+    "id": "enGB-datetime.short",
+    "kat": "23/11/2026 15:05",
+    "deno": "23/11/2026, 15:05",
+    "reason": "L13 (deliberate): date.short, one U+0020, time.short - Intl writes CLDR's `{1}, {0}`"
+   },
+   {
+    "id": "enIN-time.short",
+    "kat": "3:05 PM",
+    "deno": "3:05 pm",
+    "reason": "en-IN's abbreviated AM / PM: CLDR 49 `PM`, Deno's older ICU `pm` (clarification 2: CLDR 49 is the reference)"
+   },
+   {
+    "id": "deDE-dem",
+    "kat": "1.234,50\u00a0DM",
+    "deno": "1.234,50\u00a0DEM",
+    "reason": "CLDR 49's de symbol for DEM is `DM` (M2's own example); Deno's ICU data has no DEM symbol for de and writes the code"
+   },
+   {
+    "id": "deCH-own-E4",
+    "kat": "CHF\u00a01'234.50",
+    "deno": "CHF\u00a01\u2019234.50",
+    "reason": "CLDR 49 changed de-CH's group mark to ASCII `'` (U+0027); Deno's ICU data is an older CLDR with U+2019"
+   },
+   {
+    "id": "deCH-neg",
+    "kat": "CHF-1'234.50",
+    "deno": "CHF-1\u2019234.50",
+    "reason": "the same de-CH group mark change (CLDR 49 `'`, Deno's ICU U+2019)"
+   },
+   {
+    "id": "deCH-number",
+    "kat": "1'234.5",
+    "deno": "1\u2019234.5",
+    "reason": "the same de-CH group mark change (CLDR 49 `'`, Deno's ICU U+2019)"
+   }
+  ],
+  "unexplained": []
+ }
+}

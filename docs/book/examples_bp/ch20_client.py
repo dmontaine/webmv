@@ -1,3 +1,5 @@
+# WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0), like WebMV's documentation.
 # Chapter 20, section 20.10: the Python client reads, changes and queries a record
 # Run:  WMV_SOCKET=./wmv.sock WMV_TOKEN=wmv_... PYTHONPATH=/path/to/webmv/clients/python python3 ch20_client.py
 import os

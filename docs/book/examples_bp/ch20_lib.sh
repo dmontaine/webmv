@@ -1,3 +1,5 @@
+# WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0), like WebMV's documentation.
 # Chapter 20: small helpers for the examples (run from the folder ch20, which holds data/ and the files token and token-read)
 WMV_SRC=${WMV_SRC:-$(cd "$(dirname "$(command -v wmv)")/../../.." && pwd)}
 

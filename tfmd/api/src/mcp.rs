@@ -339,6 +339,13 @@ fn message(api: &Api, req: &Request, who: &Who, req_id: &str) -> (Response, Audi
         _ => return fail(rpc_err(400, None, E_INVALID_REQUEST, "Invalid request: a JSON-RPC 2.0 request needs jsonrpc and method.", None), "invalid", "", "not read"),
     };
     let params = j.get("params");
+    // an unknown member of the message or of its params is refused, never ignored (the one rule of every JSON body)
+    if let Json::Obj(items) = &j {
+        if let Some((k, _)) = items.iter().find(|(k, _)| !matches!(k.as_str(), "jsonrpc" | "id" | "method" | "params")) {
+            let data = jx::obj(vec![("member", jx::s(&tame(k)))]);
+            return fail(rpc_err(400, id_of(&j).as_ref(), E_INVALID_REQUEST, "Invalid request: a JSON-RPC message has jsonrpc, id, method and params, nothing else.", Some(data)), &method, "", "not read");
+        }
+    }
     let meta = params.and_then(|p| p.get("_meta"));
     let info = client_info(meta);
     // A notification: accepted, nothing to answer.
@@ -388,6 +395,13 @@ fn message(api: &Api, req: &Request, who: &Who, req_id: &str) -> (Response, Audi
     // One page only: a cursor never matches.
     if matches!(method.as_str(), "tools/list" | "resources/list" | "resources/templates/list") && params.and_then(|p| p.get("cursor")).is_some() {
         return fail(rpc_err(400, idr, E_PARAMS, "Invalid params: there is only one page; send no cursor.", None), &method, "", &info);
+    }
+    // (after the protocol version: an older client's own params get the answer that names the version this server speaks)
+    if let Some(Json::Obj(items)) = params {
+        if let Some((k, _)) = items.iter().find(|(k, _)| !matches!(k.as_str(), "name" | "arguments" | "uri" | "cursor" | "_meta")) {
+            let data = jx::obj(vec![("member", jx::s(&tame(k)))]);
+            return fail(rpc_err(400, idr, E_PARAMS, "Invalid params: params has name, arguments, uri, cursor and _meta, nothing else.", Some(data)), &method, "", &info);
+        }
     }
     match method.as_str() {
         "server/discover" => ok(rpc_ok(&id, discover()), ""),

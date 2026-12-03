@@ -195,6 +195,24 @@ fn basic(args: &[Vec<u8>]) -> i32 {
         println!("{}", text);
         return 0;
     }
+    // `wmv basic SUBCOMMAND --help` (or `-h`) is the subcommand's usage line, never read as a file or a code
+    if args.len() >= 2 && matches!(args[1].as_slice(), b"--help" | b"-h") {
+        let line = match args[0].as_slice() {
+            b"run" => Some("usage: wmv basic run FILE [--project DIR] [--db NAME] [--data-dir DIR] [--key-file FILE] [--arg VALUE]... [--format json|text]"),
+            b"check" => Some("usage: wmv basic check [--format json|text] [--project DIR] [--catalog FILE] PATH..."),
+            b"lint" => Some("usage: wmv basic lint [--format json|text] [--fix] [--project DIR] [--catalog FILE] PATH...\n       wmv basic lint --counts DIR [--all] [--project DIR]"),
+            b"fmt" => Some("usage: wmv basic fmt [--check | --write] FILE..."),
+            b"convert" => Some("usage: wmv basic convert [--write] [--format json|text] [--all] [--project DIR] [--catalog FILE] PATH..."),
+            b"test" => Some("usage: wmv basic test [--project DIR] [--format json|text] PATH..."),
+            b"describe" => Some("usage: wmv basic describe [--format json]"),
+            b"explain" => Some("usage: wmv basic explain CODE"),
+            _ => None,
+        };
+        if let Some(line) = line {
+            println!("{}", line);
+            return 0;
+        }
+    }
     match args.first().map(|a| a.as_slice()) {
         Some(b"convert") => {
             let a: Vec<String> = args.iter().map(|x| String::from_utf8_lossy(x).into_owned()).collect();
@@ -314,6 +332,11 @@ fn main() {
             usage();
             2
         }
+    };
+    // every command that opens the data folder audits the renames it made (`NAME.tfmd` -> `NAME.wmv`) in the system trail, once
+    let code = match server::admin::audit_unrecorded_renames() {
+        0 => code,
+        c => code.max(c),
     };
     // section 13 item 12: what root made in an installed data directory belongs to the service's user
     if args.first().is_some_and(|c| c.as_slice() != b"serve") {

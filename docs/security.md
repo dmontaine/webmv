@@ -352,6 +352,25 @@ removed, so the order is: reassign, then unlock (one request may do both).
 Checked by the project's tests: every role, in admin mode and out of it, was run against every endpoint of the API (generated from the
 routing table, so none is missed) and each answer was the one this table gives; every route without a token or session gave `401`.
 
+### Four rules every door follows (3 Dec 2026)
+
+Each is made in one place, so a new door - a route, a tool, an app event - follows it without being told.
+
+1. **A formula is read with the rights of whoever reads its answer.** A computed field whose formula follows a ref (or a same-key
+   member) to a file the person may not read is refused, never shown: in a query and a record read (`403 permission.denied`, reason
+   `grant`), through MCP, and in BASIC, where reading that field of a record raises `sys.permission.denied`, naming the field and
+   the file. Reading the other file directly, or through `partner()`, was already refused.
+2. **A JSON body with a member the route does not take is refused, naming it** (`400 request.invalid`, `member`, `pointer`), before
+   anything is done. A route takes the members its request schema in the OpenAPI document lists - the same list the document shows -
+   and a route that has no schema takes none, so a new route is covered the day it is added. A misspelt member never writes nothing
+   and says nothing.
+3. **The command line's catalog commands go through the API's guard.** `wmv catalog drop`, `retype --apply`, `computed` and the rest
+   refuse `catalog.breaks_live` when the live deployment uses what they change, naming everything it would break (the live uses and the
+   formulas that read the field, in one refusal); nothing is changed.
+4. **A refused write is audited.** Every refused attempt to write a record, whatever the reason and whichever door, leaves exactly one
+   entry in the database's audit trail - who, the door, the file and record, the refusal's code - and never the values that were
+   refused. An accepted write leaves what it always did. Refused reads are not audited.
+
 ## 5. Signing in
 
 - **Passwords** are hashed with Argon2id (by design, libsodium's moderate setting). A password set by an administrator (or generated

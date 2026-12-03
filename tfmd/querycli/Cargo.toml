@@ -13,3 +13,4 @@ catalog = { path = "../catalog" }
 query = { path = "../query" }
 oslayer = { path = "../oslayer" }
 programs = { path = "../programs" }
+studio = { path = "../studio" }

@@ -142,7 +142,7 @@ fn the_restore_routes_check_the_caller_then_the_gates_then_the_input_then_the_st
     let r = plain.post(&format!("{}/{}/swap", R, "0".repeat(32)), r#"{"db":"main"}"#);
     assert_eq!((r.status, r.reason().as_str()), (403, "admin_mode"));
     // the system database is the machine's: decided before the rest of the body and before the id is looked up
-    for body in [r#"{"db":"system","latest":true}"#, r#"{"db":"system","bogus":1}"#, r#"{"db":"system"}"#] {
+    for body in [r#"{"db":"system","latest":true}"#, r#"{"db":"system","before":"x"}"#, r#"{"db":"system"}"#] {
         let r = admin.post(R, body);
         assert_eq!((r.status, r.reason().as_str()), (403, "machine"), "{}", r.text());
     }

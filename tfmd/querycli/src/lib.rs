@@ -22,6 +22,31 @@ fn actor() -> String {
 }
 const DEFAULT_DATA_DIR: &str = "/var/lib/wmv";
 
+/// A catalog change from the command line, through the SAME guard as the API's (`POST /dbs/{db}/catalog/changes`): what would break the
+/// LIVE deployment (a form, a query, a report, a dashboard that uses a field or a formula) is refused whole - `catalog.breaks_live`,
+/// naming everything it would break - and nothing is changed.
+fn apply_guarded(database: &Database, change: &Json) -> std::result::Result<Json, String> {
+    let cat = database.catalog();
+    let reg = programs::deploy::Registry::new(cat.scope);
+    let guard = |before: &catalog::State, after: &catalog::State| -> std::result::Result<(), String> {
+        let live = reg.current(database, before.version).map_err(|e| format!("[{{\"by\":\"deployment\",\"what\":{:?}}}]", e))?;
+        if live.version == 0 || (live.files.is_empty() && live.frozen.is_none()) {
+            return Ok(());
+        }
+        let broken = studio::check::breaks_live(&live.files, live.frozen.as_deref(), before, after);
+        if broken.is_empty() {
+            Ok(())
+        } else {
+            Err(Json::Arr(broken.iter().map(|x| x.to_json()).collect()).to_text())
+        }
+    };
+    match cat.apply_guarded(&actor(), "local", change, Some(&guard)) {
+        Ok(r) => Ok(r),
+        Err(catalog::Error::Refused(m)) => Err(format!("catalog.breaks_live: the change would break the live deployment and nothing was changed: {}", m)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 const QUERY_USAGE: &str = "Usage:
   wmv query run SENTENCE --db DB [--format text|json] [--as csv|text|json] [--width N] [--view iso|raw] [--param NAME=TEXT]... [--param-json NAME=JSON]...
                                   [--tree FILE] [--explain] [--no-index] [--data-dir DIR] [--key-file FILE]
@@ -631,7 +656,12 @@ pub fn run_catalog(raw: &[Vec<u8>]) -> i32 {
                 comp.push(("heavy", Json::Bool(true)));
             }
             if existing.is_some() {
-                o("alter_field", vec![("file", s(2)), ("name", s(3)), ("computed", op(comp))]);
+                // a --type of a formula that exists is its new type (guarded like the API's: out of its family while the live version uses it is refused)
+                let mut extra: Vec<(&str, Json)> = vec![("file", s(2)), ("name", s(3)), ("computed", op(comp))];
+                if let Some(t) = a.opt("type") {
+                    extra.push(("type", Json::Str(t.to_string())));
+                }
+                o("alter_field", extra);
             } else {
                 comp.push(("mode", Json::Str(if a.flag("stored") { "stored" } else { "virtual" }.to_string())));
                 let mut extra: Vec<(&str, Json)> = vec![("file", s(2)), ("name", s(3)), ("type", Json::Str(a.opt("type").unwrap_or("text").to_string())), ("computed", op(comp))];
@@ -750,7 +780,7 @@ pub fn run_catalog(raw: &[Vec<u8>]) -> i32 {
         "build-index" if need(3) => o("build_index", vec![("file", s(2)), ("field", s(3))]),
         "natural" if need(4) => {
             let on = p[4] == "on";
-            let report = match cat.apply(&actor(), "local", &op(vec![("op", Json::Str("set_natural".to_string())), ("file", s(2)), ("field", s(3)), ("natural", Json::Bool(on))])) {
+            let report = match apply_guarded(&database, &op(vec![("op", Json::Str("set_natural".to_string())), ("file", s(2)), ("field", s(3)), ("natural", Json::Bool(on))])) {
                 Ok(r) => r,
                 Err(e) => {
                     oslayer::errln!("wmv catalog: {}", e);
@@ -779,7 +809,7 @@ pub fn run_catalog(raw: &[Vec<u8>]) -> i32 {
             return 2;
         }
     }
-    match cat.apply(&actor(), "local", &op(change)) {
+    match apply_guarded(&database, &op(change)) {
         Ok(report) => {
             oslayer::outln!("{}", report.to_text());
             0

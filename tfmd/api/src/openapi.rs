@@ -212,6 +212,31 @@ fn schema_of(spec: &str) -> Json {
     j
 }
 
+/// The top-level members of a request schema written as text (a union of schemas: the members of all its variants).  None for a name
+/// that is not a text schema (the two settings schemas, whose members are the registry's own).
+pub fn request_members(schema: &str) -> Option<Vec<String>> {
+    let (_, spec) = SPECS.iter().find(|(n, _)| *n == schema)?;
+    members_of_spec(spec)
+}
+
+fn members_of_spec(spec: &str) -> Option<Vec<String>> {
+    let spec = spec.trim();
+    if spec.starts_with('{') {
+        let Json::Obj(m) = schema_of(spec) else { return None };
+        match m.iter().find(|(k, _)| k == "properties") {
+            Some((_, Json::Obj(p))) => Some(p.iter().map(|(k, _)| k.clone()).collect()),
+            _ => None,
+        }
+    } else {
+        let mut all = Vec::new();
+        for v in spec.split('|') {
+            let (_, s) = SPECS.iter().find(|(n, _)| *n == v.trim())?;
+            all.extend(members_of_spec(s)?);
+        }
+        Some(all)
+    }
+}
+
 /// The named schemas that are written as text: (name, text).  A list answer holds `items` and `next`.
 const SPECS: &[(&str, &str)] = &[
     ("Health", "{status:string}"),
@@ -308,7 +333,8 @@ const SPECS: &[(&str, &str)] = &[
     ("UserCreated", "{user:User, one_time_password?:string, note?:string}"),
     ("BreakGlass", "{file:string, field:string, reason:string, minutes?:integer}"),
     ("BreakGlassGranted", "{expires_at:date-time}"),
-    ("Query", "{sentence?:string, tree?:object, params?:object, page_size?:integer, format?:(json|csv|text), width?:integer}"),
+    ("SaveListRequest", "{name:string}"),
+    ("Query", "{sentence?:string,tree?:object, params?:object, page_size?:integer, format?:(json|csv|text), width?:integer}"),
     ("QueryColumn", "{name:string, heading:string, type:string, many:boolean}"),
     ("QueryTotal", "{column:string, function:string, value:string}"),
     (
@@ -460,7 +486,7 @@ const SPECS: &[(&str, &str)] = &[
         "TableResult",
         "{items:[AppRecord], mode:string, offset:integer|null, next:string|null, prev:string|null, held:TableHeld|null, reanchored:any, changed:boolean, totals:any, breaks:any, count?:TableCount, missing?:[string]}",
     ),
-    ("TableDistinct", "{field:string, filters?:[TableFilter], q?:string, limit?:integer}"),
+    ("TableDistinct", "{field:string, filters?:[TableFilter], q?:string, page_size?:integer}"),
     ("TableDistinctItem", "{value:string|null, count:integer|null}"),
     ("TableDistinctResult", "{field:string, items:[TableDistinctItem], next:string|null, capped:boolean, too_many:boolean, limit:integer}"),
     ("TableHeldPage", "{items:[AppRecord], next:string|null, offset:integer, count:TableCount, changed:boolean}"),
@@ -530,7 +556,7 @@ const SPECS: &[(&str, &str)] = &[
     ),
     ("AiExplainRequest", "{question:string, material?:string, preview?:boolean}"),
     ("AiExplain", "{feature:(explain), answer:string, usage:AiUsage, provider:AiProviderTerms}"),
-    ("AiBasicRequest", "{question:string, source?:string, name?:string, preview?:boolean}"),
+    ("AiBasicRequest", "{request:string, source?:string, name?:string, preview?:boolean}"),
     ("AiBasic", "{feature:(basic), code:string, clean:boolean, diagnostics:[object], rounds:integer, diff:string|null, saved:boolean, usage:AiUsage, provider:AiProviderTerms}"),
     (
         "GrantedDatabase",
@@ -1426,6 +1452,21 @@ mod tests {
         let (from, to) = (doc.find(b).expect("begin marker"), doc.find(e).expect("end marker"));
         let out = format!("{}{}\n{}{}", &doc[..from], b, routes_markdown(), &doc[to..]);
         std::fs::write(path, out).expect("write docs/api.md");
+    }
+
+    /// A POST that only looks (runQuery, runSavedQuery) takes no Idempotency-Key; and no summary names a `POST /query` that is not a route.
+    #[test]
+    fn a_read_post_declares_no_idempotency_key_and_a_summary_names_real_routes() {
+        let doc = document();
+        let paths = doc.get("paths").unwrap();
+        let has_key = |path: &str| {
+            let op = paths.get(path).unwrap().get("post").unwrap().clone();
+            op.to_text().contains("\"name\":\"Idempotency-Key\"")
+        };
+        assert!(!has_key("/dbs/{db}/queries/{name}/run"));
+        assert!(!has_key("/dbs/{db}/query"));
+        let text = doc.to_text();
+        assert!(!text.contains("POST /query"), "a summary names POST /query, which is not a route");
     }
 
     #[test]

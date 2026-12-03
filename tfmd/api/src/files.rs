@@ -489,7 +489,8 @@ fn entry_json(seq: u64, ver: u8, e: &Entry, files: &AuditFiles) -> Json {
     // An entry stored as data (a code, its params and the English text): `detail` is the English text
     // (as for older entries) and `code` and `params` let a viewer word it in its own language.  An older
     // entry (free text) has neither.
-    if e.action != Action::Anchor && file.is_none() {
+    // (a REFUSED write names its file and record too, and holds its coded note where an accepted one holds the record: never the values)
+    if e.action != Action::Anchor && (file.is_none() || e.outcome != Outcome::Success) {
         if let Some(n) = e.after.as_deref().and_then(auth::Note::parse) {
             items.push(("detail", jx::s(&n.text)));
             items.push(("code", jx::s(&n.code)));

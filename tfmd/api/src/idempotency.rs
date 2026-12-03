@@ -67,7 +67,7 @@ pub(crate) fn takes_key(route: &Route) -> bool {
     }
     !matches!(
         route.id,
-        "runQuery" | "explainQuery" | "querySentence" | "check" | "diffProject" | "appRunQuery" | "runReport" | "appRunReport" | "aiAsk" | "aiExplain" | "aiBasic" | "recordsGet" | "appTableQuery" | "appTableDistinct" | "appTableRelease" | "createToken" | "signOut" | "leaveElevation" | "elevate" | "setAdminPassword" | "createOauthClient" | "rotateOauthClientSecret"
+        "runQuery" | "runSavedQuery" | "explainQuery" | "querySentence" | "check" | "diffProject" | "appRunQuery" | "runReport" | "appRunReport" | "aiAsk" | "aiExplain" | "aiBasic" | "recordsGet" | "appTableQuery" | "appTableDistinct" | "appTableRelease" | "createToken" | "signOut" | "leaveElevation" | "elevate" | "setAdminPassword" | "createOauthClient" | "rotateOauthClientSecret"
     )
 }
 

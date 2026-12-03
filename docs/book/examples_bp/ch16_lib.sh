@@ -1,3 +1,5 @@
+# WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0), like WebMV's documentation.
 # Chapter 16: the helpers of chapter 14, and two functions that send a token from a file
 . ../examples_bp/ch14_lib.sh
 

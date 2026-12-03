@@ -30,6 +30,51 @@ pub struct Env {
 struct PrincipalAccess {
     p: Principal,
     denied: HashSet<String>,
+    refusals: Arc<Refusals>,
+}
+
+/// Where a refused WRITE or DELETE of a run is noted: one entry in the database's audit trail for each attempt (who, which door - a
+/// call, a job -, which program and file, the refusal's code; never a value).
+struct Refusals {
+    journals: Arc<journal::Journals>,
+    catalog: Arc<catalog::Catalog>,
+    database: String,
+    actor: String,
+    client: String,
+    program: String,
+    /// The door: the first word of the run's `why` ("call", "job").
+    door: String,
+}
+
+impl Refusals {
+    fn note(&self, file: &str, need: Need, id: &str) {
+        if need == Need::Read {
+            return;
+        }
+        let ks = self.catalog.state().file(file).ok().flatten().map_or(0, |m| m.row.ks);
+        let (action, word) = if need == Need::Delete { (journal::audit::Action::Delete, "delete") } else { (journal::audit::Action::Write, "write") };
+        let note = auth::Note::new("write.refused", format!("a {} of {} by program {} was refused: permission.denied", word, file, self.program))
+            .s("door", &self.door)
+            .s("file", file)
+            .s("program", &self.program)
+            .s("refusal", "permission.denied")
+            .n("status", 403);
+        let entry = journal::audit::Entry {
+            time_ms: journal::audit::now_ms(),
+            session: 0,
+            actor: self.actor.clone(),
+            client: self.client.clone(),
+            database: self.database.clone(),
+            file: ks,
+            record_id: id.as_bytes().to_vec(),
+            fields: Vec::new(),
+            action,
+            outcome: journal::audit::Outcome::Denied,
+            before: None,
+            after: Some(note.to_json().to_text().into_bytes()),
+        };
+        let _ = self.journals.record(entry);
+    }
 }
 
 fn refuse_encrypted(file: &str) -> String {
@@ -38,7 +83,12 @@ fn refuse_encrypted(file: &str) -> String {
 
 impl Access for PrincipalAccess {
     fn allow(&self, file: &str, need: Need) -> Result<(), String> {
+        self.allow_id(file, need, "")
+    }
+
+    fn allow_id(&self, file: &str, need: Need, id: &str) -> Result<(), String> {
         if self.denied.contains(file) {
+            self.refusals.note(file, need, id);
             return Err(refuse_encrypted(file));
         }
         let (right, word) = match need {
@@ -51,6 +101,7 @@ impl Access for PrincipalAccess {
         if rights.has(right) || (need == Need::Write && rights.has(Right::Create)) {
             Ok(())
         } else {
+            self.refusals.note(file, need, id);
             Err(format!("{} may not {} it", self.p.actor(), word))
         }
     }
@@ -60,11 +111,17 @@ impl Access for PrincipalAccess {
 struct RoleAccess {
     level: Level,
     denied: HashSet<String>,
+    refusals: Arc<Refusals>,
 }
 
 impl Access for RoleAccess {
     fn allow(&self, file: &str, need: Need) -> Result<(), String> {
+        self.allow_id(file, need, "")
+    }
+
+    fn allow_id(&self, file: &str, need: Need, id: &str) -> Result<(), String> {
         if self.denied.contains(file) {
+            self.refusals.note(file, need, id);
             return Err(refuse_encrypted(file));
         }
         let right = match need {
@@ -75,6 +132,7 @@ impl Access for RoleAccess {
         if Rights::of_level(self.level).has(right) {
             Ok(())
         } else {
+            self.refusals.note(file, need, id);
             Err(format!("the definer's role {} may not {}", self.level.name(), match need {
                 Need::Read => "read it",
                 Need::Write => "write it",
@@ -90,6 +148,7 @@ struct DbTrust {
     allow_os: bool,
     env: Env,
     denied: HashSet<String>,
+    refusals: Arc<Refusals>,
 }
 
 impl DbTrust {
@@ -106,7 +165,7 @@ impl Trust for DbTrust {
             return None;
         }
         let level = Level::parse_role(prog.runs_as.as_deref()?)?;
-        Some(Arc::new(RoleAccess { level, denied: self.denied.clone() }))
+        Some(Arc::new(RoleAccess { level, denied: self.denied.clone(), refusals: self.refusals.clone() }))
     }
 
     fn os_permit(&self, prog: &Program) -> Result<OsPermit, OsDenied> {
@@ -194,7 +253,16 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
     }
     let denied: HashSet<String> = req.denied_files.iter().cloned().collect();
     let approvals = approve::list(req.db.store().as_ref()).map_err(RunFailure::Start)?;
-    let trust = Arc::new(DbTrust { approvals, os_grant: req.principal.os, allow_os: req.allow_os, env: req.env.clone(), denied: denied.clone() });
+    let refusals = Arc::new(Refusals {
+        journals: req.db.journals().clone(),
+        catalog: req.db.catalog().clone(),
+        database: req.db.name().to_string(),
+        actor: format!("{} (program {}, {})", req.principal.actor(), req.program, req.why),
+        client: req.client.to_string(),
+        program: req.program.clone(),
+        door: req.why.split_whitespace().next().unwrap_or("program").to_string(),
+    });
+    let trust = Arc::new(DbTrust { approvals, os_grant: req.principal.os, allow_os: req.allow_os, env: req.env.clone(), denied: denied.clone(), refusals: refusals.clone() });
     let cfg = Config {
         limits: req.limits.clone(),
         clock: basic_vm::Clock { unix_seconds: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0), utc_offset_seconds: req.utc_offset },
@@ -226,7 +294,7 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
     // The entry program may itself be a definer-rights subroutine (an approved RUNS AS).
     let entry_access: Arc<dyn Access> = match trust.definer(&prog) {
         Some(a) if prog.runs_as.is_some() => a,
-        _ => Arc::new(PrincipalAccess { p: req.principal.clone(), denied }),
+        _ => Arc::new(PrincipalAccess { p: req.principal.clone(), denied, refusals }),
     };
     vm.set_access(entry_access);
     vm.set_trust(trust);

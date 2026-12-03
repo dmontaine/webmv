@@ -49,6 +49,10 @@ pub fn run_with(prog: &str, args: &[String], validator: Option<convert::Validato
             println!("{}", describe::describe_json().pretty());
             0
         }
+        "explain" if matches!(rest.first().map(String::as_str), Some("--help") | Some("-h")) => {
+            println!("usage: {} explain CODE", PROG.get().map(String::as_str).unwrap_or("wmv basic"));
+            0
+        }
         "explain" if rest.is_empty() => {
             // (no code given: the usage, naming the command, as every other subcommand answers)
             eprintln!("usage: {} explain CODE", PROG.get().map(String::as_str).unwrap_or("wmv basic"));

@@ -1,3 +1,5 @@
+# WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0), like WebMV's documentation.
 # Chapters 14 and 16: what an authenticator app does. It prints the six-digit code that a secret gives now.
 # A test has no phone, so this stands in for the app. Use: python3 ch14_totp.py SECRET
 import base64

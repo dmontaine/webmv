@@ -212,18 +212,18 @@ impl Catalog {
                 let field = req(op, "name")?;
                 let f = def.field(field).ok_or_else(|| Error::NotFound(format!("{} has no field {}", meta.row.name, field)))?.clone();
                 let users: Vec<&str> = def.fields.iter().filter(|g| g.computed.as_ref().is_some_and(|c| c.refs.contains(&f.id))).map(|g| g.name.as_str()).collect();
-                if !users.is_empty() {
-                    return bad(format!("{} is read by computed field(s) {}: change or drop those first", f.name, users.join(", ")));
+                // the formulas that read the field are told WITH what the live deployment uses (`apply_guarded` merges them into one
+                // `catalog.breaks_live`), never first and alone: one refusal names everything the drop would break
+                let mut readers: Vec<Json> = users.iter().map(|u| jx::obj(vec![("by", jx::s(&format!("formula {}.{}", meta.row.name, u))), ("what", jx::s(&format!("reads {}.{}, which this change drops", meta.row.name, f.name)))])).collect();
+                for r in computed::path_readers(&self.state(), &meta.row.name, &f.name) {
+                    readers.push(jx::obj(vec![("by", jx::s(&format!("formula {}", r))), ("what", jx::s(&format!("follows a ref to {}.{}, which this change drops", meta.row.name, f.name)))]));
                 }
+                self.sk_breaks.lock().unwrap_or_else(|e| e.into_inner()).extend(readers);
                 if let Some(l) = def.column_lists.iter().find(|l| l.columns.iter().any(|c| f.answers_to(c))) {
                     return bad(format!("{} is a column of the column list {}: drop the list first", f.name, l.name));
                 }
                 if let Some(set) = self.same_key_join_user(&meta.row.name, f.id) {
                     return bad(format!("{} is the joining field of {} in the same-key set {}: drop the member from the set first", f.name, meta.row.name, set));
-                }
-                let readers = computed::path_readers(&self.state(), &meta.row.name, &f.name);
-                if !readers.is_empty() {
-                    return bad(format!("{} is read by the formula(s) {} (they follow a ref to it): change or drop those first", f.name, readers.join(", ")));
                 }
                 // a stored formula with an index is read by the queries that use the index: turning the index off is said first
                 if f.is_stored_computed() && def.indexes.contains_key(&f.id) {
@@ -413,7 +413,13 @@ impl Catalog {
                 if broken_before {
                     continue;
                 }
-                return bad(format!("computed field {} of {} would not compile after this change: {}", f.name, def.name, e));
+                // told WITH what else the change would break (`apply_guarded` merges all into one `catalog.breaks_live`): never alone, first
+                let by = format!("formula {}.{}", def.name, f.name);
+                let mut breaks = self.sk_breaks.lock().unwrap_or_else(|e| e.into_inner());
+                if !breaks.iter().any(|b| b.str("by") == Some(by.as_str())) {
+                    breaks.push(jx::obj(vec![("by", jx::s(&by)), ("what", jx::s(&format!("would not compile after this change: {}", e)))]));
+                }
+                continue;
             }
             if computed::has_cycle(def, f.id, None) {
                 return bad(format!("computed field {} reads itself through other computed fields", f.name));
@@ -1145,8 +1151,19 @@ impl Catalog {
         let (mut meta, mut def) = self.file_of(op)?;
         let name = req(op, "name")?;
         let cur = def.field(name).ok_or_else(|| Error::NotFound(format!("{} has no field {}", meta.row.name, name)))?.clone();
-        if op.get("type").is_some() {
+        // a computed field's type is part of its definition (there are no stored values to report on, or they are derived again): it is
+        // changed here, and what the live deployment uses of it is guarded like any field's (`apply_guarded`: out of its family, refused)
+        let retype_computed = cur.computed.is_some() && op.get("type").is_some();
+        if op.get("type").is_some() && !retype_computed {
             return bad("a type change is retype_field (it reports the values that would become invalid first)");
+        }
+        if retype_computed {
+            match op.str("type").and_then(FieldType::parse) {
+                Some(FieldType::Ref) | None => return bad("a computed field's type is a text, number, integer, date, time, datetime or boolean type"),
+                Some(t) if t == cur.ty => {}
+                Some(_) if cur.ty == FieldType::Ref => return bad("a ref field is defined with its relationship"),
+                Some(_) => {}
+            }
         }
         let old_def = def.clone();
         let mut f = cur.clone();
@@ -1156,7 +1173,9 @@ impl Catalog {
         }
         let mut o2 = op.clone();
         if let Json::Obj(items) = &mut o2 {
-            items.retain(|(k, _)| k != "type");
+            if !retype_computed {
+                items.retain(|(k, _)| k != "type");
+            }
         }
         self.apply_props(&mut f, &mut def, &meta, &o2)?;
         if f.checked && (f.unique != cur.unique || f.required != cur.required || f.allowed != cur.allowed || f.regex != cur.regex) {
@@ -1242,6 +1261,13 @@ impl Catalog {
                 }
                 self.want_backfill(&meta.row.name, fid);
             }
+        }
+        // a stored formula of another type holds its answers in the new type: they are worked out again
+        if retype_computed && op.get("computed").is_none() && def.field_by_id(fid).is_some_and(|g| g.is_stored_computed() && g.ty != cur.ty) {
+            if def.indexes.contains_key(&fid) {
+                def.indexes.insert(fid, IndexState::Building);
+            }
+            self.want_backfill(&meta.row.name, fid);
         }
         self.save(s, &meta, &def)?;
         Ok((jx::obj(vec![("file", jx::s(&meta.row.name)), ("field", jx::s(&f_name(&def, fid)))]), true))

@@ -447,6 +447,7 @@ dependencies = [
  "basic-compile",
  "basic-syntax",
  "basic-vm",
+ "catalog",
  "crypto",
  "db",
  "journal",
@@ -485,6 +486,7 @@ dependencies = [
  "programs",
  "query",
  "store",
+ "studio",
  "text",
 ]
 

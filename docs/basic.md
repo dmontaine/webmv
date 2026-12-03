@@ -166,7 +166,10 @@ write order
   order.lines[2]`** takes one out, `order.lines[2].qty = 9` changes a cell; `row = order.lines[2]` is a copy.
 - **`partner(order, 'CREDIT')`** is the record of the member `CREDIT` of a same-key set the record's file belongs to
   ([catalog.md](catalog.md)): the record of the other file that shares this record's key, read like any record (`p.ceiling`, by name or
-  position). It is checked like another read: a program that may not read that file gets `permission.denied`. When there is **no
+  position). It is checked like another read: a program that may not read that file gets `permission.denied`. The same holds for a
+  **computed field** of a record you read: if its formula follows a ref (or a same-key member) to a file the person the program runs as
+  may not read, reading that field raises `sys.permission.denied`, naming the field and the file - never the value (over HTTP, a call
+  answers `403 permission.denied` with `basic_code`). When there is **no
   partner** it is an empty record, equal to `''` (`if p = '' then ...`), whose fields read empty; fill it and `write p` and it is made
   under the shared key (a member that joins by its id has the id ready). A name that is not a member of one of the record's sets is
   `field.unknown`, naming the members; the name is matched ignoring case. A member needs no function in a formula: `credit.ceiling`

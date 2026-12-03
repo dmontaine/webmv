@@ -18,6 +18,7 @@ store = { path = "../store" }
 journal = { path = "../journal" }
 txn = { path = "../txn" }
 db = { path = "../db" }
+catalog = { path = "../catalog" }
 auth = { path = "../auth" }
 text = { path = "../text" }
 oslayer = { path = "../oslayer" }

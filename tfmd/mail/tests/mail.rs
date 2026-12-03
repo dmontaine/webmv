@@ -1,3 +1,7 @@
+// WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+// Licensed under the BSD 2-Clause License (SPDX-License-Identifier: BSD-2-Clause); the full text is in LICENSE.
+// Written in a clean room from a behavioural specification; contains no GPL or other copyleft code.
+
 //! Tests against a fake SMTP server (a TcpListener on 127.0.0.1 inside the test).  Nothing leaves
 //! this machine.
 

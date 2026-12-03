@@ -1,3 +1,5 @@
+# WebMV - Web Multi-value Database. Copyright (c) Donald Montaine.
+# Licensed under CC BY-SA 4.0 (SPDX-License-Identifier: CC-BY-SA-4.0), like WebMV's documentation.
 # Chapter 15: small helpers for the examples (run from the folder ch15, which holds data/ and the file token)
 
 # start the server on the socket wmv.sock and wait until it answers

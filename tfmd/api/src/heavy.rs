@@ -511,6 +511,52 @@ mod tests {
         })
     }
 
+    /// A run on its own thread that asks for a slot, says when it has one (`running`), and holds it until it is told to let go (`release`).
+    struct Held {
+        acquired: std::sync::mpsc::Receiver<()>,
+        let_go: std::sync::mpsc::Sender<()>,
+        thread: std::thread::JoinHandle<Result<(), Busy>>,
+    }
+
+    impl Held {
+        fn start(h: &Arc<Heavy>, who: &'static str) -> Held {
+            let h = h.clone();
+            let (tx, acquired) = std::sync::mpsc::channel();
+            let (let_go, rx) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let s = h.acquire(who, Class::Person, Some(Duration::from_secs(30)), true)?;
+                tx.send(()).unwrap();
+                let _ = rx.recv();
+                drop(s);
+                Ok(())
+            });
+            Held { acquired, let_go, thread }
+        }
+        /// Waits (without a clock to be wrong) until the run holds its slot.
+        fn running(&self) {
+            self.acquired.recv_timeout(Duration::from_secs(30)).expect("the run was given its slot");
+        }
+        fn release(&self) {
+            let _ = self.let_go.send(());
+        }
+        fn finish(self) -> Result<(), Busy> {
+            self.thread.join().unwrap()
+        }
+    }
+
+    /// Waits until the usage shows `want`, and returns it; a state that never comes fails the test after thirty seconds.
+    fn until_usage(h: &Arc<Heavy>, want: &str) -> String {
+        let t0 = Instant::now();
+        loop {
+            let u = h.usage().to_text();
+            if u.contains(want) {
+                return u;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(30), "waited for {} in {}", want, u);
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn a_lone_persons_burst_fills_the_bound_and_a_person_with_no_place_gets_one_more() {
         // fix round 2 item 2: bound 8 (16 workers), three slots; ann sends 8 at once, bob one run after them
@@ -574,30 +620,37 @@ mod tests {
     fn the_caps_are_kept_at_start_a_freed_slot_goes_to_the_waiter() {
         // fix round 2 item 3: three slots, ann holds all three (nobody waits: allowed), bob arrives; when one of ann's runs ends the slot is
         // bob's, and until he is served ann holds at most two
+        // D-2026-12-03-1: no clock decides anything.  Every run holds its slot until the test sends it a signal, and the test moves on
+        // only when the usage shows the state it waits for (it cannot be "late": a late thread only makes the wait longer).
         let h = heavy(3, 8);
         h.set_workers(16);
-        let mut ann = vec![hold_from_thread(&h, "ann", Class::Person, Some(Duration::from_secs(10)), Duration::from_millis(200))];
-        for _ in 0..4 {
-            ann.push(hold_from_thread(&h, "ann", Class::Person, Some(Duration::from_secs(10)), Duration::from_millis(700)));
+        let mut ann = Vec::new();
+        for _ in 0..3 {
+            ann.push(Held::start(&h, "ann"));
         }
-        std::thread::sleep(Duration::from_millis(60));
-        let u = h.usage().to_text();
+        for a in &ann {
+            a.running();
+        }
+        for _ in 0..2 {
+            ann.push(Held::start(&h, "ann"));
+        }
+        let u = until_usage(&h, "\"ann\":{\"running\":3,\"waiting\":2}");
         assert!(u.contains("\"ann\":{\"running\":3,\"waiting\":2}"), "a lone person is not stopped: {}", u);
-        let bob = hold_from_thread(&h, "bob", Class::Person, Some(Duration::from_secs(10)), Duration::from_millis(400));
-        std::thread::sleep(Duration::from_millis(60));
-        let u = h.usage().to_text();
+        let bob = Held::start(&h, "bob");
+        let u = until_usage(&h, "\"bob\":{\"running\":0,\"waiting\":1}");
         assert!(u.contains("\"ann\":{\"running\":3,"), "a run going is never stopped: {}", u);
-        // the first run ends at about 200 ms: from 260 ms to 560 ms bob runs and ann holds two of the three
-        std::thread::sleep(Duration::from_millis(140));
-        for _ in 0..15 {
-            let u = h.usage().to_text();
-            assert!(u.contains("\"bob\":{\"running\":1,\"waiting\":0}") && u.contains("\"ann\":{\"running\":2,"), "{}", u);
-            std::thread::sleep(Duration::from_millis(20));
+        // one of ann's runs ends: the freed slot is bob's, and ann holds two of the three until bob is served
+        ann[0].release();
+        bob.running();
+        let u = h.usage().to_text();
+        assert!(u.contains("\"bob\":{\"running\":1,\"waiting\":0}") && u.contains("\"ann\":{\"running\":2,\"waiting\":2}"), "{}", u);
+        bob.release();
+        for a in &ann {
+            a.release();
         }
-        let waited = bob.join().unwrap().unwrap();
-        assert!(waited < Duration::from_millis(350), "{:?}", waited);
-        for t in ann {
-            assert!(t.join().unwrap().is_ok());
+        assert!(bob.finish().is_ok());
+        for a in ann {
+            assert!(a.finish().is_ok());
         }
     }
 

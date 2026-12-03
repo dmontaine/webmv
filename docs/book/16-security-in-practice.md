@@ -499,10 +499,10 @@ wmv audit verify --db system --data-dir data > /dev/null && echo "system: verifi
 ```
 
 ```output
-{"ok":true,"entries":32,"archive_frames":13}
+{"ok":true,"entries":33,"archive_frames":13}
 {"elevated":false}
 {"code":"permission.denied","status":403}
-shop: audit chain of 32 entries verifies
+shop: audit chain of 33 entries verifies
 shop: 13 transaction archive frame(s) authenticate, and the anchors between the journals match
 system: verifies, exit status 0
 ```

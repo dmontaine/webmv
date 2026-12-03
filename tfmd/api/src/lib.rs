@@ -46,6 +46,7 @@ mod project;
 mod queries;
 mod recshape;
 mod records;
+mod refused;
 mod registry;
 mod reports;
 mod route_codes;
@@ -53,6 +54,7 @@ mod routes;
 mod sessions;
 mod settings;
 mod signin;
+mod strict;
 mod table;
 mod users;
 
@@ -630,6 +632,12 @@ impl Api {
         let mut ctx = Ctx { api: self, req, params, ident: None, db: None, p: None, file: None, client, req_id: req_id.to_string(), mcp, rate: None, op };
         let authorised = self.authorise(&mut ctx, route);
         *rl = ctx.rate;
+        // the one rule for every JSON body: a member the route does not take is refused, naming it, before anything is done
+        let authorised = authorised.and_then(|_| strict::check_body(route, req));
+        // a refused write of a record leaves its entry in the audit trail, whatever the reason and wherever it was refused
+        if let Err(e) = &authorised {
+            refused::note_route(&ctx, route, e);
+        }
         authorised?;
         // who this request is from, for the heavy slots (a computed field marked heavy asks for one deep inside a read)
         let _who = ctx.ident.as_ref().map(|i| heavy::set_current(&system::principal_key(i), heavy::Class::Person));
@@ -687,6 +695,9 @@ impl Api {
                 let date = ctx.db.as_ref().map_or_else(|| "an unrecorded date".to_string(), |h| db::rekey::retired_on(&h.db, g));
                 result = Err(ApiError::new(500, "key.generation_retired", format!("The value is of generation {}, retired on {}: the server holds no key for it. Restore it from a backup made since, or ask an administrator.", g, date)));
             }
+        }
+        if let Err(e) = &result {
+            refused::note_route(&ctx, route, e);
         }
         match pending {
             None => result,
@@ -912,6 +923,9 @@ impl Api {
             p.os = false;
             p.elevated = false;
         }
+        // who and where are known from here on, even when a check below refuses (a refused write is noted in the database's audit trail)
+        ctx.p = Some(p.clone());
+        ctx.db = Some(dbh.clone());
         let raw_off = || {
             ApiError::gate("users_read_raw", format!("Users do not read raw records in {}. Use the published applications, or an admin may turn on users_read_raw for this database.", name))
         };
