@@ -138,19 +138,53 @@ impl System {
     /// The system audit entry for a database whose data file was renamed from `NAME.tfmd` to `NAME.wmv` by the directory pass
     /// (`db::adopt_dir`: the product's new name); the subject is the database's name.  Fail closed: an error is the caller's to treat.
     pub fn audit_data_file_renamed(&self, name: &str, actor: &str) -> Result<(), String> {
+        self.audit_data_file_renamed_id(name, actor, "")
+    }
+
+    fn audit_data_file_renamed_id(&self, name: &str, actor: &str, id: &str) -> Result<(), String> {
         let text = format!("data file renamed from {}{} to {}.wmv (the product's new name)", name, db::OLD_DATA_EXT, name);
-        let note = Note::new("db.data_file_renamed", text).s("database", name);
+        let mut note = Note::new("db.data_file_renamed", text).s("database", name);
+        if !id.is_empty() {
+            note = note.s("rename_id", id);
+        }
         self.audit_note(actor, "local", Action::KeyEvent, Outcome::Success, name, &note)
     }
 
-    /// Writes ONE system audit entry for each rename of a data file in this system's directory that has not been audited yet
-    /// (`db::renamed`: noted by the one place a rename is made).  Nothing renamed, nothing written; a rename is never written twice.
+    /// Whether the system trail already holds the entry of the rename `id`.
+    fn trail_holds_rename(&self, id: &str) -> Result<bool, String> {
+        let audit = &self.db.journals().audit;
+        let mut after = 0;
+        loop {
+            let page = audit.entries(after, 500).map_err(|e| format!("audit journal: {}", e))?;
+            let Some((last, _)) = page.last() else { return Ok(false) };
+            after = *last;
+            for (_, e) in &page {
+                if e.action == Action::KeyEvent && e.after.as_ref().is_some_and(|b| String::from_utf8_lossy(b).contains(id)) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    /// Writes ONE system audit entry for each rename of a data file in this system's directory that has not been audited yet: those
+    /// noted in this process (`db::renamed`: noted by the one place a rename is made) and those a command that could not open the
+    /// system database left recorded in the folder (`NAME.rename-pending`).  Nothing renamed, nothing written; a rename is never
+    /// written twice (the record is removed after its entry; a record whose entry the trail already holds is only removed).
     /// Returns the names audited.
     pub fn audit_renamed(&self) -> Result<Vec<String>, String> {
+        let mut todo: Vec<(String, String)> = db::renamed::take_in(&self.dir).into_iter().map(|r| (r.name, r.id)).collect();
+        for r in db::renamed::recorded_in(&self.dir) {
+            if !todo.contains(&r) {
+                todo.push(r);
+            }
+        }
         let mut done = Vec::new();
-        for r in db::renamed::take_in(&self.dir) {
-            self.audit_data_file_renamed(&r.name, "wmv (start)")?;
-            done.push(r.name);
+        for (name, id) in todo {
+            if !self.trail_holds_rename(&id)? {
+                self.audit_data_file_renamed_id(&name, "wmv (start)", &id)?;
+                done.push(name.clone());
+            }
+            db::renamed::clear_record(&self.dir, &name, &id);
         }
         Ok(done)
     }

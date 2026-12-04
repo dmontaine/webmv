@@ -144,9 +144,53 @@ pub fn met_replaced_files(e: &ApiError) -> bool {
     e.status == 500 && e.code == "server.internal" && (e.detail.contains(journal::RETIRED_MESSAGE) || e.detail.contains("the handle is closed"))
 }
 
+/// `busy()` (the database's `replaced_busy`) when `e` is the error of a request that met swapped files, else `e` unchanged.
+pub(crate) fn busy_if_replaced(e: ApiError, busy: impl FnOnce() -> ApiError) -> ApiError {
+    if met_replaced_files(&e) {
+        busy()
+    } else {
+        e
+    }
+}
+
+/// The `detail` of a problem-document response of status 500 or more, for the server's log (the product's own message; a detail is
+/// cut at 500 characters so a message that quotes a long value never fills the log).
+pub(crate) fn server_error_detail(resp: &Response) -> Option<String> {
+    if resp.status < 500 {
+        return None;
+    }
+    let http::Body::Bytes(b) = &resp.body else { return None };
+    let j = text::json::parse(std::str::from_utf8(b).ok()?).ok()?;
+    match j {
+        Json::Obj(items) => items.into_iter().find(|(k, _)| k == "detail").and_then(|(_, v)| if let Json::Str(s) = v { Some(s.chars().take(500).collect()) } else { None }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod replaced_tests {
     use super::*;
+
+    #[test]
+    fn authorisation_that_met_a_closed_handle_answers_busy_and_another_500_stays() {
+        let busy = || ApiError::new(409, "backup.busy", "again").header("Retry-After", "5");
+        let e = busy_if_replaced(ApiError::internal(store::Error::Io("the handle is closed".into())), busy);
+        assert_eq!((e.status, &*e.code), (409, "backup.busy"));
+        assert!(e.headers.iter().any(|(k, _)| k == "Retry-After"));
+        let e = busy_if_replaced(ApiError::internal("disk full"), busy);
+        assert_eq!((e.status, &*e.code), (500, "server.internal"));
+        let e = busy_if_replaced(ApiError::new(401, "auth.required", "sign in"), busy);
+        assert_eq!(e.status, 401);
+    }
+
+    #[test]
+    fn a_500_response_gives_its_detail_for_the_log_and_a_400_gives_none() {
+        let r = ApiError::internal("journal failure: x").into_response_for("r1");
+        assert_eq!(server_error_detail(&r).as_deref(), Some("journal failure: x"));
+        assert_eq!(server_error_detail(&ApiError::bad("no").into_response_for("r2")), None);
+        let long = ApiError::internal("y".repeat(900)).into_response_for("r3");
+        assert_eq!(server_error_detail(&long).unwrap().chars().count(), 500);
+    }
 
     #[test]
     fn a_request_that_met_a_closed_handle_is_not_a_500_and_another_internal_error_is_left_alone() {

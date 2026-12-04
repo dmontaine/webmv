@@ -78,6 +78,8 @@ export function createTablePage(ctx) {
     if (st.q) p.set('q', st.q);
     if (st.sort.length) p.set('sort', st.sort.join(','));
     const qs = p.toString();
+    // Only while the address still names this list: a load that finishes after the person has gone elsewhere writes nothing.
+    if (typeof location !== 'undefined' && String(location.hash).split('?')[0] !== here) return;
     if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', qs ? `${here}?${qs}` : here);
   }
 

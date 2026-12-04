@@ -334,6 +334,7 @@ fn main() {
         }
     };
     // every command that opens the data folder audits the renames it made (`NAME.tfmd` -> `NAME.wmv`) in the system trail, once
+    // (it never changes the command's own exit status: a rename that cannot be audited yet stays recorded in the folder)
     let code = match server::admin::audit_unrecorded_renames() {
         0 => code,
         c => code.max(c),

@@ -6,12 +6,18 @@
 //! came from slicing text at a byte offset that was not a character boundary (`batch2b.rs`).  Here the book's programs and a set of
 //! small ones that exercise the byte-offset code (the old type names, labels, CASE, `s[..]`, formats, interpolation) get a character of 2,
 //! 3 and 4 bytes put at every position, and each ASCII character in turn replaced by one; every tool (check, lint, fix, convert, format) must
-//! answer without panicking.
+//! answer without panicking.  The work is split into several tests (the small programs, and the book's programs in groups) so that
+//! cargo's test threads run them at once.
 
 use basic_check::*;
+use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Once;
 
 const CHARS: [&str; 3] = ["\u{e9}", "\u{20ac}", "\u{1f600}"];
+
+/// How many groups the book's programs are split into (sorted file names, group = index modulo this).
+const GROUPS: usize = 6;
 
 /// Programs that reach the byte-offset code: old spellings, local types, labels, CASE, substrings, masks, interpolation.
 const SMALL: &[&str] = &[
@@ -22,6 +28,37 @@ const SMALL: &[&str] = &[
     "execute 'LIST ORDERS WITH STATUS = \"OPEN\" BY.DSND AMOUNT'\nread r from f, id else null\nend\n",
     "a = 'caf\u{e9}'\nb = a cat 'x'\nloop\n   readnext id else exit\nrepeat\nend\n",
 ];
+
+thread_local! {
+    /// The case this thread is working on (empty when the thread is not in a case), and the panics met in it.
+    static HERE: RefCell<String> = const { RefCell::new(String::new()) };
+    static FOUND: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+static HOOK: Once = Once::new();
+
+/// Installed once and kept: a panic on a thread that is in a case is noted (location and that thread's own case) and kept quiet;
+/// any other panic goes to the hook that was there before.
+fn install_hook() {
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if ACTIVE.with(|a| a.get()) {
+                let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+                let note = format!("{} ({})", at, HERE.with(|h| h.borrow().clone()));
+                FOUND.with(|f| {
+                    let mut f = f.borrow_mut();
+                    if !f.iter().any(|x| x.starts_with(&at)) {
+                        f.push(note);
+                    }
+                });
+            } else {
+                previous(info);
+            }
+        }));
+    });
+}
 
 fn tools(src: &str) {
     let o = Options::default();
@@ -46,70 +83,105 @@ fn the_old_type_scan_does_not_slice_inside_a_character() {
     }
 }
 
-#[test]
-fn no_tool_panics_on_multibyte_characters_at_any_position() {
+/// The book's programs, sorted by file name.
+fn book_programs() -> Vec<(String, String)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/book/examples_bp/programs");
-    let mut sources: Vec<(String, String)> = SMALL.iter().enumerate().map(|(i, s)| (format!("small{}", i), s.to_string())).collect();
+    let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         let mut files: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bas")).collect();
         files.sort();
         for p in files {
             if let Ok(s) = std::fs::read_to_string(&p) {
-                sources.push((p.file_name().unwrap().to_string_lossy().to_string(), s));
+                out.push((p.file_name().unwrap().to_string_lossy().to_string(), s));
             }
         }
     }
-    assert!(sources.len() > 6, "the book's programs are found");
-    let found = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let f2 = found.clone();
-    let here = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let h2 = here.clone();
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        let m = f2.lock().unwrap();
-        let mut m = m;
-        let note = format!("{} ({})", at, h2.lock().unwrap());
-        if !m.iter().any(|x| x.starts_with(&at)) {
-            m.push(note);
-        }
-    }));
+    out
+}
+
+/// Every character at, and replacing, every position of every source, on a thread with a 64 MB stack; the panics it met come back.
+fn run_cases(sources: Vec<(String, String)>) -> Vec<String> {
+    install_hook();
     let result = std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn({
-            let here = here.clone();
-            move || {
-                for (name, src) in &sources {
-                    // every position (a small program) or every few bytes (a long one): the character goes in, and replaces what is there
-                    let step = if src.len() <= 400 { 1 } else { 1 + src.len() / 120 };
-                    for (ci, ch) in CHARS.iter().enumerate() {
-                        let mut at = 0;
-                        while at <= src.len() {
-                            if src.is_char_boundary(at) {
-                                let mut ins = src.clone();
-                                ins.insert_str(at, ch);
-                                *here.lock().unwrap() = format!("{} insert {} at {}", name, ci, at);
-                                let _ = catch_unwind(AssertUnwindSafe(|| tools(&ins)));
-                                if at < src.len() {
-                                    let c = src[at..].chars().next().unwrap();
-                                    let mut rep = String::with_capacity(src.len() + 4);
-                                    rep.push_str(&src[..at]);
-                                    rep.push_str(ch);
-                                    rep.push_str(&src[at + c.len_utf8()..]);
-                                    *here.lock().unwrap() = format!("{} replace {} at {}", name, ci, at);
-                                    let _ = catch_unwind(AssertUnwindSafe(|| tools(&rep)));
-                                }
+        .spawn(move || {
+            ACTIVE.with(|a| a.set(true));
+            for (name, src) in &sources {
+                // every position (a small program) or every few bytes (a long one): the character goes in, and replaces what is there
+                let step = if src.len() <= 400 { 1 } else { 1 + src.len() / 120 };
+                for (ci, ch) in CHARS.iter().enumerate() {
+                    let mut at = 0;
+                    while at <= src.len() {
+                        if src.is_char_boundary(at) {
+                            let mut ins = src.clone();
+                            ins.insert_str(at, ch);
+                            HERE.with(|h| *h.borrow_mut() = format!("{} insert {} at {}", name, ci, at));
+                            let _ = catch_unwind(AssertUnwindSafe(|| tools(&ins)));
+                            if at < src.len() {
+                                let c = src[at..].chars().next().unwrap();
+                                let mut rep = String::with_capacity(src.len() + 4);
+                                rep.push_str(&src[..at]);
+                                rep.push_str(ch);
+                                rep.push_str(&src[at + c.len_utf8()..]);
+                                HERE.with(|h| *h.borrow_mut() = format!("{} replace {} at {}", name, ci, at));
+                                let _ = catch_unwind(AssertUnwindSafe(|| tools(&rep)));
                             }
-                            at += step;
                         }
+                        at += step;
                     }
                 }
             }
+            ACTIVE.with(|a| a.set(false));
+            FOUND.with(|f| f.borrow().clone())
         })
         .unwrap()
         .join();
-    std::panic::set_hook(previous);
-    assert!(result.is_ok());
-    let found = found.lock().unwrap();
-    assert!(found.is_empty(), "panics (location, the case): {:#?}", *found);
+    let found = result.expect("the worker thread ended without a panic of its own");
+    assert!(found.is_empty(), "panics (location, the case): {:#?}", found);
+    found
+}
+
+fn group(n: usize) {
+    let sources: Vec<(String, String)> = book_programs().into_iter().enumerate().filter(|(i, _)| i % GROUPS == n).map(|(_, p)| p).collect();
+    run_cases(sources);
+}
+
+#[test]
+fn the_books_programs_are_found() {
+    assert!(SMALL.len() + book_programs().len() > 6, "the book's programs are found");
+}
+
+#[test]
+fn multibyte_small_programs() {
+    run_cases(SMALL.iter().enumerate().map(|(i, s)| (format!("small{}", i), s.to_string())).collect());
+}
+
+#[test]
+fn multibyte_book_group_0() {
+    group(0);
+}
+
+#[test]
+fn multibyte_book_group_1() {
+    group(1);
+}
+
+#[test]
+fn multibyte_book_group_2() {
+    group(2);
+}
+
+#[test]
+fn multibyte_book_group_3() {
+    group(3);
+}
+
+#[test]
+fn multibyte_book_group_4() {
+    group(4);
+}
+
+#[test]
+fn multibyte_book_group_5() {
+    group(5);
 }

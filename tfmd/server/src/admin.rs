@@ -275,8 +275,10 @@ pub fn data_dir_of_args(args: &[Vec<u8>]) -> PathBuf {
 /// The last step of every command that is carried out in this process: a command that opened a database but not the system database
 /// (`wmv dump`, `wmv query`, `wmv conv`, ...) may have renamed `NAME.tfmd` to `NAME.wmv` (`db::renamed`).  The system database is then
 /// opened (it adopts its own old name too) to write ONE `db.data_file_renamed`
-/// entry for each database renamed (the key the command used is tried first, then the system's key file).  Returns 0, or 1 when an entry
-/// could not be written (said on standard error: the rename is never silent).
+/// entry for each database renamed (the key the command used is tried first, then the system's key file).  A command that succeeded NEVER
+/// fails here: when no key opens the system database yet, nothing is said and nothing is lost - every rename is recorded in the data
+/// folder (`NAME.rename-pending`, written when the rename was made) and the next command or server start that opens the system
+/// database writes its entry (`System::audit_renamed`).  Always returns 0, the command's own status is kept.
 pub fn audit_unrecorded_renames() -> i32 {
     let mut dirs: Vec<(PathBuf, Vec<SecretKey>)> = Vec::new();
     for r in db::renamed::pending() {
@@ -291,29 +293,18 @@ pub fn audit_unrecorded_renames() -> i32 {
             dirs[at].1.push(k);
         }
     }
-    let mut code = 0;
     for (dir, mut keys) in dirs {
         if let Ok((k, _)) = master::resolve(None, &dir.join(auth::SYSTEM_NAME), false) {
             keys.push(k);
         }
-        let mut last = String::from("no master key opens the system database");
-        let mut written = false;
         for k in keys {
-            // System::open writes the entries of everything noted for this directory
-            match System::open(&dir, &k, auth::Config::default()) {
-                Ok(_) => {
-                    written = true;
-                    break;
-                }
-                Err(m) => last = m,
+            // System::open writes the entries of everything noted or recorded for this directory
+            if System::open(&dir, &k, auth::Config::default()).is_ok() {
+                break;
             }
         }
-        if !written || !db::renamed::take_in(&dir).is_empty() {
-            oslayer::errln!("wmv: a data file of {} was renamed to its new name, but the system audit trail could not be written ({})", dir.display(), last);
-            code = 1;
-        }
     }
-    code
+    0
 }
 
 /// Section 13 item 11: the binary calls this at start-up, so every command that finds the master through `db::master::resolve` (the

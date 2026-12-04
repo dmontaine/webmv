@@ -289,6 +289,78 @@ fn every_command_that_opens_the_data_folder_audits_its_renames_once() {
     }
 }
 
+fn rename_entries_for(e: &Env, n: &str) -> usize {
+    renamed_entries(e).iter().filter(|t| t.contains(&format!("renamed from {}.tfmd to {}.wmv", n, n))).count()
+}
+
+/// `wmv db migrate main` renames `main.tfmd` and succeeds even though no key opens the system database at the end of the command (the
+/// command line gave none to the last step): the rename is RECORDED in the folder, and the next command that opens the system database
+/// writes its one entry and removes the record; a further open adds nothing.
+#[test]
+fn a_migrate_that_renames_succeeds_and_its_rename_is_audited_by_the_next_open() {
+    let e = Env::new();
+    assert_eq!(e.run(&["db", "create", "shop"]).0, 0);
+    std::fs::rename(e.data().join("main.wmv"), e.data().join("main.tfmd")).unwrap();
+    let (c, out, err) = e.run(&["db", "migrate", "main"]);
+    assert_eq!(c, 0, "{}{}", out, err);
+    assert!(e.data().join("main.wmv").is_file() && !e.data().join("main.tfmd").exists(), "{}", err);
+    let rec = e.data().join("main.rename-pending");
+    assert!(rec.is_file(), "the rename is recorded durably when the trail could not be written");
+    assert_eq!(mode_of(&rec), 0o600);
+    let (c, _, err) = e.run(&["user", "list"]);
+    assert_eq!(c, 0, "{}", err);
+    assert_eq!(rename_entries_for(&e, "main"), 1, "{:?}", renamed_entries(&e));
+    assert!(!rec.exists(), "the record is removed once the entry is written");
+    let (c, _, err) = e.run(&["user", "list"]);
+    assert_eq!(c, 0, "{}", err);
+    assert_eq!(renamed_entries(&e).len(), 1, "{:?}", renamed_entries(&e));
+    all_chains_verify(&e);
+}
+
+/// `wmv db migrate --all` with main, shop and system old-named: one entry each.
+#[test]
+fn a_migrate_all_audits_every_rename_once() {
+    let e = Env::new();
+    assert_eq!(e.run(&["db", "create", "shop"]).0, 0);
+    old_names(&e);
+    let (c, out, err) = e.run(&["db", "migrate", "--all"]);
+    assert_eq!(c, 0, "{}{}", out, err);
+    for n in ["main", "shop", "system"] {
+        assert!(e.data().join(format!("{}.wmv", n)).is_file() && !e.data().join(format!("{}.tfmd", n)).exists(), "{} {}", n, err);
+    }
+    let (c, _, err) = e.run(&["user", "list"]);
+    assert_eq!(c, 0, "{}", err);
+    for n in ["main", "shop", "system"] {
+        assert_eq!(rename_entries_for(&e, n), 1, "{} {:?}", n, renamed_entries(&e));
+    }
+    assert_eq!(renamed_entries(&e).len(), 3);
+    let (c, _, err) = e.run(&["user", "list"]);
+    assert_eq!(c, 0, "{}", err);
+    assert_eq!(renamed_entries(&e).len(), 3);
+    all_chains_verify(&e);
+}
+
+/// A crash between writing the entry and removing the record leaves the record behind: the next open finds the entry in the trail and
+/// writes nothing more.
+#[test]
+fn a_record_left_behind_after_its_entry_was_written_adds_no_second_entry() {
+    let e = Env::new();
+    assert_eq!(e.run(&["db", "create", "shop"]).0, 0);
+    std::fs::rename(e.data().join("main.wmv"), e.data().join("main.tfmd")).unwrap();
+    assert_eq!(e.run(&["db", "migrate", "main"]).0, 0);
+    let rec = e.data().join("main.rename-pending");
+    let id = std::fs::read_to_string(&rec).unwrap();
+    assert_eq!(e.run(&["user", "list"]).0, 0);
+    assert_eq!(rename_entries_for(&e, "main"), 1);
+    // the crash: the record is still there
+    std::fs::write(&rec, &id).unwrap();
+    let (c, _, err) = e.run(&["user", "list"]);
+    assert_eq!(c, 0, "{}", err);
+    assert_eq!(rename_entries_for(&e, "main"), 1, "{:?}", renamed_entries(&e));
+    assert!(!rec.exists(), "the stale record is removed");
+    all_chains_verify(&e);
+}
+
 /// `n` characters in a row of `secret` (or more) in `text`: part of a key leaked.
 fn holds_a_run_of(text: &str, secret: &str, n: usize) -> bool {
     let t = text.to_ascii_uppercase();

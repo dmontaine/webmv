@@ -6,16 +6,30 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Fixes (4 Dec 2026)
+
+**Fixed:** a form's list page still loading when the person went elsewhere (New record, a breadcrumb, Back) wrote its own address over
+the page now showing - old: the address became the list's (the new page vanished, or showed under the list's address, so a reload or a
+bookmark gave the list); new: a list page writes the address only while the address still names it.
+
 ## Fixes (3 Dec 2026)
 
 **Fixed:** every command that opens the data folder (`wmv dump`, `wmv query`, `wmv db migrate`, `wmv user list` ...) used to rename a
 database made under the first name (`NAME.tfmd` -> `NAME.wmv`) without a word in the audit trail unless it opened the system database -
 old: renamed silently; new: exactly one `db.data_file_renamed` entry per renamed database in the SYSTEM audit trail, none in the
-database's own, none when nothing was renamed, never two for one rename. **Fixed:** `POST /dbs/{db}/queries/{name}/run` only reads, but
+database's own, none when nothing was renamed, never two for one rename. A command that succeeded never fails because its rename
+could not be audited yet (`wmv db migrate`, which runs before any key is available): old: it printed an error and exited 1 after the
+move; new: the rename is recorded in the data folder (`NAME.rename-pending`, owner-only) and the next command or server start that
+opens the system database writes its one entry and removes the record (a record whose entry is already in the trail is only
+removed). **Fixed:** `POST /dbs/{db}/queries/{name}/run` only reads, but
 the OpenAPI document declared `Idempotency-Key` on it - old: declared; new: not (a POST that only looks takes no key). **Fixed:** the
 summary of that route named `POST /query`, which is not a route - old: `POST /query`; new: `POST /dbs/{db}/query`. **Fixed:** `wmv basic
 explain --help` (and `-h`) answered "unknown code" - old: unknown code; new: `usage: wmv basic explain CODE`, exit 0, as every `wmv
-basic` subcommand answers `--help`.
+basic` subcommand answers `--help`. **Fixed:** a request that met the files of its database being swapped (a rekey's or an
+after-theft's first phase, a restore) while it was being authorised answered 500 `server.internal` - old: 500; new: 409
+`backup.busy` with `Retry-After`, as a request that meets the swap later already did, and no refused-write entry in the audit trail.
+**Fixed:** the server's log line of a request that answered 500 or more now carries its `detail` (the product's own message, cut at
+500 characters), so a 500 leaves its cause on the server.
 
 ## Security fixes: the unknown member, the formula in BASIC, the command line's guard, the refused write (3 Dec 2026)
 

@@ -183,6 +183,10 @@ and whether it succeeded.
   `reason: "role"`; an admin who has not entered admin mode with `reason: "admin_mode"`. The `user` filter finds a person's entries however they were
   made: as themself, through a token, or in admin mode.
 - Failing closed: by design, an audit write that fails fails the operation.
+- **A data file renamed from its first name is audited once, in the system trail only.** Any command or server start that opens a database
+  made as `NAME.tfmd` renames it to `NAME.wmv` and writes one `db.data_file_renamed` entry. A command that runs before a key can open the
+  system database (`wmv db migrate`) still succeeds: the rename is kept in the data folder as `NAME.rename-pending` (owner-only), and the
+  next command or server start that opens the system database writes the entry, once, and removes it.
 - **Credentials are never in the trail.** The system trail records that a sign-in password, an admin password, an authenticator
   (second factor) or a token was set, changed, reset or revoked ("password changed", "admin password set", "second factor
   enrolled", "second factor reset", "token created", "token revoked") - never the value. A change to a person's or token's record

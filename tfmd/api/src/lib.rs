@@ -576,21 +576,21 @@ impl Api {
             Some(ri) => ri.headers(resp),
             None => resp,
         };
-        self.log(
-            if resp.status >= 500 { "error" } else { "info" },
-            "request",
-            vec![
-                ("request_id", jx::s(&req_id)),
-                ("method", jx::s(&req.method)),
-                ("path", jx::s(&req.path)),
-                ("route", jx::s(route_id)),
-                ("status", jx::n(resp.status as u64)),
-                ("ms", jx::n(t0.elapsed().as_millis() as u64)),
-                ("client", jx::s(&client_addr(req))),
-                ("user", who.as_deref().map_or(Json::Null, jx::s)),
-                ("via", jx::s(via)),
-            ],
-        );
+        let mut fields = vec![
+            ("request_id", jx::s(&req_id)),
+            ("method", jx::s(&req.method)),
+            ("path", jx::s(&req.path)),
+            ("route", jx::s(route_id)),
+            ("status", jx::n(resp.status as u64)),
+            ("ms", jx::n(t0.elapsed().as_millis() as u64)),
+            ("client", jx::s(&client_addr(req))),
+            ("user", who.as_deref().map_or(Json::Null, jx::s)),
+            ("via", jx::s(via)),
+        ];
+        if let Some(d) = err::server_error_detail(&resp) {
+            fields.push(("detail", jx::s(&d)));
+        }
+        self.log(if resp.status >= 500 { "error" } else { "info" }, "request", fields);
         resp
     }
 
@@ -604,21 +604,21 @@ impl Api {
             Ok(r) => r,
             Err(e) => e.into_response_for(&req_id),
         };
-        self.log(
-            if resp.status >= 500 { "error" } else { "info" },
-            "request",
-            vec![
-                ("request_id", jx::s(&req_id)),
-                ("method", jx::s(&req.method)),
-                ("path", jx::s(&req.path)),
-                ("route", jx::s(route_id)),
-                ("status", jx::n(resp.status as u64)),
-                ("ms", jx::n(t0.elapsed().as_millis() as u64)),
-                ("client", jx::s(&client_addr(req))),
-                ("user", who.as_deref().map_or(Json::Null, jx::s)),
-                ("via", jx::s("operation")),
-            ],
-        );
+        let mut fields = vec![
+            ("request_id", jx::s(&req_id)),
+            ("method", jx::s(&req.method)),
+            ("path", jx::s(&req.path)),
+            ("route", jx::s(route_id)),
+            ("status", jx::n(resp.status as u64)),
+            ("ms", jx::n(t0.elapsed().as_millis() as u64)),
+            ("client", jx::s(&client_addr(req))),
+            ("user", who.as_deref().map_or(Json::Null, jx::s)),
+            ("via", jx::s("operation")),
+        ];
+        if let Some(d) = err::server_error_detail(&resp) {
+            fields.push(("detail", jx::s(&d)));
+        }
+        self.log(if resp.status >= 500 { "error" } else { "info" }, "request", fields);
         resp
     }
 
@@ -631,6 +631,11 @@ impl Api {
         }
         let mut ctx = Ctx { api: self, req, params, ident: None, db: None, p: None, file: None, client, req_id: req_id.to_string(), mcp, rate: None, op };
         let authorised = self.authorise(&mut ctx, route);
+        // files swapped under the authorisation itself (the catalog read met a closed handle): 409 `backup.busy`, not a refusal, no audit entry
+        let authorised = match (authorised, &ctx.db) {
+            (Err(e), Some(h)) => Err(err::busy_if_replaced(e, || h.replaced_busy())),
+            (other, _) => other,
+        };
         *rl = ctx.rate;
         // the one rule for every JSON body: a member the route does not take is refused, naming it, before anything is done
         let authorised = authorised.and_then(|_| strict::check_body(route, req));

@@ -5,6 +5,30 @@ members = ["http", "auth", "api", "server", "oslayer", "console", "dh", "record"
 [profile.release]
 opt-level = 2
 
+# 4 Dec 2026 (the owner: "optimize the testing to reduce the amount of time consumed by testing"; Fable reviewed it): the BASIC tool
+# crates are compiled optimised in development and test builds - their fuzz-style tests (basic-check/tests/utf8_slices.rs: every tool
+# on every program with a character at every position) took 296 s unoptimised, 76 s so.  Overflow checks and debug assertions stay ON,
+# written out so a later edit cannot drop them; release ships at opt-level 2, so the tests come closer to what ships.
+[profile.dev.package.basic-syntax]
+opt-level = 2
+overflow-checks = true
+debug-assertions = true
+
+[profile.dev.package.basic-check]
+opt-level = 2
+overflow-checks = true
+debug-assertions = true
+
+[profile.dev.package.text]
+opt-level = 2
+overflow-checks = true
+debug-assertions = true
+
+[profile.dev.package.limits]
+opt-level = 2
+overflow-checks = true
+debug-assertions = true
+
 # The browser-BASIC trial (2 Dec 2026): `cargo build --target wasm32-unknown-unknown -p browser-basic --profile wasm-trial`.  Its own
 # profile; the default profiles are as they were.
 [profile.wasm-trial]

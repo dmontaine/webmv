@@ -338,6 +338,45 @@ fn a_user_opens_an_app_lists_edits_saves_and_meets_a_conflict() {
     assert!(bad.is_empty(), "the page reported problems: {:?}", bad);
 }
 
+/// DF-1: a list page whose first load is still in flight never writes its address over the page the
+/// person has gone to (New record, a breadcrumb, Back).
+#[test]
+fn a_list_page_still_loading_never_rewrites_the_address_after_the_person_has_left_it() {
+    let Some((_env, mut b, url, _dev)) = setup() else { return };
+    b.navigate(&url);
+    sign_in_ui(&mut b, "user1", PW);
+    b.wait_for("document.querySelector('main h1')?.textContent === 'Databases'", "databases");
+    b.goto("#/db/main/apps/sales");
+    b.wait_sel("#app-menu");
+    // The layout request waits for a release; the list's first page request (POST .../table, made by reload() after updateAddress()) sets a flag.
+    b.eval(
+        r#"(() => {
+  const f = window.fetch.bind(window);
+  let release; const gate = new Promise((r) => { release = r; });
+  window.__release = () => release(true);
+  window.__records = false;
+  let released = false;
+  gate.then(() => { released = true; });
+  window.fetch = (u, o) => {
+    const s = String(u);
+    if (s.includes('/table/layout') && (!o || !o.method || o.method === 'GET')) return gate.then(() => f(u, o));
+    if (released && s.endsWith('/forms/orders/table')) window.__records = true;
+    return f(u, o);
+  };
+  return true;
+})()"#,
+    );
+    b.goto("#/db/main/apps/sales/f/orders");
+    b.wait_sel("#records-table");
+    b.goto("#/db/main/apps/sales/f/orders/r/O1");
+    b.wait_sel("#save");
+    b.eval("window.__release(); true");
+    b.wait_for("window.__records === true", "the list's first records request after the release");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(b.eval_str("location.hash"), "#/db/main/apps/sales/f/orders/r/O1", "the address was rewritten by the page that was left");
+    assert_eq!(b.count("#save"), 1, "the record form is still shown");
+}
+
 /// The tests reach the sheet's state through a function THEY hand the page; the served page
 /// exposes nothing of its own.
 fn test_hook(b: &mut Browser) {
