@@ -789,6 +789,7 @@ pub(crate) fn run_form_handler(ctx: &Ctx, dbh: &DbHandle, p: &Principal, loaded:
         allow_os: false,
         cancel: None,
         why: "form handler",
+        user_locale: ctx.ident()?.user.locale.clone(),
     };
     let res = match within {
         // inside the form write's transaction: what the handler writes is rolled back with it
@@ -917,6 +918,7 @@ pub fn call(ctx: &mut Ctx) -> ApiResult<Response> {
         allow_os: true,
         cancel: None,
         why: "call",
+        user_locale: ctx.ident()?.user.locale.clone(),
     });
     // The programs that could do more than their caller may (definer rights, `os`) are always on the audit trail.
     if info.runs_as.is_some() || p.os {

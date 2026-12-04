@@ -22,10 +22,14 @@ fn value_json(v: &Value) -> Json {
     v.to_json()
 }
 
-fn system_body(ctx: &Ctx) -> ApiResult<String> {
+fn system_body(ctx: &Ctx, warnings: Vec<Json>) -> ApiResult<String> {
     let o = ctx.api.sys.system_overrides().map_err(ApiError::internal)?;
     let mut items: Vec<(String, Json)> = settings::defs(Scope::System).map(|d| (d.name.to_string(), value_json(&o.value(d)))).collect();
     items.push(("version".to_string(), jx::s(env!("CARGO_PKG_VERSION"))));
+    // an accepted change that deserves a word (L4, clarification 10): the answer carries `warnings`
+    if !warnings.is_empty() {
+        items.push(("warnings".to_string(), Json::Arr(warnings)));
+    }
     Ok(Json::Obj(items).to_text())
 }
 
@@ -137,18 +141,26 @@ fn sentence(m: String) -> String {
 }
 
 pub fn get_system(ctx: &mut Ctx) -> ApiResult<Response> {
-    Ok(Response::new(200).json(system_body(ctx)?))
+    Ok(Response::new(200).json(system_body(ctx, Vec::new())?))
 }
 
 pub fn patch_system(ctx: &mut Ctx) -> ApiResult<Response> {
     let changes = parse_patch(ctx, Scope::System)?;
     let actor = actor_of(ctx.ident()?);
+    let mut warnings: Vec<Json> = Vec::new();
     for (def, v) in changes {
-        ctx.api.sys.set_system_setting_value(def.name, v, &actor, &ctx.client).map_err(|m| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name)))?;
+        let changed = ctx.api.sys.set_system_setting_value(def.name, v, &actor, &ctx.client).map_err(|m| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name)))?;
+        // formats.locale changes how EVERY program formats and parses (L4, L5)
+        if def.name == "formats.locale" && changed.is_some() {
+            warnings.push(jx::obj(vec![
+                ("code", jx::s("formats.locale_changes_programs")),
+                ("detail", jx::s("formats.locale changes how every program, job, call, MCP tool and the API formats and parses dates, numbers and amounts; a program that reads text people typed may now read it differently.  Check the programs that parse before relying on it.")),
+            ]));
+        }
     }
     // a pin of heavy_slots is followed at once (the machine is read again every few seconds besides)
     ctx.api.refresh_capacity();
-    Ok(Response::new(200).json(system_body(ctx)?))
+    Ok(Response::new(200).json(system_body(ctx, warnings)?))
 }
 
 pub fn get_db(ctx: &mut Ctx) -> ApiResult<Response> {

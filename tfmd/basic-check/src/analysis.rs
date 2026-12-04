@@ -203,9 +203,9 @@ impl<'a> Walker<'a> {
             if (n == "format" || n == "parse") && self.any_sig(n).is_none() {
                 for a in args.iter().skip(1) {
                     if let Expr::Binary(BinOp::Eq, l, _, _) = a {
-                        if let Expr::Name(_, sp) = &**l {
+                        if let Expr::Name(label, sp) = &**l {
                             // an unknown option is reported by B0200, not as a variable read but never assigned
-                            if n == "format" {
+                            if n == "format" || basic_syntax::tables::PARSE_OPTIONS.contains(&label.as_str()) {
                                 skip.push(sp.start);
                             }
                         }

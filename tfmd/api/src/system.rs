@@ -86,6 +86,10 @@ impl Api {
         // the session times follow the settings too (an administrator who lowers the idle time means it for the sessions open now)
         let changed = |name: &str| settings::find(name).and_then(|def| pin_differs(self, name, def.default_value().as_u64()));
         self.sessions.set_times(changed("session_idle_seconds"), changed("session_absolute_seconds"));
+        // formats.locale is what programs format in (L4); a tag that no longer resolves starts the server in en-US (L4a: /system/health says so)
+        if locales::set_default(&self.sys.system_value("formats.locale").to_text()).is_err() {
+            let _ = locales::set_default(locales::DELIVERED);
+        }
         let mut c = self.cap.lock().unwrap_or_else(|e| e.into_inner());
         c.now = m;
         c.derived = d;
@@ -241,11 +245,25 @@ pub fn get_usage(ctx: &mut Ctx) -> ApiResult<Response> {
     Ok(Response::new(200).json(Json::Obj(v).to_text()))
 }
 
+/// `GET /locales`: every locale WebMV formats in (names table L2; CLDR's available locales and its default-content tags).
+pub fn get_locales(_ctx: &mut Ctx) -> ApiResult<Response> {
+    let items: Vec<Json> = locales::list()
+        .into_iter()
+        .map(|(tag, name, cur)| jx::obj(vec![("tag", jx::s(tag)), ("name", jx::s(name)), ("currency", cur.map_or(Json::Null, jx::s))]))
+        .collect();
+    Ok(Response::new(200).json(jx::obj(vec![("locales", Json::Arr(items))]).to_text()))
+}
+
 pub fn get_health(ctx: &mut Ctx) -> ApiResult<Response> {
     ctx.api.refresh_capacity();
-    let items = {
+    let mut items = {
         let c = ctx.api.cap.lock().unwrap_or_else(|e| e.into_inner());
         capacity::health(&c.now, &c.derived, &c.started)
     };
+    // L4a: a formats.locale that no longer resolves (after a CLDR update); programs format in en-US meanwhile
+    let tag = ctx.api.sys.system_value("formats.locale").to_text();
+    if let Err(e) = locales::resolve(&tag) {
+        items.push(capacity::item("formats.locale_unknown", Some("formats.locale"), "warning", &format!("formats.locale is {tag:?}, which has no table now; programs format in en-US meanwhile ({})", e.message), "Set formats.locale to a tag `wmv locales` lists."));
+    }
     Ok(Response::new(200).json(jx::obj(vec![("items", Json::Arr(items)), ("next", Json::Null)]).to_text()))
 }

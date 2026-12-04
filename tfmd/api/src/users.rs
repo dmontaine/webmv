@@ -322,6 +322,8 @@ pub fn my_access(ctx: &mut Ctx) -> ApiResult<Response> {
         ("kind", jx::s(u.kind())),
         ("language", u.language.as_deref().map_or(Json::Null, jx::s)),
         ("locale", u.locale.as_deref().map_or(Json::Null, jx::s)),
+        // the locale the SERVER writes this person's reports in (names table S2, L5 (d)): their own when it has a table, else the system's
+        ("report_locale", jx::s(&u.locale.as_deref().and_then(|l| locales::resolve(l).ok()).map_or_else(locales::default_tag, |l| l.tag.to_string()))),
         ("last_signin_at", if u.last_signin == 0 { Json::Null } else { jx::s(&http::timefmt::iso8601(u.last_signin)) }),
         ("databases", Json::Arr(dbs)),
     ]);

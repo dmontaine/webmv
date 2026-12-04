@@ -19,7 +19,7 @@ runs it: it can never show more than the same query would. Every example on this
 - [The file: `reports/NAME.report.json`](#the-file-reportsnamereportjson)
 - [Bands](#bands) - [Elements](#elements) - [Text with values in it](#text-with-values-in-it)
 - [Aggregates](#aggregates) - [Formulas and computed columns](#formulas-and-computed-columns) - [Display formats](#display-formats)
-- [Charts](#charts) - [Parameters](#parameters) - [The default report](#the-default-report)
+- [Charts](#charts) - [Parameters](#parameters) - [The default report](#the-default-report) - [Locales and currencies](#locales-and-currencies)
 - [Outputs](#outputs) - [PDF](#pdf) - [Printing](#printing) - [Preview, print and download](#preview-print-and-download) - [Rights and masking](#rights-and-masking)
 - [Deploying, and what is checked](#deploying-and-what-is-checked) - [The command line](#the-command-line) - [Not built yet](#not-built-yet)
 
@@ -328,7 +328,7 @@ wanted everywhere, a report formula when it is the report's own.
 A value is shown the way BASIC's `format` shows it: **named options and named formats, never a mask string**. A report does not hold a picture of
 the result (`#,##0.00`, `DD MMM YYYY`); it says what it wants in words, and it is the very formatter of BASIC that does it (`docs/basic.md`,
 "Formats, parsing and Invalid values"), so a number or a date reads the same in a program and on a page. English only for now: `,` groups thousands
-and `.` is the decimal point. A value the format cannot be applied to is shown as it is.
+and `.` is the decimal point unless the report is written in another locale ([below](#locales-and-currencies)). A value the format cannot be applied to is shown as it is.
 
 An element that shows a value (`field`, `formula`, `aggregate`) takes **`format`**, a named format, and the **options**:
 
@@ -698,6 +698,31 @@ framed). What is previewed is the file that prints: no second rendering. The pag
 
 The same page serves both doors: a developer's is `#/db/DB/reports/NAME` and calls the developer routes, a person's is `#/db/DB/apps/APP/rep/NAME` and calls the
 app's routes, so a person has exactly the rights the app gives them. The studio-design libraries UI5 and ECharts are adopted but **not** used by this page.
+
+## Locales and currencies
+
+**Which locale a report is written in** (numbers, dates, names of months, currency symbols), in this order: the definition's own
+`"locale": "de-CH"` (a BCP 47 tag; `wmv project check` refuses a tag WebMV has no table for, `report.locale`); else the run's -
+`POST .../reports/{name}/run` takes `"locale"` (at most 35 letters, digits and hyphens, checked before anything is looked up; `422
+report.invalid` when it is wrong or has no table), and a report a signed-in person runs from their own browser session (the studio, an
+app) otherwise follows that person's own locale (My access -> Language and formats says which one the server uses for them); else the
+system's `formats.locale` (`en-US` as delivered). A token, an MCP agent, a job, a scheduled report and `wmv report run` never follow a
+person's preference: their output does not change because someone edits one. CSV is always canonical (`1234.50`, `2026-11-23`).
+
+**Currency.** An element's `"currency"` is an ISO 4217 code (`"EUR"`), or `true` (the locale's own currency) or `false` (no symbol);
+`"currency_display"` is `symbol` (the default), `narrow` or `code`; `"currency_field": "CUR"` names a column of the data, or a field of the
+file the query leaves out, that holds each row's code. A field the catalog shows as money ([catalog.md](catalog.md#money-a-fields-currency))
+is written as money wherever the element names no format, in its currency; with `"format": "money"` it is still the field's currency
+rather than the locale's own. `wmv project check` trial-formats every format in the report's locale (`en-US` when it has none): money in
+a locale with no currency of its own needs a code, a percent takes no currency, a code CLDR does not know is refused.
+
+**Totals over mixed currencies.** A total of a column whose currency field holds more than one code in the rows summed is written as one
+line per code, in code order, each in the code form (`EUR 1,200.00` / `USD 300.00`; a row with no currency, or a text that is not a code,
+adds a line of the plain number). Over one currency it is one ordinary total. Any other aggregate over mixed currencies is the plain number.
+
+**Who sees a currency.** A reader who may not read the currency field (it is encrypted and they may not decrypt it) sees every amount as
+a plain number with the field's own places, and a mixed total as ONE plain total with no codes. A scheduled report is written as its
+run-as identity, so the people who read it see what that identity sees - the rule of [Rights and masking](#rights-and-masking), unchanged.
 
 ## Rights and masking
 

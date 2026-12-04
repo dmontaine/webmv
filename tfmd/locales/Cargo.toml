@@ -1,0 +1,11 @@
+[package]
+name = "locales"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.93"
+description = "The locales WebMV formats in: tags, numbers, calendars and currency symbols, from the tables cldr-gen makes of Unicode CLDR 49.0.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

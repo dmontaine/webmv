@@ -40,6 +40,8 @@ function languageCard(a) {
     h('form', { id: 'language-form', onsubmit: save },
       field('language-pick', t('access.lang.language'), lang, t('access.lang.language_hint')),
       field('locale-pick', t('access.lang.locale'), locale, t('access.lang.locale_hint')),
+      // S2: which locale the SERVER writes this person's reports in (their own when it has a table, else the system's)
+      h('p', { id: 'report-locale', class: 'hint' }, t('access.lang.reports_use', { locale: a.report_locale || '' })),
       h('button', { type: 'submit', class: 'primary', id: 'language-save' }, t('access.lang.save'))),
     status);
 }

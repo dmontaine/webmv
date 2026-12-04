@@ -1793,7 +1793,7 @@ impl Vm {
             if *k == TagKind::Null {
                 return Err(Raise::tag("a null value is not a number: test it with is_null first"));
             }
-            if !matches!(k, TagKind::Dec(_) | TagKind::Bool) {
+            if !matches!(k, TagKind::Dec(_) | TagKind::Money(..) | TagKind::Bool) {
                 return Err(Raise::tag(format!("a {} value is not a number: use add_days to add days, days_between for the days between, day_number and iso_date to convert", k.name())));
             }
         }

@@ -361,7 +361,7 @@ const SPECS: &[(&str, &str)] = &[
     ("DiffProject", "{files:map<string>}"),
     ("ControlDiff", "{added:[string], removed:[string], changed:[string]}"),
     ("ProjectDiff", "{files:map<ControlDiff>}"),
-    ("CatalogChange", "{op:(create_file|describe_file|define_column_list|drop_column_list|define_field|alter_field|retype_field|drop_field|set_checked|set_natural|index|build_index|timezone|set_sensitive|encrypt_fields|rename_id|define_same_key|drop_same_key|drop_same_key_member|reindex_text), file?:string}"),
+    ("CatalogChange", "{op:(create_file|describe_file|define_column_list|drop_column_list|define_field|alter_field|retype_field|drop_field|set_checked|set_natural|set_currency|index|build_index|timezone|set_sensitive|encrypt_fields|rename_id|define_same_key|drop_same_key|drop_same_key_member|reindex_text), file?:string}"),
     ("CatalogReport", "{ok?:boolean, file?:string, name?:string, would_invalidate?:integer}"),
     ("BackupRequest", "{databases?:[string], all?:boolean}"),
     ("Backup", "{db:string, stamp:string, state:string, created_at:date-time, line:integer, archive_position:integer, records:integer, security:(sealed|open|unknown), bytes:integer, abandoned:boolean}"),
@@ -445,7 +445,7 @@ const SPECS: &[(&str, &str)] = &[
     ("ReportList", "{items:[ReportEntry], next:string|null, version:integer}"),
     ("ReportDetail", "{name:string, version:integer, title:string|null, params:[ReportParam], file:object}"),
     ("AppReportDetail", "{name:string, label:string, scope_form:string|null, title:string|null, params:[ReportParam]}"),
-    ("ReportRun", "{params?:object, format?:(html|text|csv|pdf), width?:integer, lines?:integer}"),
+    ("ReportRun", "{params?:object, format?:(html|text|csv|pdf), width?:integer, lines?:integer, locale?:string}"),
     ("ReportPrint", "{printer:string, copies?:integer, duplex?:boolean, params?:object}"),
     ("PrintResult", "{printer:string, job:integer, pages:integer, copies:integer, two_sided:boolean, state:string, detail:string, notes:[string]}"),
     ("PrintJobState", "{printer:string, job:integer, state:string, detail:string, finished:boolean}"),
@@ -564,7 +564,7 @@ const SPECS: &[(&str, &str)] = &[
     ),
     (
         "MyAccess",
-        "{user:string, display:string, role:(admin|none), admin_password_set:boolean, totp_enrolled:boolean, elevated:boolean, expires_at:date-time|null, ai:boolean, api:boolean, kind:(person|service), language:string|null, locale:string|null, last_signin_at:date-time|null, databases:[GrantedDatabase]}",
+        "{user:string, display:string, role:(admin|none), admin_password_set:boolean, totp_enrolled:boolean, elevated:boolean, expires_at:date-time|null, ai:boolean, api:boolean, kind:(person|service), language:string|null, locale:string|null, report_locale:string, last_signin_at:date-time|null, databases:[GrantedDatabase]}",
     ),
     ("GrantTarget", "{name:string, encrypted:[string]}"),
     ("GrantTargets", "{db:string, items:[GrantTarget], next:string|null}"),
@@ -716,7 +716,7 @@ fn schemas() -> Json {
 /// Schemas that are unions: (name, the member that tells the variants apart, its values).
 const UNIONS: &[(&str, &str, &[&str])] = &[
     ("BatchItem", "op", &["put", "patch", "delete"]),
-    ("CatalogChange", "op", &["create_file", "describe_file", "define_column_list", "drop_column_list", "define_field", "alter_field", "retype_field", "drop_field", "set_checked", "set_natural", "index", "build_index", "timezone", "set_sensitive", "encrypt_fields", "rename_id", "define_same_key", "drop_same_key", "drop_same_key_member", "reindex_text"]),
+    ("CatalogChange", "op", &["create_file", "describe_file", "define_column_list", "drop_column_list", "define_field", "alter_field", "retype_field", "drop_field", "set_checked", "set_natural", "set_currency", "index", "build_index", "timezone", "set_sensitive", "encrypt_fields", "rename_id", "define_same_key", "drop_same_key", "drop_same_key_member", "reindex_text"]),
     ("Session", "state", &["active", "password_change", "mfa_required", "mfa_enrol", "admin_password"]),
 ];
 

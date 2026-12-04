@@ -677,7 +677,7 @@ shown, so most codes of a dictionary disappear. A value that `parse` cannot read
 | Code | In WebMV |
 |---|---|
 | `D`, `D4/`, `D2-` ... | `format(d, 'date.short')`, `'date.long'`, `'date.iso'`, or a pattern such as `'dd/mm/yyyy'` |
-| `MT`, `MTS` | `format(t, 'time.short')`, `'time.iso'` |
+| `MT`, `MTS`, `MTH`, `MTHS` | `format(now(), 'hh:mi')`, `'hh:mi:ss'` (24-hour), `'hh:miam'`, `'hh:mi:ssam'` (12-hour with AM / PM) |
 | `MD2`, `MD2,` | `format(x, decimals = 2)` for a stored decimal; `format(x / 100, decimals = 2)` for a scaled integer a program made; `thousands = true` for the comma |
 | `MCU`, `MCL`, `MCT` | `upcase(s)`, `downcase(s)`; a display pattern `title` on the field |
 | `ML`, `MR`, `L#n`, `R#n`, `C#n` | `format(x, width = n, align = 'left' / 'right' / 'center')` |

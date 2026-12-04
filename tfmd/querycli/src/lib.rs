@@ -79,6 +79,10 @@ const CATALOG_USAGE: &str = "Usage:
   wmv catalog checked FILE FIELD on|off --db DB              (turns enforcement at commit on or off)
   wmv catalog natural FILE FIELD on|off --db DB              (a text field's every order, and its index, compare digit runs by value: file2 before
                                                                file10; the field's index is rebuilt at once and the line says so; never the default)
+  wmv catalog currency FILE FIELD CODE --db DB               (a number field shows as money in that ISO 4217 currency wherever a person sees it; display only -
+                                                               the stored values and every JSON answer stay canonical)
+  wmv catalog currency FILE FIELD --field CUR --db DB        (or in the currency each record's text field CUR holds)
+  wmv catalog currency FILE FIELD --none --db DB             (clears both)
   wmv catalog computed FILE NAME --db DB --formula TEXT [--type TYPE] [--group G] [--stored] [--heavy] [--pos N] [--indexed] [--approve]
                                                               (defines a computed field, or changes the formula of one; the formula is one
                                                                expression or a body ending in `return`, read first: a mistake, and
@@ -531,8 +535,8 @@ fn csv(s: &str) -> Json {
 pub fn run_catalog(raw: &[Vec<u8>]) -> i32 {
     let a = match Args::parse(
         raw,
-        &["pos", "type", "shape", "group", "heading", "description", "allowed", "regex", "reverse", "key", "via", "data-dir", "key-file", "expr", "formula", "db", "format"],
-        &["unique", "required", "indexed", "ci", "natural", "encrypted", "no-build", "off", "apply", "stored", "approve", "list", "heavy"],
+        &["pos", "type", "shape", "group", "heading", "description", "allowed", "regex", "reverse", "key", "via", "data-dir", "key-file", "expr", "formula", "db", "format", "field"],
+        &["unique", "required", "indexed", "ci", "natural", "encrypted", "no-build", "off", "apply", "stored", "approve", "list", "heavy", "none"],
     ) {
         Ok(a) => a,
         Err(m) => return usage_fail("catalog", &format!("{}\n{}", m, CATALOG_USAGE)),
@@ -549,7 +553,7 @@ pub fn run_catalog(raw: &[Vec<u8>]) -> i32 {
         return 2;
     };
     const KNOWN: &[&str] = &[
-        "show", "define", "field", "ref", "index", "build-index", "verify-indexes", "check", "checked", "natural", "computed", "suggest", "retype", "drop", "rename-id", "timezone",
+        "show", "define", "field", "ref", "index", "build-index", "verify-indexes", "check", "checked", "natural", "currency", "computed", "suggest", "retype", "drop", "rename-id", "timezone",
     ];
     if !KNOWN.contains(&cmd) {
         oslayer::errln!("wmv catalog: {} is not a catalog command\n{}", cmd, CATALOG_USAGE);
@@ -573,6 +577,8 @@ pub fn run_catalog(raw: &[Vec<u8>]) -> i32 {
         "index" => p.len() == 4 || (p.len() == 5 && matches!(p[4].as_str(), "on" | "off")),
         "checked" | "natural" => p.len() == 5 && matches!(p[4].as_str(), "on" | "off"),
         "ref" => p.len() == 5,
+        // FILE FIELD CODE, or FILE FIELD with --none / --field CUR
+        "currency" => p.len() == if a.flag("none") || a.opt("field").is_some() { 4 } else { 5 },
         "retype" | "rename-id" => p.len() == 5,
         _ => true,
     };
@@ -798,6 +804,20 @@ pub fn run_catalog(raw: &[Vec<u8>]) -> i32 {
                 oslayer::errln!("wmv: {}.{} now compares in {} order (it has no index to rebuild)", p[2], p[3], word);
             }
             return 0;
+        }
+        "currency" => {
+            // one of a code, --field CUR, --none: through the same change as the API's, and the same live-deployment guard
+            let given = usize::from(a.flag("none")) + usize::from(a.opt("field").is_some()) + usize::from(p.len() == 5);
+            if given != 1 {
+                return usage_fail("catalog", "currency takes one of a CODE, --field CUR or --none");
+            }
+            if a.flag("none") {
+                o("set_currency", vec![("file", s(2)), ("field", s(3)), ("currency", Json::Null), ("currency_field", Json::Null)]);
+            } else if let Some(f) = a.opt("field") {
+                o("set_currency", vec![("file", s(2)), ("field", s(3)), ("currency_field", Json::Str(f.to_string()))]);
+            } else {
+                o("set_currency", vec![("file", s(2)), ("field", s(3)), ("currency", s(4))]);
+            }
         }
         "checked" if need(4) => o("set_checked", vec![("file", s(2)), ("field", s(3)), ("checked", Json::Bool(p[4] == "on"))]),
         "retype" if need(4) => o("retype_field", vec![("file", s(2)), ("name", s(3)), ("type", s(4)), ("apply", Json::Bool(a.flag("apply")))]),

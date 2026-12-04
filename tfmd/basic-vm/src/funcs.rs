@@ -15,6 +15,17 @@ use text::Decimal;
 /// user name and everything else are not on the list.
 pub const ENV_ALLOWED: &[&str] = &["TZ", "LANG", "LC_ALL"];
 
+/// A refusal of `format` / `parse`: the codes of the locale rows (`locale.unknown`, `format.currency`) keep their own, the rest are
+/// `sys.format.invalid`.
+fn format_raise(what: &str, e: String) -> Raise {
+    for code in crate::format::ERROR_CODES {
+        if let Some(rest) = e.strip_prefix(&format!("{code}: ")) {
+            return Raise::new(code, format!("{what}: {rest}"));
+        }
+    }
+    Raise::new("sys.format.invalid", format!("{what}: {e}"))
+}
+
 impl Vm {
     fn next_rand(&mut self) -> u64 {
         // xorshift64*: deterministic from the configured seed
@@ -26,10 +37,21 @@ impl Vm {
         x.wrapping_mul(0x2545F4914F6CDD1D)
     }
 
-    /// The conventions of the session's language (`session.language`), English when it names none that is built.
-    fn locale(&self) -> &'static crate::format::Locale {
-        let lang = self.session.at_vars.get("session.language").map(|s| s.as_str()).unwrap_or("en");
-        crate::format::locale(lang).unwrap_or(&crate::format::EN)
+    /// The conventions the run formats in (L5): the run's own locale when the host set one, else the system setting `formats.locale`.
+    /// The person's own preference is never used here: a program passes `session.locale` on purpose.
+    fn locale(&self) -> crate::format::Locale {
+        match self.cfg.locale.as_deref().and_then(crate::format::locale) {
+            Some(l) => l,
+            None => crate::format::default_locale(),
+        }
+    }
+
+    /// `session.locale` (L6): the person's own locale when it resolves, else `formats.locale`.
+    fn session_locale(&self) -> String {
+        match self.cfg.user_locale.as_deref().and_then(crate::format::locale) {
+            Some(l) => l.tag().to_string(),
+            None => self.locale().tag().to_string(),
+        }
     }
 
     fn date_arg(&self, v: &Value) -> R<i64> {
@@ -113,6 +135,18 @@ impl Vm {
                     }
                 };
                 let nm = opt_s(&a[1])?;
+                // `currency` is true / false or an ISO 4217 code (M1)
+                let (currency, currency_code) = match &a[8] {
+                    Value::Unassigned => (None, None),
+                    o => {
+                        let t = sv(o)?;
+                        if !t.is_empty() && t.chars().all(|c| c.is_ascii_alphabetic()) && !matches!(t.to_ascii_lowercase().as_str(), "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n") {
+                            (None, Some(t.to_string()))
+                        } else {
+                            (Some(text::compare::is_true(t)), None)
+                        }
+                    }
+                };
                 let o = crate::format::Opts {
                     decimals: opt_i(self, &a[2])?,
                     width: opt_i(self, &a[3])?,
@@ -120,12 +154,15 @@ impl Vm {
                     fill: opt_s(&a[5])?,
                     thousands: opt_b(&a[6])?,
                     negative: opt_s(&a[7])?,
-                    currency: opt_b(&a[8])?,
+                    currency,
+                    currency_code,
+                    currency_display: opt_s(&a[9])?,
+                    locale: opt_s(&a[10])?,
                 };
                 if let Value::Invalid(orig) = &a[0] {
                     let shown = crate::format::invalid_display(orig);
-                    let fitted = crate::format::format_value(self.locale(), &Value::Str(shown), None, &crate::format::Opts { width: o.width, align: o.align.clone(), fill: o.fill.clone(), ..Default::default() })
-                        .map_err(|e| Raise::new("sys.format.invalid", format!("format: {}", e)))?;
+                    let fitted = crate::format::format_value(&self.locale(), &Value::Str(shown), None, &crate::format::Opts { width: o.width, align: o.align.clone(), fill: o.fill.clone(), ..Default::default() })
+                        .map_err(|e| format_raise("format", e))?;
                     return match fitted {
                         crate::format::Shown::Text(t) => Ok(Value::Str(t)),
                         crate::format::Shown::Invalid(t) => Ok(Value::Str(t)),
@@ -140,7 +177,7 @@ impl Vm {
                     Value::Str(s) if o.decimals.is_none() => crate::vm::show_number(s, self.precision()).map(Value::Str).unwrap_or_else(|| a[0].clone()),
                     other => other.clone(),
                 };
-                match crate::format::format_value(loc, &v0, nm.as_deref(), &o).map_err(|e| Raise::new("sys.format.invalid", format!("format: {}", e)))? {
+                match crate::format::format_value(&loc, &v0, nm.as_deref(), &o).map_err(|e| format_raise("format", e))? {
                     crate::format::Shown::Text(t) => Ok(Value::Str(t)),
                     crate::format::Shown::Invalid(o) => {
                         self.invalid.made += 1;
@@ -160,7 +197,17 @@ impl Vm {
                 };
                 let text_in = s!(0).to_string();
                 let loc = self.locale();
-                match crate::format::parse_value(loc, &text_in, &kind, fmt.as_deref()).map_err(|e| Raise::new("sys.format.invalid", format!("parse: {}", e)))? {
+                let po = crate::format::ParseOpts {
+                    locale: match a.get(3) {
+                        Some(Value::Unassigned) | None => None,
+                        Some(o) => Some(sv(o)?.to_string()),
+                    },
+                    currency: match a.get(4) {
+                        Some(Value::Unassigned) | None => None,
+                        Some(o) => Some(sv(o)?.to_string()),
+                    },
+                };
+                match crate::format::parse_value(&loc, &text_in, &kind, fmt.as_deref(), &po).map_err(|e| format_raise("parse", e))? {
                     // text that already is a value of the kind stays as it is (a date tag parsed as a date)
                     Some(v) => Ok(v),
                     None => {
@@ -172,6 +219,7 @@ impl Vm {
             "session.user" => st!(self.session.at_vars.get("session.user").or_else(|| self.session.at_vars.get("logname")).cloned().unwrap_or_default()),
             "session.database" => st!(self.session.at_vars.get("session.database").cloned().unwrap_or_default()),
             "session.language" => st!(self.session.at_vars.get("session.language").cloned().unwrap_or_else(|| "en".to_string())),
+            "session.locale" => st!(self.session_locale()),
             "assigned" | "arg.present" => Ok(Value::bool(a[0] != Value::Unassigned)),
             // MIN(array) / MAX(array): the least / greatest value of a dynamic array
             "max" | "min" if a.len() == 1 => st!(if name == "max" { mv::maximum(s!(0)) } else { mv::minimum(s!(0)) }),

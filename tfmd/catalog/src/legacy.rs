@@ -126,6 +126,8 @@ fn field_from_json(j: &Json, aliases: &mut Vec<LegacyAlias>) -> Option<FieldDef>
         indexed: j.boolean("indexed").unwrap_or(false),
         sensitive: j.boolean("sensitive").unwrap_or(false),
         description: j.str("description").unwrap_or("").to_string(),
+        currency: None,
+        currency_field: None,
     })
 }
 

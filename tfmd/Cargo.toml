@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["http", "auth", "api", "server", "oslayer", "console", "dh", "record", "conv", "dump", "cli", "crypto", "store", "locks", "journal", "txn", "db", "text", "unicode-gen", "basic-syntax", "basic-check", "catalog", "query", "querycli", "basic-compile", "basic-vm", "basic-lsp", "install", "programs", "studio", "mcpcli", "report", "mail", "settings", "limits", "browser-basic"]
+members = ["http", "auth", "api", "server", "oslayer", "console", "dh", "record", "conv", "dump", "cli", "crypto", "store", "locks", "journal", "txn", "db", "text", "unicode-gen", "basic-syntax", "basic-check", "catalog", "query", "querycli", "basic-compile", "basic-vm", "basic-lsp", "install", "programs", "studio", "mcpcli", "report", "mail", "settings", "limits", "browser-basic", "cldr-gen", "locales"]
 
 [profile.release]
 opt-level = 2
@@ -23,6 +23,13 @@ debug-assertions = true
 opt-level = 2
 overflow-checks = true
 debug-assertions = true
+
+# The CLDR generator inflates about 150 MB of JSON from four tarballs: optimised so its regeneration test takes seconds (4 Dec 2026).
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.cldr-gen]
+opt-level = 2
 
 [profile.dev.package.limits]
 opt-level = 2

@@ -18,7 +18,7 @@
 //! never altered.  English only for now: the conventions are BASIC's locale table.
 
 use crate::model::{Align, Element, FormatOpts};
-use basic_vm::format::{self as bf, Opts, Shown, Tk, EN};
+use basic_vm::format::{self as bf, MoneyCur, Opts, Shown, Tk, EN};
 use basic_vm::{TagKind, Value};
 use text::Decimal;
 
@@ -111,7 +111,9 @@ impl Spec {
                 "decimals" => spec.opts.decimals = Some(v.parse::<u8>().ok().filter(|n| *n <= 28).ok_or_else(|| format!("decimals is a number from 0 to 28, not {:?}", v))?),
                 "chars" => spec.opts.chars = Some(v.parse::<u32>().ok().filter(|n| (1..=200).contains(n)).ok_or_else(|| format!("chars is a number from 1 to 200, not {:?}", v))?),
                 "thousands" => spec.opts.thousands = Some(flag(v)?),
+                "currency" if v != "true" && v != "false" => spec.opts.currency_code = Some(v.to_string()),
                 "currency" => spec.opts.currency = Some(flag(v)?),
+                "currency_display" => spec.opts.currency_display = Some(v.to_string()),
                 "negative" => spec.opts.negative = Some(v.to_string()),
                 "fill" => spec.opts.fill = Some(v.to_string()),
                 "align" => {
@@ -122,7 +124,7 @@ impl Spec {
                         _ => return Err(format!("align is left, right or center, not {:?}", v)),
                     })
                 }
-                _ => return Err(format!("{} is not a format option (decimals, thousands, negative, currency, fill, chars, align)", k)),
+                _ => return Err(format!("{} is not a format option (decimals, thousands, negative, currency, currency_display, fill, chars, align)", k)),
             }
         }
         Ok(spec)
@@ -258,7 +260,20 @@ fn bopts(spec: &Spec) -> Opts {
         thousands: o.thousands,
         negative: o.negative.clone(),
         currency: o.currency,
+        currency_code: o.currency_code.clone(),
+        currency_display: o.currency_display.clone(),
+        ..Default::default()
     }
+}
+
+/// The words of a refusal of the formatter without the code it carries (`format.currency: ...`), for a report's message.
+fn plain_words(m: &str) -> String {
+    for c in bf::ERROR_CODES {
+        if let Some(r) = m.strip_prefix(c).and_then(|r| r.strip_prefix(": ")) {
+            return r.to_string();
+        }
+    }
+    m.to_string()
 }
 
 /// A value of the family's kind that any format can be tried on (to learn whether a format fits the column).
@@ -271,8 +286,13 @@ fn sample(fam: Family) -> Value {
     }
 }
 
-/// Is `spec` a format for a field of this family?  The refusal when not.
+/// Is `spec` a format for a field of this family?  The refusal when not (tried in `en-US`).
 pub fn check_spec(spec: &Spec, fam: Family) -> Result<(), Refusal> {
+    check_spec_in(spec, fam, &EN)
+}
+
+/// As [`check_spec`], trial-formatting in the locale the report is written in (R6).
+pub fn check_spec_in(spec: &Spec, fam: Family, loc: &bf::Locale) -> Result<(), Refusal> {
     let o = &spec.opts;
     if let Some(n) = spec.name.as_deref() {
         if is_mask(n, fam) {
@@ -313,7 +333,7 @@ pub fn check_spec(spec: &Spec, fam: Family) -> Result<(), Refusal> {
                 if !bf::is_known_format(n) && bf::format_names(&EN).split(", ").all(|k| k != n) {
                     let toks = bf::user_tokens(n);
                     let has_date = toks.iter().any(|t| matches!(t, Tk::Y4 | Tk::Y2 | Tk::MonthName | Tk::MonthAbbr | Tk::M2 | Tk::M1 | Tk::D2 | Tk::D1 | Tk::DayName | Tk::DayAbbr));
-                    let has_time = toks.iter().any(|t| matches!(t, Tk::H24x2 | Tk::H24x1 | Tk::Min | Tk::Sec));
+                    let has_time = toks.iter().any(|t| matches!(t, Tk::H24x2 | Tk::H24x1 | Tk::H12x2 | Tk::H12x1 | Tk::Min | Tk::Sec | Tk::AmPm));
                     if !has_date && !has_time {
                         return Err(other(format!("{:?} is not a named format (the formats are {}) and has no date or time word (the type is {})", n, bf::format_names(&EN), fam.name())));
                     }
@@ -328,9 +348,9 @@ pub fn check_spec(spec: &Spec, fam: Family) -> Result<(), Refusal> {
                     }
                 }
             }
-            match bf::format_value(&EN, &sample(fam), spec.name.as_deref(), &bopts(spec)) {
+            match bf::format_value(loc, &sample(fam), spec.name.as_deref(), &bopts(spec)) {
                 Ok(_) => Ok(()),
-                Err(m) => Err(other(format!("{} (the type is {})", m, fam.name()))),
+                Err(m) => Err(other(format!("{} (the type is {})", plain_words(&m), fam.name()))),
             }
         }
     }
@@ -360,9 +380,14 @@ pub fn fixed(d: &Decimal, places: usize) -> String {
     }
 }
 
-/// Applies a format that passed `check_spec` for this family; the value as it is when it cannot be applied.
+/// Applies a format that passed `check_spec` for this family; the value as it is when it cannot be applied (in `en-US`).
 pub fn apply_spec(spec: &Spec, value: &str, fam: Family) -> String {
-    let shown = |v: Value| match bf::format_value(&EN, &v, spec.name.as_deref(), &bopts(spec)) {
+    apply_spec_in(spec, value, fam, &EN)
+}
+
+/// As [`apply_spec`], in the locale the report is written in (R1).
+pub fn apply_spec_in(spec: &Spec, value: &str, fam: Family, loc: &bf::Locale) -> String {
+    let shown = |v: Value| match bf::format_value(loc, &v, spec.name.as_deref(), &bopts(spec)) {
         Ok(Shown::Text(t)) => t,
         _ => value.to_string(),
     };
@@ -383,7 +408,7 @@ pub fn apply_spec(spec: &Spec, value: &str, fam: Family) -> String {
                 _ => value.to_string(),
             };
             if spec.opts.chars.is_some() {
-                match bf::format_value(&EN, &Value::Str(t.clone()), None, &bopts(spec)) {
+                match bf::format_value(loc, &Value::Str(t.clone()), None, &bopts(spec)) {
                     Ok(Shown::Text(p)) => p,
                     _ => t,
                 }
@@ -401,6 +426,41 @@ pub fn apply_spec(spec: &Spec, value: &str, fam: Family) -> String {
                 _ => None,
             })
             .unwrap_or_else(|| value.to_string()),
+    }
+}
+
+/// A money value under an element's format, in the currency its own record gave it (R4, M10, M11): a code writes money in it (the
+/// format's own `decimals`, `negative` and `currency_display` still apply); the plain number, and the text of a currency field that is
+/// not a code, write the number in the locale's `number` format at the field's places (clarification 6) - the text after it.
+pub fn apply_money_in(spec: &Spec, value: &str, scale: usize, cur: &MoneyCur, loc: &bf::Locale) -> String {
+    let mut o = bopts(spec);
+    let v = Value::Str(value.to_string());
+    let name = match cur {
+        MoneyCur::Code(c) => {
+            o.currency_code = Some(c.clone());
+            o.currency = None;
+            spec.name.clone().unwrap_or_else(|| "money".into())
+        }
+        _ => {
+            o.currency_code = None;
+            o.currency = None;
+            o.currency_display = None;
+            if o.decimals.is_none() {
+                o.decimals = Some(scale as i64);
+            }
+            match spec.name.as_deref() {
+                None | Some("money") => "number".into(),
+                Some(n) => n.to_string(),
+            }
+        }
+    };
+    let text = match bf::format_value(loc, &v, Some(&name), &o) {
+        Ok(Shown::Text(t)) => t,
+        _ => value.to_string(),
+    };
+    match cur {
+        MoneyCur::Text(t) => format!("{} {}", text, t),
+        _ => text,
     }
 }
 

@@ -64,7 +64,20 @@ impl CatalogView for catalog::Catalog {
                 }
             }
         }
-        Some(FileInfo { name: m.row.name.clone(), keyspace: m.row.ks, fields, shapes, computed, folds })
+        // a number field the catalog shows as money: a fixed code, or the position of the single-valued text field that holds it
+        // (a currency field in a group is a list, which a single value of the record cannot resolve: it shows as a plain number here)
+        let mut money: Vec<Option<MoneySpec>> = vec![None; fields.len()];
+        if let Some(def) = &m.def {
+            let n = money.len();
+            for f in def.fields.iter().filter(|f| f.pos >= 1 && !f.is_virtual() && (f.pos as usize) <= n) {
+                if let Some(c) = &f.currency {
+                    money[f.pos as usize - 1] = Some(MoneySpec { code: Some(c.clone()), from: None });
+                } else if let Some(cf) = f.currency_field.as_deref().and_then(|n| def.field(n)).filter(|g| g.pos >= 1 && g.shape == catalog::model::Shape::Single && g.group.is_none() && !m.is_encrypted(g.pos)) {
+                    money[f.pos as usize - 1] = Some(MoneySpec { code: None, from: Some(cf.pos as usize - 1) });
+                }
+            }
+        }
+        Some(FileInfo { name: m.row.name.clone(), keyspace: m.row.ks, fields, shapes, computed, folds, money })
     }
 
     fn partner_ref(&self, file: &str, name: &str, id: &str, record: &str) -> Option<Result<PartnerRef, String>> {

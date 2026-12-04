@@ -171,6 +171,7 @@ pub static PROBLEMS: &[Problem] = &[
     p("catalog.not_found", 404, "There is no such file or field. Check the names.", &[]),
     p("catalog.exists", 409, "That name exists already. Choose another.", &[]),
     p("catalog.natural_not_text", 422, "Natural order was asked for a field that is not text. It is for text that holds numbers (digit runs by value); a number field already sorts by value.", &[]),
+    p("catalog.currency_field", 422, "A money field's currency field must be a single-valued text field of the same record (or of the same group row), never a ref, a computed field, a same-key member's field or itself. The detail names which reason applies.", &[]),
     p("catalog.same_key_not_unique", 422, "A same-key set joins files by their ids or by a unique field, and the field named is not unique. If one record of the other file can match many of this one it is an ordinary ref; if each is used once, declare the field unique first.", &[]),
     p("catalog.name_clash", 422, "The name a same-key member is given is already a field, a relationship or another member's name in one of the files. Give the member another name with as.", &[]),
     p("catalog.breaks_live", 409, "The change would break the live deployment and nothing was changed. Deploy and promote a version that does not use them first.", &["count"]),

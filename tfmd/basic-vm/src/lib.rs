@@ -118,11 +118,16 @@ pub struct Config {
     pub read_only: bool,
     /// Sequential files and OSREAD / OSWRITE are never available to this run (a computed field, a trigger).
     pub no_os: bool,
+    /// The locale the run formats and parses in (L5): `None` is the system setting `formats.locale` (`locales::default_tag`).
+    /// A person's own preference is never put here: it applies only when a program passes `session.locale` (L5, E12).
+    pub locale: Option<String>,
+    /// The locale of the person the run is for, when it resolves (`session.locale`, L6); informative only.
+    pub user_locale: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { limits: Limits::default(), clock: Clock::system(), seed: 1, coverage: false, api_run: false, page_length: 66, read_only: false, no_os: false }
+        Config { limits: Limits::default(), clock: Clock::system(), seed: 1, coverage: false, api_run: false, page_length: 66, read_only: false, no_os: false, locale: None, user_locale: None }
     }
 }
 

@@ -480,6 +480,8 @@ pub(crate) fn catalog_error(e: catalog::Error) -> ApiError {
         // the refusals a same-key set has codes of its own for (round C-SK)
         catalog::Error::Invalid(m) if m.starts_with("catalog.same_key_not_unique: ") => ApiError::new(422, "catalog.same_key_not_unique", sentence_of(m.trim_start_matches("catalog.same_key_not_unique: "))),
         catalog::Error::Invalid(m) if m.starts_with("catalog.name_clash: ") => ApiError::new(422, "catalog.name_clash", sentence_of(m.trim_start_matches("catalog.name_clash: "))),
+        // the currency field of a money field (names table M11): each refusal names its reason
+        catalog::Error::Invalid(m) if m.starts_with("catalog.currency_field: ") => ApiError::new(422, "catalog.currency_field", sentence_of(m.trim_start_matches("catalog.currency_field: "))),
         catalog::Error::Invalid(m) => ApiError::new(422, "catalog.invalid", sentence_of(&m)),
         catalog::Error::NotFound(m) => ApiError::new(404, "catalog.not_found", sentence_of(&m)),
         catalog::Error::Exists(m) => ApiError::new(409, "catalog.exists", sentence_of(&m)),

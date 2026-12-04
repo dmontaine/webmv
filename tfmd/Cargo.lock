@@ -23,6 +23,7 @@ dependencies = [
  "http",
  "journal",
  "limits",
+ "locales",
  "locks",
  "oslayer",
  "programs",
@@ -72,6 +73,7 @@ version = "0.1.0"
 dependencies = [
  "basic-syntax",
  "limits",
+ "locales",
  "text",
 ]
 
@@ -110,6 +112,7 @@ dependencies = [
  "crypto",
  "db",
  "limits",
+ "locales",
  "locks",
  "query",
  "record",
@@ -164,6 +167,7 @@ dependencies = [
  "db",
  "journal",
  "limits",
+ "locales",
  "locks",
  "oslayer",
  "record",
@@ -171,6 +175,15 @@ dependencies = [
  "store",
  "text",
  "txn",
+]
+
+[[package]]
+name = "cldr-gen"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+ "text",
+ "unicode-gen",
 ]
 
 [[package]]
@@ -357,6 +370,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "locales"
+version = "0.1.0"
+
+[[package]]
 name = "locks"
 version = "0.1.0"
 
@@ -525,6 +542,7 @@ dependencies = [
  "crypto",
  "db",
  "limits",
+ "locales",
  "miniz_oxide",
  "pdf-writer",
  "query",
@@ -581,6 +599,7 @@ dependencies = [
  "http",
  "journal",
  "limits",
+ "locales",
  "mcpcli",
  "oslayer",
  "programs",
@@ -599,6 +618,7 @@ name = "settings"
 version = "0.1.0"
 dependencies = [
  "limits",
+ "locales",
  "oslayer",
  "text",
 ]
@@ -747,6 +767,7 @@ dependencies = [
  "install",
  "journal",
  "limits",
+ "locales",
  "mcpcli",
  "query",
  "querycli",

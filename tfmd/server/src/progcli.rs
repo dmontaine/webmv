@@ -104,12 +104,45 @@ runs one); --retries (default 0, at most 10) tries a failed run again after --re
 doubling each time; --time-seconds is the time limit of a run (default 300), after which it is stopped.
 A job runs as the user who defined it. Every run, skip, retry and stop is recorded and audited.";
 
+/// L5, L4a: a command that runs a program, a job, a call or a report in its own process formats in the system setting `formats.locale`
+/// as the server does (the delivered `en-US` when it is unset; a tag that no longer resolves falls back to it).  Every command that
+/// runs one calls this when the system is open, before the run starts.
+pub fn apply_system_locale(sys: &auth::System) {
+    if locales::set_default(&sys.system_value("formats.locale").to_text()).is_err() {
+        let _ = locales::set_default(locales::DELIVERED);
+    }
+}
+
+/// As [`apply_system_locale`], for a command whose own code opens no system (`wmv basic run`): the system of the command's `--data-dir`
+/// (and `--key-file`) is read when there is one.  Best effort: no system there, or one a running server holds, leaves `en-US`.
+pub fn apply_system_locale_for(raw: &[Vec<u8>]) {
+    let dir = crate::admin::data_dir_of_args(raw);
+    if !auth::System::exists(&dir) {
+        return;
+    }
+    let mut pass: Vec<Vec<u8>> = vec![b"--data-dir".to_vec(), dir.to_string_lossy().as_bytes().to_vec()];
+    let mut it = raw.iter();
+    while let Some(x) = it.next() {
+        if x.as_slice() == b"--key-file" {
+            if let Some(v) = it.next() {
+                pass.push(x.clone());
+                pass.push(v.clone());
+            }
+        }
+    }
+    let Ok(a) = Args::parse(&pass, &["data-dir", "key-file"], &[]) else { return };
+    if let Ok((sys, _)) = open_system(&a, false) {
+        apply_system_locale(&sys);
+    }
+}
+
 fn open(a: &Args, tool: &str) -> Result<(Arc<db::Database>, Arc<auth::System>), String> {
     let name = a.opt("db").ok_or_else(|| format!("{}: --db DB is required", tool))?;
     if !auth::valid_name(name) || name == auth::SYSTEM_NAME {
         return Err(format!("{:?} is not a database name", name));
     }
     let (sys, key) = open_system(a, false)?;
+    apply_system_locale(&sys);
     let base = a.data_dir().join(name);
     if !db::Paths::of(&base).data.exists() {
         return Err(format!("there is no database {} in {}", name, a.data_dir().display()));
@@ -127,6 +160,7 @@ fn open_shared(a: &Args, tool: &str) -> Result<(Arc<db::Database>, Arc<auth::Sys
         return Err(format!("{:?} is not a database name", name));
     }
     let (sys, _) = open_system(a, false)?;
+    apply_system_locale(&sys);
     match sys.open_database(name)? {
         Some(d) => Ok((Arc::new(d), sys)),
         None => Err(format!("there is no database {} in {}", name, a.data_dir().display())),

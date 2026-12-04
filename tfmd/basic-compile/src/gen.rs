@@ -3063,7 +3063,7 @@ impl Gen {
         // format(value [, name] [, decimals = n] [, mask = m]) and parse(text, kind [, name]): the named arguments are
         // laid out in a fixed order for the machine, an unassigned value standing for "not given"
         if n == "format" || n == "parse" {
-            let opts = ast::tables::FORMAT_OPTIONS;
+            let opts = if n == "format" { ast::tables::FORMAT_OPTIONS } else { ast::tables::PARSE_OPTIONS };
             let is_named = |e: &Expr| matches!(e, Expr::Binary(ast::BinOp::Eq, l, _, _) if matches!(&**l, Expr::Name(k, _) if opts.contains(&k.as_str())));
             let positional: Vec<&Expr> = args.iter().enumerate().filter(|(i, a)| *i == 0 || !is_named(a)).map(|(_, a)| a).collect();
             let named = |key: &str| -> Option<&Expr> {
@@ -3076,8 +3076,8 @@ impl Gen {
             if positional.len() < lo || positional.len() > hi {
                 self.err(sp, "B0144", format!("{} takes {} to {} arguments before any named one, {} given", n.to_uppercase(), lo, hi, positional.len()));
             }
-            if n == "parse" && opts.iter().any(|o| named(o).is_some()) {
-                self.err(sp, "B0144", "PARSE takes no named arguments: write the places in the kind, number(2)");
+            if n == "parse" && ast::tables::FORMAT_OPTIONS.iter().any(|o| !opts.contains(o) && named(o).is_some()) {
+                self.err(sp, "B0144", "PARSE takes only locale = and currency = as named arguments: write the places in the kind, number(2)");
             }
             let put = |g: &mut Self, e: Option<&Expr>| match e {
                 Some(e) => g.expr(e),
@@ -3093,9 +3093,12 @@ impl Gen {
                 }
             } else {
                 put(self, positional.get(2).copied());
+                for o in opts {
+                    put(self, named(o));
+                }
             }
             let name = self.konst(n);
-            self.emit(Instr::Func(name, if n == "format" { 2 + opts.len() as u8 } else { 3 }));
+            self.emit(Instr::Func(name, if n == "format" { 2 + opts.len() as u8 } else { 3 + opts.len() as u8 }));
             return;
         }
         if let Some((lo, hi)) = is_builtin(n) {

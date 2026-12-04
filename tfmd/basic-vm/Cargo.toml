@@ -20,6 +20,7 @@ basic-syntax = { path = "../basic-syntax" }
 basic-check = { path = "../basic-check" }
 basic-compile = { path = "../basic-compile" }
 text = { path = "../text" }
+locales = { path = "../locales" }
 txn = { path = "../txn", optional = true }
 locks = { path = "../locks", optional = true }
 store = { path = "../store", optional = true }

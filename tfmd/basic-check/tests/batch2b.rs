@@ -57,7 +57,7 @@ fn the_converter_writes_options_for_masks_and_reports_what_it_cannot() {
 #[test]
 fn oconv_and_iconv_codes_are_rewritten_where_they_have_a_named_form() {
     let src = "$legacy_forms\nn = 1234\nd = 20000\ns = 'abc'\nprint oconv(d, 'D4/')\nprint oconv(date(), 'D4/')\nprint oconv(@date, 'D4/')\nprint oconv(n, 'MD2')\nprint oconv(n, 'MD2,')\nprint oconv(n, 'MD2,$')\nprint oconv(s, 'MCU')\nprint oconv(s, 'MCL')\n\
-               print oconv(time(), 'MTS')\nprint oconv('a*b*c', 'G1*1')\nprint oconv(s, 'L#10')\nprint oconv(d, 'DY')\nprint iconv('23', 'MD2')\nprint iconv('01/02/2026', 'D')\n";
+               print oconv(time(), 'MTS')\nprint oconv(time(), 'MT')\nprint oconv(time(), 'MTH')\nprint oconv(time(), 'MTHS')\nprint oconv('a*b*c', 'G1*1')\nprint oconv(s, 'L#10')\nprint oconv(d, 'DY')\nprint iconv('23', 'MD2')\nprint iconv('01/02/2026', 'D')\n";
     let (t, r) = convert(src);
     for want in [
         "format(iso_date(d), 'date.short')",
@@ -67,7 +67,10 @@ fn oconv_and_iconv_codes_are_rewritten_where_they_have_a_named_form() {
         "format(n / 100, 'money')",
         "upcase(s)",
         "downcase(s)",
-        "format(now(), 'time.iso')",
+        "format(now(), 'hh:mi:ss')",
+        "format(now(), 'hh:mi')",
+        "format(now(), 'hh:miam')",
+        "format(now(), 'hh:mi:ssam')",
         "field('a*b*c', '*', 2, 1)",
         "format(s, width = 10, align = 'left')",
         "year(iso_date(d))",

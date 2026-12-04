@@ -16,6 +16,8 @@ oslayer = { path = "../oslayer" }
 basic-compile = { path = "../basic-compile" }
 basic-syntax = { path = "../basic-syntax" }
 basic-check = { path = "../basic-check" }
+# ISO 4217 codes (CLDR's list) for a field's currency
+locales = { path = "../locales" }
 
 [dev-dependencies]
 locks = { path = "../locks" }

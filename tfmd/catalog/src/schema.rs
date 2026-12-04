@@ -55,6 +55,13 @@ pub fn field_json(f: &FieldDef, meta: &FileMeta, st: &State) -> Json {
         ("encrypted", jx::b(meta.is_encrypted(f.pos))),
         ("schema", schema),
     ];
+    // how a person sees the values (names table M10, clarification 4): metadata on the field's own object; values stay canonical
+    if let Some(c) = &f.currency {
+        items.push(("currency", jx::s(c)));
+    }
+    if let Some(c) = &f.currency_field {
+        items.push(("currency_field", jx::s(c)));
+    }
     if let Some(c) = &f.computed {
         items.push(("computed", c.to_json()));
         // what a reader of the catalog needs without reading the formula: where the value lives, whether it reads the clock, whether

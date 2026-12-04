@@ -17,6 +17,9 @@ pub enum TagKind {
     DateTime,
     /// A decimal with a fixed scale.
     Dec(u8),
+    /// A decimal read from a field the catalog shows as money (names table M10): its scale and the currency it resolved to for THIS
+    /// record (an index into [`cur_get`]'s table).  It is a `Dec` in every other respect; `format(x)` with no format named writes it as money.
+    Money(u8, u16),
     /// JSON text: a collection (`COLLECTION {...}`), a list (`LIST(...)`, `[...]`) or a parsed document.
     Json,
     /// The boolean constants `true` and `false` (text `1` / `0`; a collection holds them as JSON true / false).
@@ -37,9 +40,43 @@ impl TagKind {
             TagKind::Date => "date",
             TagKind::Time => "time",
             TagKind::DateTime => "datetime",
-            TagKind::Dec(_) => "decimal",
+            TagKind::Dec(_) | TagKind::Money(..) => "decimal",
             TagKind::Json => "json",
         }
+    }
+}
+
+/// The currencies a [`TagKind::Money`] value can carry: a code (`C` + the code) or the text of a field that is not a code (`T` + the
+/// text, which shows after the number).  A small table, interned once for the process, never more than [`CUR_TABLE_MAX`] entries: past
+/// that a value is a plain number (display only, never a stored value).
+static CUR_TABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub const CUR_TABLE_MAX: usize = 4096;
+
+/// The id of `cur` in the table (None for a plain number, or when the table is full).
+pub fn cur_intern(cur: &crate::format::MoneyCur) -> Option<u16> {
+    let key = match cur {
+        crate::format::MoneyCur::Plain => "P".to_string(),
+        crate::format::MoneyCur::Code(c) => format!("C{}", c),
+        crate::format::MoneyCur::Text(t) => format!("T{}", t),
+    };
+    let mut t = CUR_TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = t.iter().position(|x| *x == key) {
+        return Some(i as u16);
+    }
+    if t.len() >= CUR_TABLE_MAX {
+        return None;
+    }
+    t.push(key);
+    Some((t.len() - 1) as u16)
+}
+
+/// The currency an id of [`cur_intern`] stands for.
+pub fn cur_get(id: u16) -> crate::format::MoneyCur {
+    let t = CUR_TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    match t.get(id as usize) {
+        Some(k) if k.starts_with('C') => crate::format::MoneyCur::Code(k[1..].to_string()),
+        Some(k) if k.starts_with('T') => crate::format::MoneyCur::Text(k[1..].to_string()),
+        _ => crate::format::MoneyCur::Plain,
     }
 }
 
@@ -171,6 +208,17 @@ pub struct FileInfo {
     pub computed: Vec<(String, Option<String>, FieldType)>,
     /// How each text field compares, by position (shorter than `fields` means "by the collation"): bit 1 case-blind, bit 2 natural.
     pub folds: Vec<u8>,
+    /// How each number field the catalog shows as money is shown, by position (shorter than `fields` means "not money").
+    pub money: Vec<Option<MoneySpec>>,
+}
+
+/// The currency a catalog field carries (names table M10, M11): a fixed code, or the position of the single-valued text field of the
+/// same record that holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoneySpec {
+    pub code: Option<String>,
+    /// The 0-based position of the currency field.
+    pub from: Option<usize>,
 }
 
 /// How a field is laid out beyond its type.
@@ -191,6 +239,10 @@ impl FileInfo {
     /// How field `i` compares: bit 1 case-blind, bit 2 natural order; 0 for the plain collation.
     pub fn fold(&self, i: usize) -> u8 {
         self.folds.get(i).copied().unwrap_or(0)
+    }
+    /// The money a field shows as, when the catalog says so.
+    pub fn money_of(&self, i: usize) -> Option<&MoneySpec> {
+        self.money.get(i).and_then(|m| m.as_ref())
     }
 }
 
@@ -238,7 +290,7 @@ pub struct SimpleCatalog {
 impl SimpleCatalog {
     pub fn add(&mut self, name: &str, fields: Vec<FieldInfo>) -> u32 {
         let ks = limits::FIRST_FILE_NUMBER + self.files.len() as u32;
-        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes: Vec::new(), computed: Vec::new(), folds: Vec::new() });
+        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes: Vec::new(), computed: Vec::new(), folds: Vec::new(), money: Vec::new() });
         ks
     }
 }
@@ -247,7 +299,7 @@ impl SimpleCatalog {
     /// A file whose fields also have shapes (lists, groups, refs): `shapes` by field position.
     pub fn add_shaped(&mut self, name: &str, fields: Vec<FieldInfo>, shapes: Vec<FieldShape>) -> u32 {
         let ks = limits::FIRST_FILE_NUMBER + self.files.len() as u32;
-        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes, computed: Vec::new(), folds: Vec::new() });
+        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes, computed: Vec::new(), folds: Vec::new(), money: Vec::new() });
         ks
     }
 }

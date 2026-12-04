@@ -61,7 +61,7 @@ pub fn specific(id: &str) -> &'static [&'static str] {
         // ---- queries and the catalog
         "runQuery" | "explainQuery" | "querySentence" => &["query.syntax", "query.unknown_word", "query.unknown_file", "query.type", "query.number", "query.bad_literal", "query.ambiguous_date", "query.bare_field", "query.computed", "query.encrypted", "query.fan_out", "query.fan_out_sort", "query.natural_not_text", "query.list_mismatch", "query.list_missing", "query.mixed_and_or", "query.not_expressible", "query.param_missing", "query.invalid_param", "query.missing_param", "query.unknown_param", "query.path", "query.removed_keyword", "query.tree", "query.when_target", "query.wildcard_in_equals", "query.too_deep", "query.pattern_too_long", "query.limit", "query.snapshot_expired", "query.store", "query.audit", "list.save_failed"],
         "getQueryResult" | "dropQueryResult" => &["query.result_not_found"],
-        "changeCatalog" => &["catalog.invalid", "catalog.not_found", "catalog.exists", "catalog.natural_not_text", "catalog.same_key_not_unique", "catalog.name_clash", "catalog.breaks_live", "file.not_found", "field.unknown"],
+        "changeCatalog" => &["catalog.invalid", "catalog.not_found", "catalog.exists", "catalog.natural_not_text", "catalog.currency_field", "catalog.same_key_not_unique", "catalog.name_clash", "catalog.breaks_live", "file.not_found", "field.unknown"],
         "suggestRelationships" => &["file.not_found"],
         "getCatalogHealth" => &["file.not_found"],
         "getProjectUses" => &["file.not_found", "field.unknown"],

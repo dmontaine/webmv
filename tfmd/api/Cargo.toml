@@ -23,6 +23,7 @@ query = { path = "../query" }
 programs = { path = "../programs" }
 basic-check = { path = "../basic-check" }
 basic-vm = { path = "../basic-vm" }
+locales = { path = "../locales" }
 studio = { path = "../studio" }
 report = { path = "../report" }
 oslayer = { path = "../oslayer" }

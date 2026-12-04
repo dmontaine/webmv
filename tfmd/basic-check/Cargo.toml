@@ -15,3 +15,4 @@ path = "src/bin/wmv-basic.rs"
 basic-syntax = { path = "../basic-syntax" }
 text = { path = "../text" }
 limits = { path = "../limits" }
+locales = { path = "../locales" }

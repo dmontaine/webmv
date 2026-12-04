@@ -214,6 +214,40 @@ rebuilt in that order`), says `already` when nothing changes, and exits 2 for a 
 catalog's JSON carry `"natural"` on each field. [queries.md](queries.md#how-text-is-ordered-and-compared) says what natural order
 is; `wmv catalog verify-indexes` passes after each switch.
 
+### Money: a field's currency
+
+A `number` or `number(N)` field can say it holds money, so that every place a PERSON reads it - the studio's tables and forms, apps,
+reports, BASIC's `format(rec.PRICE)` with no format named - writes it as money in the person's locale, while the stored value, the
+JSON of the API and MCP, exports and CSV stay canonical (`1234.50`). Two ways, one at a time (setting one clears the other):
+
+```
+wmv catalog currency ORDERS PRICE USD --db DB          a fixed ISO 4217 code (any case; CLDR's list, current and historic)
+wmv catalog currency ORDERS PRICE --field CUR --db DB  the code each record holds in its text field CUR
+wmv catalog currency ORDERS PRICE --none --db DB       clears both
+```
+
+In the API it is the catalog change `{"op":"set_currency","file":"ORDERS","field":"PRICE","currency":"USD"}` or
+`{"op":"set_currency","file":"ORDERS","field":"PRICE","currency_field":"CUR"}` (`null` clears what it names; both null clears both). It
+goes through the same route, the same developer's right and the same live-deployment guard as the other changes, is audited, and is
+never `catalog.breaks_live` - it changes how a value is shown, not what is stored. An unknown member of the change is refused naming
+it. `GET /dbs/{db}/catalog` and `wmv catalog show` carry `currency` / `currency_field` on the field's own object.
+
+The currency field is a single-valued text field of the same record - or, for a column of a group, a field of the same group row or a
+single-valued field of the record (an order's currency for its lines). `422 catalog.currency_field` names the reason when it is a field
+that does not exist, is not text, is a ref, a computed field, a same-key member's field, the field itself, a field of another group, or
+a multivalued field outside the group. Renaming the currency field is followed; dropping it, or changing its type, is refused while a
+field uses it; changing the money field to a type that is not a number clears its currency.
+
+What shows: places are the larger of the field's and the currency's (`number(0)` in USD is `$1,235.00`; `number(4)` is `$123.4567`). A
+currency field that is empty gives the plain number in the locale's form (`1,234.50`); one that is not a code gives the number, a space
+and the text (`1,234.50 XYZ`), and `wmv catalog check FILE` counts those (`currency_not_code`), never inside an encrypted currency field.
+`format(rec.PRICE, 'money')` takes the field's currency rather than the locale's own.
+
+**Who sees the currency.** A person who may not read the currency field - the field right, an app that leaves it out, an encrypted field
+they may not decrypt - sees the amount as a plain number: no symbol, no code, no text, and the field's own places (never the
+currency's: a currency with no places, or three, would tell what it is). That holds in the studio, forms, apps, reports, and a mixed
+total, which is then ONE plain total. Charts and dashboard tiles show plain numbers for such a field to everyone.
+
 ### No aliases
 
 A field has **one name**. A database made by an earlier build could give one position several names (`wmv catalog alias`); that is

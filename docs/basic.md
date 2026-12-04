@@ -755,22 +755,57 @@ $1,234.50
 | `number` | thousands separators, the decimals the value has: `1,234.5` |
 | `percent` | a fraction as hundredths: `0.255` is `25.5%` |
 
-A **pattern** is a date or time written readably: `yyyy yy mmmm mmm mm m dddd ddd dd d hh h mi ss` (`mm` is the month, except
-straight after an hour as in `hh:mm`, where it is the minutes; `mi` is always the minutes). The names of months and days come
-from the language of the session. The **options** are `decimals = n`, `width = n`, `align = 'left' | 'right' | 'center'`
-(numbers are right-aligned by default, text left), `fill = '0'` (one character; a space by default), `thousands = true`,
-`negative = 'minus' | 'parentheses'` and `currency = true` (`money` is the currency, thousands and two decimals). A value cut to
-fit its `width` loses its end (a fixed-width report column never grows). A typed value formats by its type when no format is
-named (a `date` as `date.short`, a number as its places, without separators). Today's conventions are English; they are data in
-the machine (the separators, the names, the patterns of each named format), so another language is one more table, not new code.
+A **pattern** is a date or time written readably: `yyyy yy mmmm mmm mm m dddd ddd dd d hh h mi ss am` (`mm` is the month, except
+straight after an hour as in `hh:mm`, where it is the minutes; `mi` is always the minutes). `am` writes the locale's AM or PM
+marker (`3:05 PM`; `午後` in Japanese), and **a pattern that has `am` is a 12-hour clock**: its `hh` and `h` run 1 to 12
+(`format(t, 'h:mi am')` is `3:05 PM`, `12:30 AM` at 00:30, `12:05 PM` at 12:05); without `am` they stay 24-hour. Text that is
+not a word of the pattern goes in double quotes: `'dd "am" mmmm'` writes `23 am November` in German, and `""` inside is one `"`.
+Patterns are not case-sensitive (`AM`, `am` and `Am` are one token). `am` was not a word of a pattern before:
+a literal pattern that holds the letters `am` outside quotes gets the warning `B0211` (`pattern.am`) from `wmv basic check` until 1 June 2027. The
+`mmm` and `ddd` names are the locale's abbreviations (`nov.` in French, `Sept` in en-GB), and `mmmm` with no day in the pattern is
+the stand-alone month name (Russian `ноябрь`, but `23 ноября` with a day). The **options** are `decimals = n`, `width = n`,
+`align = 'left' | 'right' | 'center'` (numbers are right-aligned by default, text left), `fill = '0'` (one character; a space by
+default; on money the zeros go between the symbol or sign and the digits: `$0012.50`), `thousands = true`,
+`negative = 'minus' | 'parentheses'` (parentheses wrap the positive form in every locale: `($1,234.50)`), `currency`,
+`currency_display` and `locale`. A value cut to fit its `width` loses its end (a fixed-width report column never grows). A
+typed value formats by its type when no format is named (a `date` as `date.short`, a number as its places, without separators).
 
-**`parse(text, kind [, format])`** reads `text` as a `kind`: `text`, `number`, `number(n)` (never rounds: more places than `n`
+**Locales.** The conventions of a language and a country are data, generated from Unicode CLDR 49 (`wmv locales` lists the 450 or
+so locales, `GET /api/v1/locales` too): the decimal mark and the grouping (`1.234,50 €`, `12,34,567.00` in en-IN), the minus,
+the currency patterns and symbols, the names of months and days, the AM / PM markers and the date and time patterns of
+`date.short`, `date.long`, `time.short` and `datetime.short`. A program formats and parses in the **system's locale**, the
+setting `formats.locale` (`en-US` as delivered; changing it changes every program, and the answer to the change says so), unless
+a call names one: `format(1234.5, 'money', currency = 'EUR', locale = 'de-DE')` is `1.234,50 €`, `parse('03/04/2026', 'date',
+locale = 'en-GB')` is 3 April. A person's own locale (the studio's Language and formats) **never** changes what a program reads
+or writes; `session.locale` gives it (when it has a table, else `formats.locale`) for a program that wants it, passed on purpose:
+`format(x, 'money', locale = session.locale)`. A tag is `language[-Script][-REGION]` (`en-GB`, `de-CH`, `es-419`; any case on
+input, written canonically; `en_US` is refused with the hint `en-US`); one with no table of its own uses CLDR's parent chain
+(`fr-JP` writes French with the yen); one that does not exist is `locale.unknown` with the nearest tags. `*.iso` formats never
+change with the locale.
+
+**Money.** `currency = true` is the locale's own currency (`'money'` has it by default; a locale with no currency of its own
+- `es-419`, `en-001` - needs `currency = 'EUR'`), `currency = false` writes no symbol, and `currency = 'EUR'` (an ISO 4217 code,
+any case) names one; `format(1234.5, 'money', currency = 'JPY')` is `¥1,235` (JPY has no decimals). The places are `decimals =`
+when given, else the currency's own (two for dollars and euros, 0 for the yen, 3 for the dinar), so `format(123.4567, 'money',
+decimals = 4)` is `$123.4567` (money is stored exactly to as many places as the field has). A value with more places than shown is
+rounded half away from zero, for display only. `currency_display = 'symbol'` (default), `'narrow'` (`$` for any dollar) or
+`'code'` (`USD 1,234.50`). Where CLDR has no symbol the code is written, spaced as the locale spaces its symbols (`BHD 1,234.500`).
+WebMV never converts between currencies. `money` with a percent is refused: `percent` takes no currency (B0200 for a literal,
+`format.currency` at run time).
+
+**`parse(text, kind [, format] [, locale = tag] [, currency = code])`** reads `text` as a `kind`: `text`, `number`, `number(n)` (never rounds: more places than `n`
 do not convert), `integer`, `date`, `time`, `datetime`, `boolean` or `json`. With no format it takes the ISO form and the
-language's short and long forms (`'2026-11-23'`, `'11/23/2026'`, `'November 23, 2026'`); a named format or a pattern says which
-one to read (`parse('23/11/2026', 'date', 'dd/mm/yyyy')`, `parse('$1,234.50', 'number(2)', 'money')`). Empty text stays empty.
+locale's short and long forms (`'2026-11-23'`, `'11/23/2026'`, `'November 23, 2026'`); a named format or a pattern says which
+one to read (`parse('23/11/2026', 'date', 'dd/mm/yyyy')`, `parse('$1,234.50', 'number(2)', 'money')`). Empty text stays empty. Money
+reads the locale's forms: its grouping (and plain groups of three), the group mark or any space of the locale's spaces or an
+apostrophe, the minus as `-` or `−` or the whole in brackets, and the symbol, the narrow symbol or the code of the currency in force
+(`currency =`, else the locale's own) - another currency's symbol does not convert. With `am` in the pattern `parse` reads the
+locale's markers in any case (in English also `a.m.` and `p.m.`); an hour outside 1-12 does not convert. `true` `false` `1` `0` `on`
+`off` `yes` `no` read as booleans in every locale.
 
 A name or an option written as a literal is checked when the program is compiled: `format(x, 'mony')`, `decimls = 2`,
-`align = 'middle'` are errors (B0200) with the nearest right word. `fmt`, mask strings and `oconv` / `iconv` with code strings
+`align = 'middle'`, `locale = 'en_US'`, `currency = 'QQQ'` are errors (B0200) with the nearest right word (the nearest locale tags
+and currency codes). `fmt`, mask strings and `oconv` / `iconv` with code strings
 are removed (B0199, B0198, B0182): `wmv basic convert` rewrites the common ones (`fmt(x, 'R2#10')` becomes `format(x, decimals =
 2, width = 10)`, `oconv(d, 'D4/')` on a day number becomes `format(iso_date(d), 'date.short')`, `oconv(s, 'MCU')` becomes
 `upcase(s)`, `iconv(t, 'MD2')` in a program that had `$LEGACY_FORMS` (the converter reads the line before it drops it) becomes `(parse(t, 'number(2)') * 100)`) and lists the rest (a mask in a

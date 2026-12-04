@@ -345,7 +345,11 @@ pub fn dot_allowed(name: &str) -> bool {
 }
 
 /// The keyword options of `format` (after the value and the optional named format or pattern).
-pub const FORMAT_OPTIONS: &[&str] = &["decimals", "width", "align", "fill", "thousands", "negative", "currency"];
+pub const FORMAT_OPTIONS: &[&str] = &["decimals", "width", "align", "fill", "thousands", "negative", "currency", "currency_display", "locale"];
+
+/// The keyword options of `parse` (after the text, the kind and the optional format): the locale it reads in and the currency
+/// in force for reading money (LC-A, L6, M6).
+pub const PARSE_OPTIONS: &[&str] = &["locale", "currency"];
 
 /// Is `p` a readable date or time pattern (`yyyy-mm-dd`, `dd/mm/yyyy hh:mm`) rather than a name or plain text?
 pub fn is_format_pattern(p: &str) -> bool {
@@ -358,6 +362,7 @@ pub const NAMED_VALUES: &[(&str, &str)] = &[
     ("session.user", "the name of the signed-in user"),
     ("session.database", "the name of the database the run is on"),
     ("session.language", "the language of the session (en)"),
+    ("session.locale", "the locale of the person the run is for when it has a table, else the system's formats.locale (pass it to format or parse as locale = to use it)"),
 ];
 
 /// `@` variables that have a named form now, with the text that replaces them (`wmv basic convert` writes it).

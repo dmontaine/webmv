@@ -139,7 +139,7 @@ pub fn add_computed(b: &mut Bound, r: &Report, params: &[String]) -> Vec<(At, &'
             Some(d) => format!("number({})", d),
             None => "number".into(),
         };
-        b.cols.push(Col { name: c.name.clone(), heading: c.name.clone(), family: Family::Number, scale: c.decimals, ty, many, group: if groups.len() == 1 { groups[0].clone() } else { None }, masked, computed: true, natural: false });
+        b.cols.push(Col { name: c.name.clone(), heading: c.name.clone(), family: Family::Number, scale: c.decimals, ty, many, group: if groups.len() == 1 { groups[0].clone() } else { None }, masked, computed: true, natural: false, field: None, currency: None, currency_field: None, cur_col: None });
     }
     bad
 }
@@ -160,6 +160,8 @@ struct Ck<'a> {
     out: Vec<Problem>,
     /// The band being checked (`report_footer`, `break_footer` ...).
     band: String,
+    /// The locale formats are trial-formatted in: the definition's own, else `en-US` (R6).
+    loc: basic_vm::format::Locale,
 }
 
 impl Ck<'_> {
@@ -191,8 +193,38 @@ impl Ck<'_> {
         }
     }
 
+    /// An element's `currency_field` (R4) names a text column of the data.
+    fn currency_field(&mut self, e: &Element) {
+        let Some(n) = &e.opts.currency_field else { return };
+        let at = p(&e.at, &["currency_field"]);
+        // a column of the data, or a field of the file (the run reads it beside the query's own columns)
+        if self.b.col(n).is_none() {
+            if let Some((fname, ty, _)) = self.b.file_fields.iter().find(|(f, _, _)| f.eq_ignore_ascii_case(n)) {
+                if ty != "text" {
+                    self.out.push(Problem::err("report.format", &at, format!("{} is {}: a currency field is a text field holding an ISO 4217 code", fname, ty)));
+                }
+                return;
+            }
+        }
+        match self.b.col(n) {
+            None => {
+                let mut pr = Problem::err("report.unknown_column", &at, format!("the data has no column {} to hold the currency", n));
+                if let Some(s) = suggest(n, &self.b.names()) {
+                    pr = pr.fix(format!("did you mean {}?", s));
+                }
+                self.out.push(pr);
+            }
+            Some(i) => {
+                let c = &self.b.cols[i];
+                if c.family != Family::Text || c.ty == "binary" {
+                    self.out.push(Problem::err("report.format", &at, format!("{} is {}: a currency field is a text column holding an ISO 4217 code", c.name, c.ty)));
+                }
+            }
+        }
+    }
+
     fn format(&mut self, at: &[String], spec: &Spec, fam: Family) {
-        if let Err(r) = fmt::check_spec(spec, fam) {
+        if let Err(r) = fmt::check_spec_in(spec, fam, &self.loc) {
             let mut pr = Problem::err(r.code, at, r.message);
             if let Some(f) = r.fix {
                 pr = pr.fix(f);
@@ -233,6 +265,9 @@ impl Ck<'_> {
     }
 
     fn element(&mut self, e: &Element, scope: &Scope) {
+        if matches!(e.kind, Kind::Field(_) | Kind::Formula(_) | Kind::Aggregate { .. }) {
+            self.currency_field(e);
+        }
         let page_col = |s: &mut Ck, at: &[String]| s.out.push(Problem::err("report.page_band_column", at, "the page header and footer have no row of data: use text with {page}, {pages}, {title}, {today}, {:param}, or an aggregate".into()));
         match &e.kind {
             Kind::Text(t) => {
@@ -507,7 +542,25 @@ pub fn check(r: &Report, env: &CheckEnv) -> Vec<Problem> {
             out.push(Problem::err("report.param_unused", &["params".into(), i.to_string()], format!("the parameter {} is declared but neither the query nor the report uses it", d.name)).warn());
         }
     }
-    let mut ck = Ck { b: &bound, params: &names, out: Vec::new(), band: String::new() };
+    // the locale of the definition (R2): a tag that has no table is refused, naming the nearest tags
+    let en = basic_vm::format::locale("en-US").unwrap_or_else(basic_vm::format::default_locale);
+    let loc = match &r.locale {
+        Some(t) => match basic_vm::format::locale(t) {
+            Some(l) => l,
+            None => {
+                let near = locales::nearest(t);
+                let shown: String = t.chars().take(40).collect();
+                let mut pr = Problem::err("report.locale", &["locale".into()], format!("{:?} is not a locale WebMV has a table for (a BCP 47 tag such as en-US or de-CH)", shown));
+                if !near.is_empty() {
+                    pr = pr.fix(format!("the nearest are: {}", near.join(", ")));
+                }
+                out.push(pr);
+                en
+            }
+        },
+        None => en,
+    };
+    let mut ck = Ck { b: &bound, params: &names, out: Vec::new(), band: String::new(), loc };
     ck.band("page_header", &r.page_header, Scope::Page);
     ck.band("report_header", &r.report_header, Scope::Report);
     ck.band("detail", &r.detail, Scope::Detail);

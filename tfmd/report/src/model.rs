@@ -173,6 +173,12 @@ pub struct FormatOpts {
     /// `minus` or `parentheses`.
     pub negative: Option<String>,
     pub currency: Option<bool>,
+    /// `"currency": "EUR"`: an ISO 4217 code (R4); it wins over `currency` and over the catalog's.
+    pub currency_code: Option<String>,
+    /// `symbol` (the default), `narrow` or `code` (M4).
+    pub currency_display: Option<String>,
+    /// A column of the row that holds each value's currency code (R4): the same rule as the catalog's `currency_field`.
+    pub currency_field: Option<String>,
     /// One character, to pad up to `chars` with.
     pub fill: Option<String>,
     /// The fixed width in characters (a value cut to fit loses its end).
@@ -181,11 +187,15 @@ pub struct FormatOpts {
 
 impl FormatOpts {
     pub fn any(&self) -> bool {
-        self.decimals.is_some() || self.thousands.is_some() || self.negative.is_some() || self.currency.is_some() || self.fill.is_some() || self.chars.is_some()
+        self.decimals.is_some() || self.thousands.is_some() || self.negative.is_some() || self.currency.is_some() || self.fill.is_some() || self.chars.is_some() || self.currency_code.is_some() || self.currency_display.is_some() || self.currency_field.is_some()
     }
     /// The options that are for numbers only.
     pub fn numeric(&self) -> bool {
-        self.decimals.is_some() || self.thousands.is_some() || self.negative.is_some() || self.currency.is_some()
+        self.decimals.is_some() || self.thousands.is_some() || self.negative.is_some() || self.currency.is_some() || self.currency_code.is_some() || self.currency_display.is_some() || self.currency_field.is_some()
+    }
+    /// Does the element ask for a currency itself (a code, `true`, a currency field)?
+    pub fn asks_currency(&self) -> bool {
+        self.currency.is_some() || self.currency_code.is_some() || self.currency_field.is_some()
     }
 }
 
@@ -235,6 +245,8 @@ pub struct Nested {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub title: String,
+    /// A fixed locale for this report (R2): a BCP 47 tag; the deploy check and `report check` refuse one that has no table.
+    pub locale: Option<String>,
     pub data: Data,
     pub params: Vec<ParamDecl>,
     pub page: PageSetup,
@@ -319,6 +331,9 @@ fn element(j: &Json, at: At) -> Result<Element, String> {
             thousands: j.boolean("thousands"),
             negative: j.str("negative").map(str::to_string),
             currency: j.boolean("currency"),
+            currency_code: j.str("currency").map(str::to_string),
+            currency_display: j.str("currency_display").map(str::to_string),
+            currency_field: j.str("currency_field").map(str::to_string),
             fill: j.str("fill").map(str::to_string),
             chars: j.num("chars").map(|n| n as u32),
         },
@@ -408,6 +423,7 @@ impl Report {
         }
         Ok(Report {
             title: j.str("title").unwrap_or("").to_string(),
+            locale: j.str("locale").map(str::to_string),
             data,
             params,
             page,

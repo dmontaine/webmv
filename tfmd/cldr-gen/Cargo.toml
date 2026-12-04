@@ -1,0 +1,19 @@
+[package]
+name = "cldr-gen"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.93"
+description = "Generator of the locale tables of the locales crate from the pinned Unicode CLDR 49.0.0 (run by hand, not by build.rs)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "cldr-gen"
+path = "src/main.rs"
+
+[dependencies]
+# The project's own JSON reader, the project's SHA-256 (unicode-gen), and the vendored deflate (offline; as report's PDF streams).
+text = { path = "../text" }
+unicode-gen = { path = "../unicode-gen" }
+miniz_oxide = "0.8.9"

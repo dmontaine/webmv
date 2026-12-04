@@ -330,7 +330,7 @@ impl Vm {
                             }
                             let elem = match &a[1] {
                                 Value::Tag(TagKind::Json, t) => json::parse(t).map_err(json_err)?,
-                                Value::Tag(TagKind::Dec(_), t) if numeric(t).is_some() => Json::Num(t.clone()),
+                                Value::Tag(TagKind::Dec(_) | TagKind::Money(..), t) if numeric(t).is_some() => Json::Num(t.clone()),
                                 other => {
                                     let s = sv(other)?.to_string();
                                     if !s.is_empty() && s == s.trim() && matches!(json::parse(&s), Ok(Json::Num(_))) {

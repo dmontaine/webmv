@@ -13,6 +13,8 @@ catalog = { path = "../catalog" }
 query = { path = "../query" }
 # The one formatter: BASIC's `format` (named formats and options) is what a report's display formats are made by.
 basic-vm = { path = "../basic-vm" }
+# the tables of the locales a report is written in (R1, R2)
+locales = { path = "../locales" }
 # Deflate for the PDF's streams (vendored, offline; 24 Nov 2026).
 miniz_oxide = "0.8.9"
 # The PDF writer (stage 2): only the vendored crates of thirdparty/cargo-vendor (see ../.cargo/config.toml).

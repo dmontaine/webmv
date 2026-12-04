@@ -213,6 +213,9 @@ pub struct RunRequest<'a> {
     pub cancel: Option<CancelToken>,
     /// Who the audit trail names beside the program: "job nightly", "call", ...
     pub why: &'a str,
+    /// The run-as person's own locale, for `session.locale` only (informative: a program formats in `formats.locale` unless it passes
+    /// this on purpose - L5, L6).
+    pub user_locale: Option<String>,
 }
 
 pub struct RunResult {
@@ -268,6 +271,7 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
         clock: basic_vm::Clock { unix_seconds: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0), utc_offset_seconds: req.utc_offset },
         api_run: true,
         no_os: !req.allow_os,
+        user_locale: req.user_locale.clone(),
         ..Default::default()
     };
     let mut vm = Vm::new(cfg, req.loaded.deployment.clone(), prog.clone(), Vec::new());

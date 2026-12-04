@@ -6,6 +6,32 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Locales and world currencies, part 2 (4 Dec 2026)
+
+**New:** a number field can carry a currency (`wmv catalog currency FILE FIELD USD`, or `--field CUR` for the code each record holds; the
+catalog change `set_currency`): the studio, apps, reports and `format(rec.PRICE)` then write it as money in the person's locale, while
+values in JSON, exports and CSV stay canonical. A reader who may not read the currency field sees the plain number and one plain total.
+**New:** a report's `locale`, its elements' `currency` (a code), `currency_display` and `currency_field`, the run's `locale`, one line per
+currency in a mixed total; a report a signed-in person runs from their own session follows their locale (My access says which one the
+server uses, `report_locale`). **New:** the studio's money fields accept what `parse` accepts in the person's locale. **New:** `422
+catalog.currency_field`. **Fixed:** a program run from the command line (`wmv basic run`, `wmv job run`, `wmv report run`) formatted in
+`en-US` whatever the system setting `formats.locale` said; it now reads the setting when the run starts. **Fixed:** the token test
+that took the secret by the last `_`.
+
+## Locales and world currencies, part 1 (4 Dec 2026)
+
+**New:** `format` and `parse` know 450 locales from Unicode CLDR 49 (`wmv locales`, `GET /api/v1/locales`): `locale = 'de-CH'`, the
+system setting `formats.locale` (`en-US` as delivered), `session.locale`, `currency = 'EUR'` (any ISO 4217 code) with
+`currency_display`, grouping in threes or 3-2, the symbol before or after the digits, the locale's minus, month and day names.
+**New:** the pattern word `am` (the AM / PM marker; a pattern that has it is a 12-hour clock) and quoted text in a pattern
+(`'dd "am" mmmm'`). **Changed:** `fill = '0'` on money - old: `00$12.50`; new: `$0012.50` (the zeros go between the symbol and the
+digits). **Changed:** `percent` with a currency - old: `$25.5%`; new: refused (`format.currency`). **Changed:** the converter's
+`MT` and `MTS` - old: `left(format(now(), 'time.iso'), 5)` and `format(now(), 'time.iso')`; new: `format(now(), 'hh:mi')` and
+`format(now(), 'hh:mi:ss')`; `MTH` and `MTHS` are `'hh:miam'` and `'hh:mi:ssam'`. **Changed:** `parse` of a number of a named format
+`money` takes the locale's forms (a currency symbol, narrow symbol or code, brackets for a negative). **New warning:** `B0211`
+(`pattern.am`): a literal pattern that holds the letters `am` outside quotes, until 1 June 2027. With nothing set, every answer in
+English (`en-US`) is what it was.
+
 ## Fixes (4 Dec 2026)
 
 **Fixed:** a form's list page still loading when the person went elsewhere (New record, a breadcrumb, Back) wrote its own address over

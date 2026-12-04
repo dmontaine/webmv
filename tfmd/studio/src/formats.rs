@@ -395,7 +395,9 @@ fn element_ty() -> Ty {
             p("decimals", Ty::Int { min: 0, max: 28 }, false, "A number's decimal places (a format option, as in BASIC's format)."),
             p("thousands", Ty::Bool, false, "true: group a number's thousands."),
             p("negative", one_of(report::model::NEGATIVES), false, "minus (the default) or parentheses, for a negative number."),
-            p("currency", Ty::Bool, false, "true: write the currency symbol before a number."),
+            p("currency", Ty::Union(vec![Ty::Bool, string(3, 3)]), false, "An ISO 4217 code (\"EUR\"), or true: write the currency symbol the locale uses for it (the locale's own currency for true), or false: none."),
+            p("currency_display", one_of(&["symbol", "narrow", "code"]), false, "How a currency is written: its symbol (the default), the narrow symbol, or its code."),
+            p("currency_field", string(1, 300), false, "A column of the data that holds each value's currency code (a field the catalog shows as money does this on its own: see `catalog currency`)."),
             p("fill", string(1, 1), false, "One character to pad a value with up to `chars` characters (a number is padded at the left, as 0007)."),
             p("chars", Ty::Int { min: 1, max: 200 }, false, "A fixed width in characters (BASIC's `width`; an element's own `width` is a percent of the line): shorter values are padded, longer ones cut."),
             p("label", string(1, 200), false, "The heading of this element's column in a CSV file."),
@@ -506,6 +508,7 @@ fn report_ty() -> Ty {
         vec![
             webmv_prop("report"),
             p("title", string(1, 200), true, "What the report is called for people (`{title}` in a text)."),
+            p("locale", string(2, 35), false, "A BCP 47 locale (\"de-CH\") this report is always written in: its numbers, dates and currencies. Without it a person's report follows their own locale and a scheduled one the system's (`formats.locale`)."),
             p(
                 "data",
                 obj(vec![p("query", pat(P_NAME, 64), false, "The name of a saved query of the project."), p("tree", Ty::AnyObject, false, "A query tree (a LIST query).")], vec![vec!["query", "tree"]]),

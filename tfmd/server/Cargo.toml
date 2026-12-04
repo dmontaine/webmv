@@ -15,6 +15,7 @@ auth = { path = "../auth" }
 api = { path = "../api" }
 oslayer = { path = "../oslayer" }
 text = { path = "../text" }
+locales = { path = "../locales" }
 programs = { path = "../programs" }
 basic-check = { path = "../basic-check" }
 studio = { path = "../studio" }

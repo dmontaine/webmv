@@ -82,6 +82,12 @@ fn field_items(f: &FieldDef, encrypted: bool, key_fid: Option<u32>, index: Optio
     if !f.description.is_empty() {
         v.push(("description", jx::s(&f.description)));
     }
+    if let Some(c) = &f.currency {
+        v.push(("currency", jx::s(c)));
+    }
+    if let Some(c) = &f.currency_field {
+        v.push(("currency_field", jx::s(c)));
+    }
     if let Some(c) = &f.computed {
         v.push(("expr", jx::s(&c.expr)));
         v.push(("stored", jx::b(c.stored)));
@@ -228,6 +234,8 @@ fn field_of(j: &Json, computed: bool) -> Option<(FieldDef, bool, Option<IndexSta
         indexed: j.boolean("indexed").unwrap_or(false),
         sensitive: j.boolean("sensitive").unwrap_or(false),
         description: j.str("description").unwrap_or("").to_string(),
+        currency: j.str("currency").map(str::to_string),
+        currency_field: j.str("currency_field").map(str::to_string),
     };
     let key_fid = j.num("key_fid").map(|k| k as u32);
     Some((f, j.boolean("encrypted").unwrap_or(false), index, key_fid))

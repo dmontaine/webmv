@@ -8,6 +8,7 @@
 //! verification (every index equals what the records give).
 
 use crate::jx;
+use crate::rec;
 use crate::rules::{self, ReaderLookup};
 use crate::state::{decode_index_key, FileMeta, State};
 use crate::{Catalog, Error, FieldDef, Result};
@@ -85,6 +86,29 @@ fn check(state: &State, r: &dyn store::Rd, meta: &FileMeta, only: Option<&FieldD
         }
         for (id, data) in &page {
             rep.records += 1;
+            // a money field's currency field: a non-empty value that is not a currency code is counted (names table M11, clarification
+            // 5); an encrypted one is never read (no oracle on encrypted content), and a check of one field leaves it out
+            if only.is_none() {
+                if let Some(def) = &meta.def {
+                    let mut counted: Vec<u32> = Vec::new();
+                    for f in def.fields.iter().filter(|f| f.currency_field.is_some()) {
+                        let Some(cf) = f.currency_field.as_deref().and_then(|n| def.field(n)) else { continue };
+                        if cf.is_virtual() || meta.is_encrypted(cf.pos) || counted.contains(&cf.id) {
+                            continue;
+                        }
+                        counted.push(cf.id);
+                        for (_, _, v) in rec::leaves(rec::field_slice(data, cf.pos), cf.shape) {
+                            if !v.is_empty() && !locales::is_currency(&v.to_ascii_uppercase()) {
+                                *by_field.entry(f.name.clone()).or_default().entry("currency_not_code").or_default() += 1;
+                                rep.total += 1;
+                                if rep.examples.len() < max_examples {
+                                    rep.examples.push(format!("{} {}: {} holds '{}', which is not an ISO 4217 currency code", meta.row.name, String::from_utf8_lossy(id), cf.name, v));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             for v in rules::check_record(state, meta, id, data, &mut l, false) {
                 if only.is_some_and(|f| f.name != v.field) {
                     continue;

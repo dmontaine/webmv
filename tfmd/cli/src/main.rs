@@ -66,6 +66,11 @@ const SUBCOMMANDS: &[Subcommand] = &[
         run: server::admin::run_limits,
     },
     Subcommand {
+        name: "locales",
+        about: "the locales WebMV formats in (from Unicode CLDR): tag, name, currency (--format json); the system's is the setting formats.locale",
+        run: server::admin::run_locales,
+    },
+    Subcommand {
         name: "mcp",
         about: "the MCP tools for an AI agent over stdio (--stdio; token in WMV_TOKEN; talks to the running server)",
         run: mcpcli::run,
@@ -223,7 +228,11 @@ fn basic(args: &[Vec<u8>]) -> i32 {
             let a: Vec<String> = args.iter().map(|x| String::from_utf8_lossy(x).into_owned()).collect();
             basic_check::cli::run("wmv basic", &a)
         }
-        _ => basic_vm::harness::run_basic_cmd(args),
+        _ => {
+            // L5: a program run from the command line formats in the system's `formats.locale`, as the server's programs do
+            server::progcli::apply_system_locale_for(args);
+            basic_vm::harness::run_basic_cmd(args)
+        }
     }
 }
 

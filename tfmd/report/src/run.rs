@@ -21,6 +21,7 @@ use crate::fmt::{self, Family, Spec};
 use crate::interp::{self, Part, Ref};
 use crate::model::*;
 use crate::params;
+use basic_vm::format::{self as bf, MoneyCur};
 use query::{Cell, Engine, Host, Input, Params, RunCtx};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -58,11 +59,44 @@ pub struct RunOpts {
     pub today: Option<String>,
     /// More records than this is an error, not a report cut short.
     pub max_rows: usize,
+    /// The locale this run asks for when the definition names none (R1, R3, L5): the run body's, else the signed-in person's own;
+    /// None - a scheduled report, a job, a program or a token - writes in the system's (`formats.locale`).  A tag with no table is
+    /// skipped (L5 (d)).
+    pub locale: Option<String>,
 }
 
 impl Default for RunOpts {
     fn default() -> RunOpts {
-        RunOpts { today: None, max_rows: limits::REPORT_RECORDS }
+        RunOpts { today: None, max_rows: limits::REPORT_RECORDS, locale: None }
+    }
+}
+
+/// The locale a run writes in (R1, R2, R3, L5): the definition's own, else the run's request, else the system's.
+pub fn run_locale(r: &Report, opts: &RunOpts) -> bf::Locale {
+    r.locale.as_deref().and_then(bf::locale).or_else(|| opts.locale.as_deref().and_then(bf::locale)).unwrap_or_else(bf::default_locale)
+}
+
+/// The fields a run needs beside the query's columns: the currency field of each money column the data returns, and the currency
+/// field an element names (R4), when the query does not return them.  Names the file has; the run adds them as columns.
+fn missing_currency_fields(r: &Report, b: &Bound) -> Vec<String> {
+    let mut want: Vec<String> = b.cols.iter().filter_map(|c| c.currency_field.clone()).collect();
+    want.extend(r.elements().into_iter().filter_map(|(_, e)| e.opts.currency_field.clone()));
+    let mut out: Vec<String> = Vec::new();
+    for n in want {
+        let there = b.col(&n).is_some() || b.cols.iter().any(|c| c.field.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&n)));
+        if !there && b.file_fields.iter().any(|(f, _, _)| f.eq_ignore_ascii_case(&n)) && !out.iter().any(|o| o.eq_ignore_ascii_case(&n)) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The column of the table that holds the currency of column `i`: the catalog's currency field, found by the field's name.
+fn link_currency_columns(cols: &mut [Col]) {
+    for i in 0..cols.len() {
+        let Some(n) = cols[i].currency_field.clone() else { continue };
+        let j = cols.iter().position(|c| c.field.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&n))).or_else(|| cols.iter().position(|c| c.name.eq_ignore_ascii_case(&n)));
+        cols[i].cur_col = j;
     }
 }
 
@@ -131,6 +165,13 @@ struct Ev<'a> {
     sep: &'a str,
     /// For a CSV file: display formats are ignored (they are for people reading a page); dates stay ISO.
     raw: bool,
+    /// The locale the page is written in (R1).
+    loc: &'a bf::Locale,
+}
+
+/// The decimals a number's text has.
+fn places_of(s: &str) -> usize {
+    s.split_once('.').map_or(0, |(_, f)| f.len())
 }
 
 impl Ev<'_> {
@@ -149,16 +190,142 @@ impl Ev<'_> {
         flat(cell)
     }
 
+    /// Does column `ci` show as money under `format` (names table M10, clarification 11)?  When no format is named and the catalog
+    /// gives the field a currency; with `format: "money"` and no currency of its own, the field's; and an element's own
+    /// `currency_field` always.  Never in a CSV file (R5) and never for a column the reader sees masked.
+    fn money_applies(&self, ci: usize, format: Option<&Spec>) -> bool {
+        let c = &self.t.cols[ci];
+        if self.raw || c.masked || c.family != Family::Number {
+            return false;
+        }
+        let catalog_money = c.currency.is_some() || c.cur_col.is_some();
+        match format {
+            None => catalog_money,
+            Some(f) => f.opts.currency_field.is_some() || (f.name.as_deref() == Some("money") && catalog_money && f.opts.currency.is_none() && f.opts.currency_code.is_none()),
+        }
+    }
+
+    /// The currency of the `k`-th value of column `ci` in row `r` (M10, M11, section 9): an element's own code or currency field, else
+    /// the catalog's.  A reader who may not read the currency column gets the plain number - no symbol, no code, no text.
+    fn cur_of(&self, ci: usize, r: usize, k: usize, format: Option<&Spec>) -> MoneyCur {
+        let c = &self.t.cols[ci];
+        if let Some(o) = format.map(|f| &f.opts) {
+            if let Some(code) = &o.currency_code {
+                return MoneyCur::Code(code.to_ascii_uppercase());
+            }
+            if let Some(n) = &o.currency_field {
+                return match self.t.col(n) {
+                    Some(cj) => self.cur_in(cj, r, k),
+                    None => MoneyCur::Plain,
+                };
+            }
+        }
+        if let Some(code) = &c.currency {
+            return MoneyCur::Code(code.clone());
+        }
+        match c.cur_col {
+            Some(cj) => self.cur_in(cj, r, k),
+            None => MoneyCur::Plain,
+        }
+    }
+
+    /// What column `cj` holds as a currency for the `k`-th value of row `r`.
+    fn cur_in(&self, cj: usize, r: usize, k: usize) -> MoneyCur {
+        let cc = &self.t.cols[cj];
+        if cc.masked {
+            return MoneyCur::Plain;
+        }
+        let cell = &self.t.rows[r][cj];
+        let text = if cc.many { item(cell, k) } else { joined(cell, " ") };
+        MoneyCur::of_text(text.trim())
+    }
+
+    /// The values of column `ci` in the current row with their place in the cell (the line's own inside a line).
+    fn indexed_values(&self, ci: usize) -> Vec<(usize, String)> {
+        let Some(r) = self.cur else { return Vec::new() };
+        let cell = &self.t.rows[r][ci];
+        if self.in_line(&self.t.cols[ci]) {
+            let k = self.line.map_or(0, |l| l.0);
+            let v = item(cell, k);
+            return if v.is_empty() { Vec::new() } else { vec![(k, v)] };
+        }
+        match cell {
+            Cell::List(v) => v.iter().enumerate().map(|(k, x)| (k, joined(x, ", "))).filter(|(_, s)| !s.is_empty()).collect(),
+            Cell::Text(s) if !s.is_empty() => vec![(0, s.clone())],
+            _ => Vec::new(),
+        }
+    }
+
+    /// A money column's values for a person, each in the currency its own record gives it.
+    fn show_money(&self, ci: usize, format: Option<&Spec>) -> String {
+        let (c, Some(r)) = (&self.t.cols[ci], self.cur) else { return String::new() };
+        self.indexed_values(ci)
+            .iter()
+            .map(|(k, v)| {
+                let v = v.trim();
+                let cur = self.cur_of(ci, r, *k, format);
+                let scale = c.scale.map_or_else(|| places_of(v), |s| s as usize);
+                match format {
+                    None => bf::money_text(self.loc, v, scale, &cur, None),
+                    Some(f) => fmt::apply_money_in(f, v, scale, &cur, self.loc),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(self.sep)
+    }
+
     fn show(&self, ci: usize, format: Option<&Spec>) -> String {
         let fam = self.t.cols[ci].family;
+        if self.money_applies(ci, format) {
+            return self.show_money(ci, format);
+        }
         self.values(ci)
             .iter()
             .map(|v| match format {
-                Some(f) => fmt::apply_spec(f, v, fam),
+                Some(f) => fmt::apply_spec_in(f, v, fam, self.loc),
                 None => fmt::plain(v, fam, false),
             })
             .collect::<Vec<_>>()
             .join(self.sep)
+    }
+
+    /// An aggregate of a money column (M15): a sum over several currencies is one line per currency, in code order, each in the code
+    /// form; over one currency, one total in the ordinary form; a reader who may not read the currency column gets one plain total
+    /// with no codes (section 9, clarification 19); any other aggregate over mixed currencies is the plain number.
+    fn agg_money(&self, func: Func, ci: usize, total: &str, format: Option<&Spec>) -> String {
+        let c = &self.t.cols[ci];
+        let display = format.and_then(|f| f.opts.currency_display.as_deref());
+        let scale = places_of(total);
+        let unreadable = c.currency.is_none() && c.cur_col.is_some_and(|cj| self.t.cols[cj].masked);
+        if unreadable {
+            return bf::money_text(self.loc, total, scale, &MoneyCur::Plain, None);
+        }
+        // the currency of every value the band covers
+        let mut seen: std::collections::BTreeMap<String, (MoneyCur, Decimal)> = std::collections::BTreeMap::new();
+        for &r in self.rows {
+            let cell = &self.t.rows[r][ci];
+            let n = lines_of(cell).max(1);
+            for k in 0..n {
+                let v = if matches!(cell, Cell::List(_)) { item(cell, k) } else { joined(cell, " ") };
+                let Some(d) = dec(&v) else { continue };
+                let cur = self.cur_of(ci, r, k, format);
+                let key = match &cur {
+                    MoneyCur::Code(c) => format!("C{}", c),
+                    MoneyCur::Plain => "P".to_string(),
+                    MoneyCur::Text(t) => format!("T{}", t),
+                };
+                let e = seen.entry(key).or_insert((cur, Decimal::from_i64(0)));
+                e.1 = e.1.add(&d).unwrap_or(e.1);
+            }
+        }
+        if seen.len() <= 1 {
+            let cur = seen.into_values().next().map(|(c, _)| c).or_else(|| c.currency.clone().map(MoneyCur::Code)).unwrap_or(MoneyCur::Plain);
+            return bf::money_text(self.loc, total, scale, &cur, display);
+        }
+        if func == Func::Sum {
+            return seen.values().map(|(cur, sum)| bf::money_text(self.loc, &fmt::fixed(sum, c.scale.map_or(scale, |s| s as usize)), c.scale.map_or(scale, |s| s as usize), cur, Some("code"))).collect::<Vec<_>>().join("\n");
+        }
+        bf::money_text(self.loc, total, scale, &MoneyCur::Plain, None)
     }
 
     fn num_value(&self, ci: usize) -> V {
@@ -268,8 +435,16 @@ impl Ev<'_> {
 
     fn agg_text(&self, func: Func, field: Option<&str>, format: Option<&Spec>, key: &str) -> Result<String, String> {
         let (t, fam) = self.aggregate(func, field, key)?;
+        // a total of a money column (M10, M15): the one currency, or one line for each of several
+        if let (Some(name), Family::Number, false) = (field, fam, t.is_empty() || func == Func::Count) {
+            if let Some(ci) = self.t.col(name) {
+                if self.money_applies(ci, format) && (func != Func::Running || self.t.cols[ci].currency.is_some()) {
+                    return Ok(self.agg_money(func, ci, &t, format));
+                }
+            }
+        }
         Ok(match format {
-            Some(f) if !t.is_empty() => fmt::apply_spec(f, &t, fam),
+            Some(f) if !t.is_empty() => fmt::apply_spec_in(f, &t, fam, self.loc),
             _ => t,
         })
     }
@@ -284,7 +459,7 @@ impl Ev<'_> {
         let one = |d: &Option<Decimal>| match d {
             None => String::new(),
             Some(d) => match format {
-                Some(f) => fmt::apply_spec(f, &dtext(d), Family::Number),
+                Some(f) => fmt::apply_spec_in(f, &dtext(d), Family::Number, self.loc),
                 None => dtext(d),
             },
         };
@@ -533,11 +708,27 @@ fn tree_of(r: &Report, saved: Option<&SavedQuery>) -> Result<Json, ReportError> 
 
 /// Runs a report.  `saved` is the saved query a `data.query` names; `params` are typed (see `params::typed`).
 pub fn run(env: &RunEnv, r: &Report, saved: Option<&SavedQuery>, params: &Params, opts: &RunOpts) -> Result<Doc, ReportError> {
-    let tree = tree_of(r, saved)?;
+    let mut tree = tree_of(r, saved)?;
     let mut bound: Bound = bind(env.st, env.host, params, &tree).map_err(qerr)?;
     if !matches!(bound.verb, query::Verb::List) {
         return err("report.query_verb", "a report is over a LIST or SORT query");
     }
+    // the currency fields of the money columns, when the query does not return them: read beside the query's columns, as the caller
+    // (a column the caller may not read is masked and gives the plain number)
+    let extra = missing_currency_fields(r, &bound);
+    if !extra.is_empty() {
+        if let Json::Obj(members) = &mut tree {
+            if let Some((_, Json::Arr(cols))) = members.iter_mut().find(|(k, _)| k == "columns") {
+                for n in &extra {
+                    cols.push(Json::Obj(vec![("expr".into(), Json::Obj(vec![("path".into(), Json::Arr(vec![Json::Str(n.clone())]))]))]));
+                }
+                bound = bind(env.st, env.host, params, &tree).map_err(qerr)?;
+            }
+        }
+    }
+    link_currency_columns(&mut bound.cols);
+    let loc = run_locale(r, opts);
+    let loc = &loc;
     let pnames: Vec<String> = params.keys().cloned().collect();
     if let Some((at, code, m)) = add_computed(&mut bound, r, &pnames).into_iter().next() {
         return err(code, format!("{}: {}", at_text(&at), m));
@@ -579,7 +770,7 @@ pub fn run(env: &RunEnv, r: &Report, saved: Option<&SavedQuery>, params: &Params
         let ci = base_cols + k;
         let mut vals: Vec<Cell> = Vec::with_capacity(table.rows.len());
         for ri in 0..table.rows.len() {
-            let ev = Ev { t: &table, params, title: &r.title, today: &today, rows: &[], cur: Some(ri), line: None, formulas: &one, running: &running, sep: ", ", raw: false };
+            let ev = Ev { t: &table, params, title: &r.title, today: &today, rows: &[], cur: Some(ri), line: None, formulas: &one, running: &running, sep: ", ", raw: false, loc };
             let masked = {
                 let (mut ns, mut ps) = (Vec::new(), Vec::new());
                 e.uses(&mut ns, &mut ps);
@@ -630,7 +821,7 @@ pub fn run(env: &RunEnv, r: &Report, saved: Option<&SavedQuery>, params: &Params
     let all: &[usize] = &order;
     macro_rules! ev {
         ($rows:expr, $cur:expr) => {
-            Ev { t: &table, params, title: &r.title, today: &today, rows: $rows, cur: $cur, line: None, formulas: &formulas, running: &running, sep: ", ", raw: false }
+            Ev { t: &table, params, title: &r.title, today: &today, rows: $rows, cur: $cur, line: None, formulas: &formulas, running: &running, sep: ", ", raw: false, loc }
         };
     }
     let fail = |code: &'static str, at: &At, m: String| ReportError { code, message: format!("{}: {}", at_text(at), m) };
@@ -719,7 +910,7 @@ pub fn run(env: &RunEnv, r: &Report, saved: Option<&SavedQuery>, params: &Params
     let page_header = ev!(all, None).band(&r.page_header).map_err(band_err)?;
     let page_footer = ev!(all, None).band(&r.page_footer).map_err(band_err)?;
     // the plain table, for CSV
-    let table_out = csv_table(&table, r, &order, params, &today, &formulas).map_err(|m| fail("report.run", &Vec::new(), m))?;
+    let table_out = csv_table(&table, r, &order, params, &today, &formulas, loc).map_err(|m| fail("report.run", &Vec::new(), m))?;
     Ok(Doc { title: r.title.clone(), page: r.page.clone(), page_header, page_footer, body, table: table_out, notes, records: n })
 }
 
@@ -743,7 +934,7 @@ fn label_of(e: &Element, t: &Table) -> String {
 
 /// The detail (and the first nested detail) as a plain table: one row per record, or per line of a group
 /// when the report has a nested band.  No breaks, totals or headings: a table is data.
-fn csv_table(t: &Table, r: &Report, order: &[usize], params: &Params, today: &str, formulas: &HashMap<String, Expr>) -> Result<Grid, String> {
+fn csv_table(t: &Table, r: &Report, order: &[usize], params: &Params, today: &str, formulas: &HashMap<String, Expr>, loc: &bf::Locale) -> Result<Grid, String> {
     let det = data_elements(&r.detail);
     let nested = r.nested.first();
     let nel = nested.map(|n| data_elements(&n.detail)).unwrap_or_default();
@@ -753,7 +944,7 @@ fn csv_table(t: &Table, r: &Report, order: &[usize], params: &Params, today: &st
     let mut rows = Vec::new();
     for &ri in order {
         let one = [ri];
-        let base = Ev { t, params, title: &r.title, today, rows: &one, cur: Some(ri), line: None, formulas, running: &running, sep: "; ", raw: true };
+        let base = Ev { t, params, title: &r.title, today, rows: &one, cur: Some(ri), line: None, formulas, running: &running, sep: "; ", raw: true, loc };
         let mut left: Vec<String> = Vec::new();
         for e in &det {
             left.push(base.data_text(e)?.unwrap_or_default());
@@ -768,7 +959,7 @@ fn csv_table(t: &Table, r: &Report, order: &[usize], params: &Params, today: &st
                     rows.push(row);
                 }
                 for li in 0..lines {
-                    let ev = Ev { line: Some((li, nb.group.as_str())), ..Ev { t, params, title: &r.title, today, rows: &one, cur: Some(ri), line: None, formulas, running: &running, sep: "; ", raw: true } };
+                    let ev = Ev { line: Some((li, nb.group.as_str())), ..Ev { t, params, title: &r.title, today, rows: &one, cur: Some(ri), line: None, formulas, running: &running, sep: "; ", raw: true, loc } };
                     let mut row = left.clone();
                     for e in &nel {
                         row.push(ev.data_text(e)?.unwrap_or_default());

@@ -363,11 +363,35 @@ fn prepare_with(dbh: &Arc<DbHandle>, p: &Principal, st: &Arc<catalog::State>, re
 }
 
 /// Works the report out against one snapshot, under the caller's grants.
+/// The locale a run asks for beyond the definition's own (names table R1, R3, L5, clarification 1): the run body's `locale`, validated
+/// before anything is looked up (at most 35 characters of letters, digits and `-`, and a tag WebMV has a table for); else, for a
+/// signed-in person's own cookie session (the studio, an app), the person's locale when it has a table; None otherwise - a token, a
+/// program or a schedule writes in the system's `formats.locale`, never in a person's preference.
+fn asked_locale(ctx: &Ctx, job: &Job) -> ApiResult<Option<String>> {
+    match job.b.get("locale") {
+        None | Some(Json::Null) => {}
+        Some(Json::Str(t)) => {
+            let shown: String = t.chars().take(40).collect();
+            if t.is_empty() || t.chars().count() > 35 || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(ApiError::new(422, "report.invalid", "The locale is a BCP 47 tag of letters, digits and hyphens, at most 35 characters, such as en-US or de-CH. Send one of that form.").with("locale", jx::s(&shown)));
+            }
+            if locales::resolve(t).is_err() {
+                return Err(ApiError::new(422, "report.invalid", format!("WebMV has no table for the locale {}. The nearest are {}.", shown, locales::nearest(t).join(", "))).with("locale", jx::s(&shown)));
+            }
+            return Ok(Some(t.clone()));
+        }
+        Some(_) => return Err(ApiError::bad("The locale must be a text such as en-US or de-CH. Send one, or leave it out.")),
+    }
+    let interactive = !ctx.mcp && ctx.ident.as_ref().is_some_and(|i| i.cookie_id.is_some() && i.token.is_none());
+    Ok(if interactive { ctx.ident.as_ref().and_then(|i| i.user.locale.clone()).filter(|l| locales::resolve(l).is_ok()) } else { None })
+}
+
 fn work_out(ctx: &Ctx, job: &Job) -> ApiResult<report::Doc> {
+    let locale = asked_locale(ctx, job)?;
     let host = ApiHost { dbh: &job.dbh, p: &job.p, client: ctx.client.clone() };
     let snap = job.dbh.db.store().snapshot()?;
     let now = catalog::value::now_secs();
-    let opts = report::RunOpts { today: Some(catalog::value::iso_date((now + job.st.tz.offset_at(now) as i64).div_euclid(86_400))), ..Default::default() };
+    let opts = report::RunOpts { today: Some(catalog::value::iso_date((now + job.st.tz.offset_at(now) as i64).div_euclid(86_400))), locale, ..Default::default() };
     let env = report::RunEnv { rd: &snap.as_ref(), st: &job.st, host: &host, engine: &job.dbh.engine, owner: &job.p.user };
     report::run(&env, &job.rep, None, &job.params, &opts).map_err(report_error)
 }

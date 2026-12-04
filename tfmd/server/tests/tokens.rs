@@ -39,7 +39,10 @@ fn a_token_is_shown_once_and_only_a_keyed_hash_is_stored() {
     assert_eq!(l.status, 200);
     let lt = l.text();
     assert!(lt.contains(&id) && !lt.contains(&text) && !lt.contains("hash"), "{}", lt);
-    let secret = text.rsplit_once('_').map(|(_, s)| s.to_string()).unwrap();
+    // the secret is what follows the known prefix `wmv_<id>_` (its own alphabet holds `_`, so a split at the last `_` could leave a
+    // tail of a character or two that occurs in the listing by chance)
+    let secret = text.strip_prefix(&format!("wmv_{}_", id)).unwrap().to_string();
+    assert!(secret.len() >= 20, "the secret is long: {}", secret.len());
     assert!(!lt.contains(&secret));
     // On disk: a hash of the secret, never the secret.
     let raw = store::Reader::get(env.sys().database().store().as_ref(), auth::system_tokens_ks(), id.as_bytes()).unwrap().unwrap();

@@ -7,4 +7,5 @@ rust-version = "1.93"
 [dependencies]
 limits = { path = "../limits" }
 text = { path = "../text" }
+locales = { path = "../locales" }
 oslayer = { path = "../oslayer" }

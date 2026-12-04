@@ -36,6 +36,7 @@ fn catalog_members(op: &str) -> Option<&'static [&'static str]> {
         "drop_field" => &["op", "file", "name"],
         "set_checked" => &["op", "file", "field", "checked"],
         "set_natural" => &["op", "file", "field", "natural"],
+        "set_currency" => &["op", "file", "field", "currency", "currency_field"],
         "index" => &["op", "file", "field", "on", "build"],
         "build_index" => &["op", "file", "field"],
         "timezone" => &["op", "value"],

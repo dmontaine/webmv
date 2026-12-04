@@ -536,6 +536,7 @@ pub fn execute(job: &Job, x: Exec, next: Option<u64>) -> Result<JobRun, String> 
         allow_os: true,
         cancel: x.cancel,
         why: &format!("job {}", job.id),
+        user_locale: None,
     }) {
         Ok(r) => ("ok", r.output, None),
         Err(RunFailure::Vm(e)) => (if e.code == TIME_LIMIT_CODE { "timeout" } else { "error" }, String::new(), Some(e.to_json())),

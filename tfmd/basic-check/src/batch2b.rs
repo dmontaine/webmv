@@ -153,10 +153,17 @@ fn rewrite_oconv(src: &str, arg: &Expr, code: &str, legacy: bool) -> Result<Stri
         "MCU" => return Ok(format!("upcase({})", x)),
         "MCL" => return Ok(format!("downcase({})", x)),
         "MCT" => return Err("MCT (capitalise each word) has no function yet".to_string()),
-        "MTS" | "MT" if is_call(arg, "time") => {
-            return Ok(if up == "MTS" { "format(now(), 'time.iso')".to_string() } else { "left(format(now(), 'time.iso'), 5)".to_string() });
+        // T6: MT hh:mi, MTS hh:mi:ss (24-hour), MTH hh:miam, MTHS hh:mi:ssam (12-hour with the AM / PM marker)
+        "MTS" | "MT" | "MTH" | "MTHS" if is_call(arg, "time") => {
+            let pattern = match up.as_str() {
+                "MT" => "hh:mi",
+                "MTS" => "hh:mi:ss",
+                "MTH" => "hh:miam",
+                _ => "hh:mi:ssam",
+            };
+            return Ok(format!("format(now(), '{pattern}')"));
         }
-        "MTS" | "MT" => return Err("a time in seconds has no named form unless it is time(): the stored time is a time value".to_string()),
+        "MTS" | "MT" | "MTH" | "MTHS" => return Err("a time in seconds has no named form unless it is time(): the stored time is a time value".to_string()),
         _ => {}
     }
     // G: group extract, G{skip}{delimiter}{count}
@@ -206,6 +213,29 @@ fn rewrite_iconv(src: &str, arg: &Expr, code: &str, legacy: bool) -> Result<Stri
 
 fn quoted_end(src: &str, from: usize) -> usize {
     src[from..].find('\n').map(|i| from + i).unwrap_or(src.len())
+}
+
+/// T3: a literal date pattern that holds the letters `am` outside double quotes (any case) meant text and a month before `am` was a
+/// token.  The warning goes until 1 June 2027.
+pub fn pattern_am_warning(f: &str) -> Option<String> {
+    if !is_format_pattern(f) {
+        return None;
+    }
+    // outside the quoted text only
+    let mut outside = String::new();
+    let mut quoted = false;
+    for c in f.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted {
+            outside.push(c);
+        }
+    }
+    if outside.to_ascii_lowercase().contains("am") {
+        Some(format!("pattern.am: {:?} holds am, which writes the AM or PM marker now (and makes hh and h a 12-hour clock); to write the letters as text put them in double quotes, \"am\"", f))
+    } else {
+        None
+    }
 }
 
 /// The names of the formats, for a did-you-mean.
@@ -283,6 +313,9 @@ pub fn check(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnostic
             }
             ("format", n) if n >= 2 => {
                 if let Some(Expr::Str(f, _, fsp)) = args.get(1) {
+                    if let Some(w) = pattern_am_warning(f) {
+                        out.push(mk(file, *fsp, "B0211", Severity::Warning, w));
+                    }
                     if !NAMED_FORMATS.iter().any(|(x, _, _)| x == f) && !is_format_pattern(f) {
                         let hint = near_format(f).map(|h| format!(" (did you mean {}?)", h)).unwrap_or_default();
                         let names: Vec<&str> = NAMED_FORMATS.iter().map(|(x, _, _)| *x).collect();
@@ -304,8 +337,44 @@ pub fn check(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnostic
                         ("align", Expr::Str(v, _, _)) if !matches!(v.as_str(), "left" | "right" | "center") => bad(format!("{:?} is not an alignment: 'left', 'right' or 'center'", v), &mut out),
                         ("negative", Expr::Str(v, _, _)) if !matches!(v.as_str(), "minus" | "parentheses") => bad(format!("{:?} is not a way to show a negative number: 'minus' or 'parentheses'", v), &mut out),
                         ("fill", Expr::Str(v, _, _)) if v.chars().count() != 1 => bad("one character".into(), &mut out),
-                        ("decimals" | "width" | "align" | "negative" | "fill" | "thousands" | "currency", Expr::Str(..)) if matches!(k.as_str(), "decimals" | "width" | "thousands" | "currency") => bad("not text".into(), &mut out),
+                        ("decimals" | "width" | "thousands", Expr::Str(..)) => bad("not text".into(), &mut out),
+                        // LC-A (M1): a literal code must be one CLDR knows
+                        ("currency", Expr::Str(v, _, _)) if !locales::is_currency(&v.to_ascii_uppercase()) => {
+                            bad(format!("{:?} is not an ISO 4217 currency code CLDR knows (nearest: {})", v, locales::nearest_currencies(&v.to_ascii_uppercase()).join(", ")), &mut out)
+                        }
+                        ("currency_display", Expr::Str(v, _, _)) if !matches!(v.as_str(), "symbol" | "narrow" | "code") => bad(format!("{:?} is not a way to show a currency: 'symbol', 'narrow' or 'code'", v), &mut out),
+                        ("locale", Expr::Str(v, _, _)) => {
+                            if let Err(e) = locales::resolve(v) {
+                                bad(e.message, &mut out)
+                            }
+                        }
                         _ => {}
+                    }
+                }
+                // M9, L15 / clarification 18: a percent with a currency, and money in a locale that has no currency
+                let named_expr = |key: &str| args.iter().skip(1).find_map(|a| match a {
+                    Expr::Binary(BinOp::Eq, l, r, _) if matches!(&**l, Expr::Name(k, _) if k == key) => Some(&**r),
+                    _ => None,
+                });
+                let has_currency = match named_expr("currency") {
+                    Some(Expr::Str(..)) => Some(true),
+                    Some(Expr::Name(n, _)) if n == "true" => Some(true),
+                    Some(Expr::Name(n, _)) if n == "false" => Some(false),
+                    Some(_) => None,
+                    None => Some(false),
+                };
+                if let (Some(Expr::Str(f, _, fsp)), Some(true)) = (args.get(1), has_currency) {
+                    if f == "percent" {
+                        out.push(mk(file, *fsp, "B0200", Severity::Error, "format.currency: a percent has no currency: leave currency out of a percent".to_string()));
+                    }
+                }
+                if let (Some(Expr::Str(f, _, fsp)), Some(false), Some(Expr::Str(tag, _, _))) = (args.get(1), has_currency, named_expr("locale")) {
+                    if f == "money" && named_expr("currency").is_none() {
+                        if let Ok(l) = locales::resolve(tag) {
+                            if l.own_currency().is_none() {
+                                out.push(mk(file, *fsp, "B0200", Severity::Error, format!("format.currency: the locale {} has no currency of its own: write currency = 'EUR' (an ISO 4217 code)", l.tag)));
+                            }
+                        }
                     }
                 }
             }
@@ -317,9 +386,28 @@ pub fn check(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnostic
                     }
                 }
                 if let Some(Expr::Str(f, _, fsp)) = args.get(2) {
+                    if let Some(w) = pattern_am_warning(f) {
+                        out.push(mk(file, *fsp, "B0211", Severity::Warning, w));
+                    }
                     if !NAMED_FORMATS.iter().any(|(x, _, _)| x == f) && !is_format_pattern(f) {
                         let hint = near_format(f).map(|h| format!(" (did you mean {}?)", h)).unwrap_or_default();
                         out.push(mk(file, *fsp, "B0200", Severity::Error, format!("{:?} is not a named format{}", f, hint)));
+                    }
+                }
+                // LC-A: literal `locale =` and `currency =` of parse
+                for arg in args.iter().skip(2) {
+                    let Expr::Binary(BinOp::Eq, l, r, _) = arg else { continue };
+                    let (Expr::Name(k, _), Expr::Str(v, _, vsp)) = (&**l, &**r) else { continue };
+                    match k.as_str() {
+                        "locale" => {
+                            if let Err(e) = locales::resolve(v) {
+                                out.push(mk(file, *vsp, "B0200", Severity::Error, format!("locale: {}", e.message)));
+                            }
+                        }
+                        "currency" if !locales::is_currency(&v.to_ascii_uppercase()) => {
+                            out.push(mk(file, *vsp, "B0200", Severity::Error, format!("currency: {:?} is not an ISO 4217 currency code CLDR knows (nearest: {})", v, locales::nearest_currencies(&v.to_ascii_uppercase()).join(", "))));
+                        }
+                        _ => {}
                     }
                 }
             }

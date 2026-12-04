@@ -111,7 +111,7 @@ impl Vm {
             },
             "integer" => {
                 let s = match &v {
-                    Value::Str(s) | Value::Tag(TagKind::Dec(_), s) => s.clone(),
+                    Value::Str(s) | Value::Tag(TagKind::Dec(_) | TagKind::Money(..), s) => s.clone(),
                     other => return Err(mismatch(name, ty, show(other))),
                 };
                 let d = Decimal::parse(&s).map_err(|_| mismatch(name, ty, show(&v)))?;
@@ -126,7 +126,7 @@ impl Vm {
             },
             "number" => {
                 let s = match &v {
-                    Value::Str(s) | Value::Tag(TagKind::Dec(_), s) => s.clone(),
+                    Value::Str(s) | Value::Tag(TagKind::Dec(_) | TagKind::Money(..), s) => s.clone(),
                     other => return Err(mismatch(name, ty, show(other))),
                 };
                 let d = Decimal::parse(&s).map_err(|_| mismatch(name, ty, show(&v)))?;
@@ -212,7 +212,7 @@ impl Vm {
                 Value::Tag(TagKind::Json, s) => json::parse(s).map_err(json_err)?,
                 Value::Tag(TagKind::Bool, s) => Json::Bool(s == "1"),
                 Value::Tag(TagKind::Null, _) => Json::Null,
-                Value::Tag(TagKind::Dec(_), s) if is_json_number(s) => Json::Num(s.clone()),
+                Value::Tag(TagKind::Dec(_) | TagKind::Money(..), s) if is_json_number(s) => Json::Num(s.clone()),
                 Value::Tag(..) | Value::Rec(..) | Value::Record(..) | Value::Ref(..) => Json::Str(sv(v)?.to_string()),
                 other => {
                     let s = self.shown(sv(other)?).into_owned();

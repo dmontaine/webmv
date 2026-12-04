@@ -73,11 +73,12 @@ fn gained(before: &[Diagnostic], after: &[Diagnostic]) -> Vec<Diagnostic> {
     // (an "assigned but never used" warning is not damage: a dotted word set as a member before may be a plain variable after the rename)
     let mut pool: BTreeMap<(&str, String), usize> = BTreeMap::new();
     // (B0241 is the stop on the way: a GOSUB block is made a `local subroutine` first, and that is then written the one way)
-    for d in before.iter().filter(|d| !is_batch(d) && !same_finding_renamed(d) && d.code != "B0150" && d.code != "B0241") {
+    // (B0211 is the warning on a pattern that holds `am`: the converter writes `am` itself for MTH and MTHS - names table T6)
+    for d in before.iter().filter(|d| !is_batch(d) && !same_finding_renamed(d) && d.code != "B0150" && d.code != "B0241" && d.code != "B0211") {
         *pool.entry((d.code, norm(&d.message))).or_default() += 1;
     }
     let mut out = Vec::new();
-    for d in after.iter().filter(|d| !is_batch(d) && !same_finding_renamed(d) && d.code != "B0150" && d.code != "B0241") {
+    for d in after.iter().filter(|d| !is_batch(d) && !same_finding_renamed(d) && d.code != "B0150" && d.code != "B0241" && d.code != "B0211") {
         match pool.get_mut(&(d.code, norm(&d.message))) {
             Some(n) if *n > 0 => *n -= 1,
             _ => out.push(d.clone()),

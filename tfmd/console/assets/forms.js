@@ -15,6 +15,7 @@ import { announce, button, enc, errorBox, h, mount, problemText } from './dom.js
 import { t } from './i18n.js';
 import * as rules from './rules.js';
 import { APP_HOME, FORM_EDIT, FORM_LIST, QUERYVIEW } from './tables.js';
+import { isMoney, moneyText, pageLocale, parseMoney, resolveCurrency, scaleOf } from './moneylib.js';
 import {
   blankValues, cellText, changedFields, clone, conflictRows, controlKind, groupLines, groupMembers, isEditable,
   layout, lookupOptions, missingRequired, ruleStates, savedIso, savedLine, setGroupLines, valuesOf,
@@ -218,7 +219,16 @@ export async function formEditPage(main, db, app, formName, id) {
       return h('span', {}, el, dl);
     } else {
       const type = kind === 'date' ? 'date' : kind === 'time' ? 'time' : 'text';
-      el = h('input', { type, id: cid, autocomplete: 'off', value: get(), inputmode: kind === 'number' ? 'decimal' : null, placeholder: kind === 'datetime' ? 'yyyy-mm-ddThh:mm:ssZ' : null, oninput: (e) => set(e.target.value) });
+      // a money field (the catalog's currency, names table S1 / S3): shown as money, and what is typed is read as the person's locale
+      // writes it (or canonically) and kept as the canonical decimal text
+      const money = kind === 'number' && isMoney(f);
+      const cur = () => resolveCurrency(f, form, values, masked);
+      el = h('input', { type, id: cid, autocomplete: 'off', value: get(), inputmode: kind === 'number' ? 'decimal' : null, placeholder: kind === 'datetime' ? 'yyyy-mm-ddThh:mm:ssZ' : null, oninput: (e) => set(money ? (parseMoney(e.target.value, pageLocale(), cur()) ?? e.target.value) : e.target.value) });
+      if (money) {
+        const shown = () => moneyText(get(), scaleOf(f), cur(), pageLocale()) ?? get();
+        el.value = shown();
+        el.addEventListener('blur', () => { el.value = shown(); });
+      }
     }
     return el;
   }

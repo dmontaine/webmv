@@ -49,6 +49,7 @@ pub fn default_report(st: &State, host: &dyn Host, file: &str) -> Result<Report,
     page.align = Some(Align::Right);
     Ok(Report {
         title: bound.file.clone(),
+        locale: None,
         data: Data::Tree(tree),
         params: Vec::new(),
         page: PageSetup { size: "A4".into(), landscape: bound.cols.len() > 6, margin: 15 },

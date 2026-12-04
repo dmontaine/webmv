@@ -11,6 +11,7 @@
 
 import { announce, button, enc, h } from './dom.js';
 import { cellText } from './formlib.js';
+import { showMoney } from './moneylib.js';
 import { fmtNumber, t } from './i18n.js';
 import { ID_WIDTH, frozenOffsets, tableWidth, widthOf } from './tablelayout.js';
 import { actionOf, move } from './tablekeys.js';
@@ -95,7 +96,7 @@ export function createGrid(opts) {
     const masked = rec.masked || [];
     const tds = [
       h('td', { role: 'gridcell', id: cellId(index + 2, 0) }, h('a', { href: `${here}/r/${enc(rec.id)}`, class: 'open-row', tabindex: '-1' }, rec.id)),
-      ...cols.map((f, i) => h('td', { role: 'gridcell', id: cellId(index + 2, i + 1), title: null }, cellText(rec.fields[f.key], masked.includes(f.key)))),
+      ...cols.map((f, i) => h('td', { role: 'gridcell', id: cellId(index + 2, i + 1), title: null }, showMoney(f, form, rec) ?? cellText(rec.fields[f.key], masked.includes(f.key)))),
     ];
     tds.forEach((td, i) => { td.setAttribute('aria-colindex', String(i + 1)); markFrozen(td, i, offsets); });
     const tr = h('tr', { role: 'row', 'aria-rowindex': String(index + 2), 'data-context': 'row', 'data-id': rec.id, 'aria-selected': selection.has(rec.id) ? 'true' : 'false' }, tds);
@@ -233,7 +234,7 @@ export function createGrid(opts) {
     cards.replaceChildren(...rows.map((rec) => {
       const li = h('li', { class: 'tbl-card', role: 'listitem', 'data-id': rec.id, 'aria-selected': selection.has(rec.id) ? 'true' : 'false' },
         h('a', { href: `${here}/r/${enc(rec.id)}`, class: 'open-row' }, rec.id),
-        h('dl', {}, cols.slice(0, 4).map((f) => [h('dt', {}, f.label || f.name), h('dd', {}, cellText(rec.fields[f.key], (rec.masked || []).includes(f.key)))])));
+        h('dl', {}, cols.slice(0, 4).map((f) => [h('dt', {}, f.label || f.name), h('dd', {}, showMoney(f, form, rec) ?? cellText(rec.fields[f.key], (rec.masked || []).includes(f.key)))])));
       let timer = 0;
       li.addEventListener('pointerdown', () => { timer = setTimeout(() => { selection.toggle(rec.id); li.setAttribute('aria-selected', selection.has(rec.id) ? 'true' : 'false'); li.className = selection.has(rec.id) ? 'tbl-card tbl-selected' : 'tbl-card'; paintState(); }, 500); });
       for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) li.addEventListener(ev, () => clearTimeout(timer));

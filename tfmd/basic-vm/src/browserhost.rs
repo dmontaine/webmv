@@ -136,6 +136,8 @@ pub fn run_event(src: &str, values: &[(String, String)], now: i64) -> Result<Eve
         page_length: 66,
         read_only: false,
         no_os: true,
+        locale: None,
+        user_locale: None,
     };
     let mut vm = Vm::new(cfg, Arc::new(Deployment::new()), Arc::new(compiled.program), Vec::new());
     vm.set_output(Box::new(out.clone()));

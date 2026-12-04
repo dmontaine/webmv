@@ -94,6 +94,7 @@ const NEEDS: &[(&str, Need)] = &[
     ("getSystemSettings", Admin),
     ("getSettingsRegistry", Admin),
     ("getSystemLimits", Signed),
+    ("listLocales", Signed),
     ("patchSystemSettings", Admin),
     ("getDbSettings", Admin),
     ("patchDbSettings", Admin),

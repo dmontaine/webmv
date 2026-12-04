@@ -154,6 +154,11 @@ pub struct FieldDef {
     pub indexed: bool,
     pub sensitive: bool,
     pub description: String,
+    /// A `number(N)` field shown as money in this ISO 4217 currency (names table M10); display only, no stored value changes.
+    pub currency: Option<String>,
+    /// Or the name of the text field (of the same record, or of the same group row) that holds each value's currency code (M11).
+    /// At most one of the two is set (M12).
+    pub currency_field: Option<String>,
 }
 
 impl FieldDef {
@@ -180,6 +185,8 @@ impl FieldDef {
             indexed: false,
             sensitive: false,
             description: String::new(),
+            currency: None,
+            currency_field: None,
         }
     }
 

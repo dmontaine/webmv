@@ -810,6 +810,26 @@ pub(crate) fn describe_frozen(dbh: &Arc<DbHandle>, p: &Principal, st: &Arc<State
     Some(form_description(&a, &ff))
 }
 
+/// The money of a field of a form (names table M10, M11): the catalog's fixed currency, and the key of the form's own field that holds
+/// the currency of each record - only when the form carries it (a field the form leaves out, or reaches through a ref, is not one the
+/// person reads here, so the amount shows plain).  A field reached through refs takes the target field's fixed currency only.
+fn money_meta(a: &AppCtx, ff: &FF, f: &FFld) -> (Option<String>, Option<Option<String>>) {
+    let file = match f.path.last() {
+        None => Some(ff.file.clone()),
+        Some((file, hid, _)) => a.st.files.get(file).and_then(|m| m.def.as_ref()).and_then(|d| d.field_by_id(*hid)).and_then(|fd| fd.refspec.as_ref()).map(|r| r.file.clone()),
+    };
+    let Some(def) = file.and_then(|n| a.st.files.get(&n)).and_then(|m| m.def.as_ref()) else { return (None, None) };
+    let Some(fd) = def.field_by_id(f.id) else { return (None, None) };
+    // Some(None): the catalog gives the field a currency field the form does not carry (the amount shows as a plain number, with
+    // the field's places)
+    let key = if f.path.is_empty() && fd.currency_field.is_some() {
+        Some(fd.currency_field.as_deref().and_then(|n| def.field(n)).and_then(|cf| ff.fields.iter().find(|g| g.path.is_empty() && g.id == cf.id)).map(|g| g.key.clone()))
+    } else {
+        None
+    };
+    (fd.currency.clone(), key)
+}
+
 fn form_description(a: &AppCtx, ff: &FF) -> Json {
     let raw_fields: &[Json] = ff.raw.arr("fields").map(|v| v.as_slice()).unwrap_or(&[]);
     // the frozen form's own position of each field: its sections count in these positions, which
@@ -820,7 +840,8 @@ fn form_description(a: &AppCtx, ff: &FF) -> Json {
         .map(|(i, f)| {
             let raw = raw_fields.get(*i).cloned().unwrap_or(Json::Null);
             let allowed = raw.arr("allowed").cloned().unwrap_or_default();
-            jx::obj(vec![
+            let (currency, currency_field) = money_meta(a, ff, f);
+            let mut items = vec![
                 ("id", jx::s(&field_id(f))),
                 ("key", jx::s(&f.key)),
                 ("name", jx::s(&f.name)),
@@ -837,7 +858,16 @@ fn form_description(a: &AppCtx, ff: &FF) -> Json {
                 ("masked", jx::b(f.masked)),
                 ("group", f.group.as_deref().map_or(Json::Null, jx::s)),
                 ("path", Json::Arr(f.path.iter().map(|h| jx::s(&h.2)).collect())),
-            ])
+            ];
+            // how a person sees the field's values (names table M10, S1): the catalog's code, or the KEY of the form's field that holds
+            // the currency - given only when the form carries that field, so a form that narrows it away shows the plain number (section 9)
+            if let Some(c) = currency {
+                items.push(("currency", jx::s(&c)));
+            }
+            if let Some(k) = currency_field {
+                items.push(("currency_field", k.as_deref().map_or(Json::Null, jx::s)));
+            }
+            jx::obj(items)
         })
         .collect();
     let id_at = |pos: usize| shown.iter().find(|(i, _)| *i == pos).map(|(_, f)| field_id(f));

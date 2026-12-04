@@ -252,7 +252,19 @@ impl Vm {
                 if let Some(f) = sh.refto {
                     return Ok(Value::Ref(f, x));
                 }
-                Ok(self.typed_read(info.fields[i].ty, x))
+                let v = self.typed_read(info.fields[i].ty, x);
+                // a field the catalog shows as money carries the currency THIS record gives it (names table M10, M11)
+                if let (Value::Tag(TagKind::Dec(scale), n), Some(spec)) = (&v, info.money_of(i)) {
+                    let cur = match (&spec.code, spec.from) {
+                        (Some(c), _) => crate::format::MoneyCur::Code(c.clone()),
+                        (None, Some(at)) => crate::format::MoneyCur::of_text(field_text(text_, at)),
+                        _ => crate::format::MoneyCur::Plain,
+                    };
+                    if let Some(id) = cur_intern(&cur) {
+                        return Ok(Value::Tag(TagKind::Money(*scale, id), n.clone()));
+                    }
+                }
+                Ok(v)
             }
             Slot::Group(g) => {
                 let ms = members(info, &g);
@@ -553,6 +565,7 @@ impl Vm {
                                 shapes: idx.iter().map(|i| info.shape(*i)).collect(),
                                 computed: Vec::new(),
                                 folds: idx.iter().map(|i| info.fold(*i)).collect(),
+                                money: Vec::new(),
                             };
                             return Ok(Value::File(Arc::new(FileVar { name: gi.name.clone(), ks: gi.keyspace, info: Some(gi) })));
                         }

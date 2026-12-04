@@ -61,11 +61,11 @@ pub const FUNCTIONS: &[Entry] = &[
     e!("field", "field(s, delimiter, n [, count])", "The n-th piece of s when cut at the delimiter.", "x = field('a,b,c', ',', 2)\nprint x\n"),
     e!(
         "format",
-        "format(value [, name or pattern] [, decimals = n] [, width = n] [, align = 'left'] [, fill = '0'] [, thousands = true] [, negative = 'parentheses'] [, currency = true])",
-        "A value written for a person: a named format (date.short, date.long, date.iso, time.short, time.iso, datetime.short, datetime.iso, money, number, percent), a date pattern (yyyy-mm-dd, dd/mm/yyyy hh:mm, dddd d mmmm), and keyword options for numbers and fixed-width columns.  A typed value formats by its type when none is named; an Invalid value shows as <invalid: text>.",
+        "format(value [, name or pattern] [, decimals = n] [, width = n] [, align = 'left'] [, fill = '0'] [, thousands = true] [, negative = 'parentheses'] [, currency = true or 'EUR'] [, currency_display = 'narrow'] [, locale = 'de-CH'])",
+        "A value written for a person: a named format (date.short, date.long, date.iso, time.short, time.iso, datetime.short, datetime.iso, money, number, percent), a date pattern (yyyy-mm-dd, dd/mm/yyyy hh:mm, h:mi am, dddd d mmmm), and keyword options for numbers and fixed-width columns.  It writes in the system's locale (the setting formats.locale) unless locale = names another.  A typed value formats by its type when none is named; an Invalid value shows as <invalid: text>.",
         "x = format(1234.5, 'money')\nprint x\nprint format(today(), 'yyyy-mm-dd')\nprint format(7, width = 5, fill = '0')\nprint format(2, decimals = 2)\n"
     ),
-    e!("parse", "parse(text, kind [, format])", "What a person typed as a value of a kind (text, number, number(n), integer, date, time, datetime, boolean, json); text that does not convert gives an Invalid value that keeps the text.", "d = parse('11/23/2026', 'date')\nprint d\nprint parse('1,234.50', 'number(2)')\n"),
+    e!("parse", "parse(text, kind [, format] [, locale = 'de-CH'] [, currency = 'EUR'])", "What a person typed as a value of a kind (text, number, number(n), integer, date, time, datetime, boolean, json); text that does not convert gives an Invalid value that keeps the text.", "d = parse('11/23/2026', 'date')\nprint d\nprint parse('1,234.50', 'number(2)')\n"),
     e!("original", "original(x)", "The text an Invalid value was made from (the text of any other value).", "x = parse('not a date', 'date')\nprint original(x)\n"),
     e!("split", "split(s, separator)", "A list of the pieces of s (the separator is not empty); `join` is its inverse.", "parts = split('a,b,c', ',')\nprint parts\n"),
     e!("join", "join(list, separator)", "The items of a list written one after another with the separator between.", "x = join(split('a,b', ','), '-')\nprint x\n"),

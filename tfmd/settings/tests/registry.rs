@@ -22,7 +22,8 @@ fn the_table_is_whole_and_agrees_with_itself() {
     let mut seen = std::collections::BTreeSet::new();
     for d in ALL {
         assert!(seen.insert(d.name), "{} is in the table twice", d.name);
-        assert!(d.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "{}", d.name);
+        // lower-case letters, digits and `_`; the one dotted name is the namespace the names table gives the locale (`formats.locale`, LC-A)
+        assert!(d.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || (c == '.' && d.name.starts_with("formats."))), "{}", d.name);
         assert!(d.meaning.ends_with('.') && d.meaning.len() > 20, "{} has a one-line meaning", d.name);
         // the delivered value is a value the setting accepts, and is what `is_default` says
         let v = d.default_value();

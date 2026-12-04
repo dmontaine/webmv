@@ -225,6 +225,9 @@ impl Catalog {
                 if let Some(set) = self.same_key_join_user(&meta.row.name, f.id) {
                     return bad(format!("{} is the joining field of {} in the same-key set {}: drop the member from the set first", f.name, meta.row.name, set));
                 }
+                if let Some(user) = def.fields.iter().find(|g| g.currency_field.as_deref().is_some_and(|c| model::same_name(c, &f.name))) {
+                    return bad(format!("catalog.currency_field: {} is the currency field of {}: clear that first (`set_currency` with currency_field null)", f.name, user.name));
+                }
                 // a stored formula with an index is read by the queries that use the index: turning the index off is said first
                 if f.is_stored_computed() && def.indexes.contains_key(&f.id) {
                     return bad(format!("{} is a stored formula with an index: queries use it - turn the index off first (`wmv catalog index {} {} off`), then drop it", f.name, meta.row.name, f.name));
@@ -306,6 +309,7 @@ impl Catalog {
                 rep.push(("rebuilt", jx::b(had_index)));
                 Ok((jx::obj(rep), true))
             }
+            "set_currency" => self.set_currency(s, op),
             "index" => {
                 let (meta, mut def) = self.file_of(op)?;
                 let field = req(op, "field")?;
@@ -1233,6 +1237,12 @@ impl Catalog {
         if old_def.field_by_id(fid).is_some_and(|o| o.name != f_name(&def, fid)) {
             let (old_f, new_name) = (old_def.field_by_id(fid).cloned(), f_name(&def, fid));
             if let Some(o) = old_f {
+                // a field that names this one as its currency field follows the new name
+                for g in def.fields.iter_mut() {
+                    if g.currency_field.as_deref().is_some_and(|c| o.name.eq_ignore_ascii_case(c)) {
+                        g.currency_field = Some(new_name.clone());
+                    }
+                }
                 for l in def.column_lists.iter_mut() {
                     for c in l.columns.iter_mut() {
                         if o.name.eq_ignore_ascii_case(c) {
@@ -1271,6 +1281,88 @@ impl Catalog {
         }
         self.save(s, &meta, &def)?;
         Ok((jx::obj(vec![("file", jx::s(&meta.row.name)), ("field", jx::s(&f_name(&def, fid)))]), true))
+    }
+
+    /// `{"op":"set_currency","file","field","currency":CODE|null}` or `{..., "currency_field":"CUR"|null}` (names table M10-M13):
+    /// how a number field's values are shown to a person.  Display only: no stored value changes.  Setting one of the two clears the
+    /// other (M12); a null clears what it names.
+    fn set_currency(&self, s: &mut Session, op: &Json) -> Result<(Json, bool)> {
+        let (meta, mut def) = self.file_of(op)?;
+        let field = req(op, "field")?;
+        let f = def.field(field).ok_or_else(|| Error::NotFound(format!("{} has no field {}", meta.row.name, field)))?.clone();
+        let (has_cur, has_curf) = (op.get("currency").is_some(), op.get("currency_field").is_some());
+        if !has_cur && !has_curf {
+            return bad("set_currency needs currency (an ISO 4217 code, or null) or currency_field (the name of a text field, or null)");
+        }
+        let text_of = |k: &str| -> Result<Option<String>> {
+            match op.get(k) {
+                None | Some(Json::Null) => Ok(None),
+                Some(Json::Str(x)) if !x.is_empty() => Ok(Some(x.clone())),
+                Some(_) => bad(format!("{} is a text (or null to clear it)", k)),
+            }
+        };
+        let (cur, curf) = (text_of("currency")?, text_of("currency_field")?);
+        if cur.is_some() && curf.is_some() {
+            return bad("a field has a currency or a currency_field, not both: send one of them");
+        }
+        if (cur.is_some() || curf.is_some()) && !matches!(f.ty, FieldType::Number(_)) {
+            return bad(format!("{} is {}: only a number field can show as money", f.name, f.ty.name()));
+        }
+        let mut new_cur = f.currency.clone();
+        let mut new_curf = f.currency_field.clone();
+        if let Some(c) = &cur {
+            let up = c.to_ascii_uppercase();
+            if !locales::is_currency(&up) {
+                return bad(format!("{:?} is not an ISO 4217 currency code CLDR knows (nearest: {})", c, locales::nearest_currencies(&up).join(", ")));
+            }
+            new_cur = Some(up);
+            new_curf = None;
+        } else if has_cur {
+            new_cur = None;
+        }
+        if let Some(c) = &curf {
+            let refuse = |why: String| -> Result<(Json, bool)> { bad(format!("catalog.currency_field: {}", why)) };
+            let Some(g) = def.field(c) else {
+                return if c.contains('.') {
+                    refuse(format!("{} is a field of a same-key member: the currency comes from a field of this record", c))
+                } else {
+                    refuse(format!("{} has no field {} to hold the currency", meta.row.name, c))
+                };
+            };
+            if g.id == f.id {
+                return refuse(format!("{} cannot hold its own currency", f.name));
+            }
+            if g.computed.is_some() {
+                return refuse(format!("{} is a computed field: the currency comes from a stored text field", g.name));
+            }
+            if g.ty == FieldType::Ref {
+                return refuse(format!("{} is a ref: the currency comes from a text field of this record", g.name));
+            }
+            if g.ty != FieldType::Text {
+                return refuse(format!("{} is {}: the currency field is a text field", g.name, g.ty.name()));
+            }
+            match (&g.group, &f.group) {
+                (Some(a), b) if b.as_ref() != Some(a) => return refuse(format!("{} is a field of the group {}, which {} is not in", g.name, a, f.name)),
+                (None, _) if g.shape != Shape::Single => return refuse(format!("{} is multivalued and outside the group: the currency field is single-valued, or in the same group", g.name)),
+                _ => {}
+            }
+            new_curf = Some(g.name.clone());
+            new_cur = None;
+        } else if has_curf {
+            new_curf = None;
+        }
+        let rep = |c: &Option<String>, cf: &Option<String>| {
+            jx::obj(vec![("file", jx::s(&meta.row.name)), ("field", jx::s(&f.name)), ("currency", c.as_deref().map_or(Json::Null, jx::s)), ("currency_field", cf.as_deref().map_or(Json::Null, jx::s))])
+        };
+        if new_cur == f.currency && new_curf == f.currency_field {
+            return Ok((rep(&new_cur, &new_curf), false));
+        }
+        if let Some(ff) = def.fields.iter_mut().find(|g| g.id == f.id) {
+            ff.currency = new_cur.clone();
+            ff.currency_field = new_curf.clone();
+        }
+        self.save(s, &meta, &def)?;
+        Ok((rep(&new_cur, &new_curf), true))
     }
 
     fn retype_field(&self, s: &mut Session, op: &Json) -> Result<(Json, bool)> {
@@ -1319,10 +1411,20 @@ impl Catalog {
             return bad(format!("{} is checked and {} value(s) would become invalid: nothing was changed", cur.name, invalid));
         }
         let fid = cur.id;
+        if new != FieldType::Text {
+            if let Some(user) = def.fields.iter().find(|g| g.currency_field.as_deref().is_some_and(|c| model::same_name(c, &cur.name))) {
+                return bad(format!("catalog.currency_field: {} is the currency field of {}: it stays a text field (clear that first)", cur.name, user.name));
+            }
+        }
         if let Some(slot) = def.fields.iter_mut().find(|g| g.id == fid) {
             // natural order is for text: a field that stops being text stops being natural
             if new != FieldType::Text {
                 slot.natural = false;
+            }
+            // only a number field shows as money
+            if !matches!(new, FieldType::Number(_)) {
+                slot.currency = None;
+                slot.currency_field = None;
             }
             slot.ty = new;
         }

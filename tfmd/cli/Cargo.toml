@@ -27,6 +27,7 @@ db ={ path = "../db" }
 store = { path = "../store" }
 studio = { path = "../studio" }
 text = { path = "../text" }
+locales = { path = "../locales" }
 auth = { path = "../auth" }
 crypto = { path = "../crypto" }
 journal = { path = "../journal" }

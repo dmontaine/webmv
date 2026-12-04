@@ -959,6 +959,41 @@ pub fn run_capacity(raw: &[Vec<u8>]) -> i32 {
     }
 }
 
+const LOCALES_USAGE: &str = "Usage:
+  wmv locales [--format text|json]     the locales WebMV formats in (set the system's with `wmv settings set formats.locale TAG`)";
+
+/// `wmv locales`: the locales of the tables made from Unicode CLDR (names table L2): tag, English name and the currency of the region.
+pub fn run_locales(raw: &[Vec<u8>]) -> i32 {
+    let a = match Args::parse(raw, &["format", "data-dir", "key-file"], &["help"]) {
+        Ok(a) => a,
+        Err(m) => return usage("locales", &format!("{}\n{}", m, LOCALES_USAGE)),
+    };
+    if a.flag("help") {
+        oslayer::outln!("{}", LOCALES_USAGE);
+        return 0;
+    }
+    if !a.pos.is_empty() {
+        return fail("locales", &format!("it takes no argument\n{}", LOCALES_USAGE));
+    }
+    let list = locales::list();
+    match a.opt("format") {
+        None | Some("text") => {
+            for (tag, name, cur) in &list {
+                oslayer::outln!("{}\t{}\t{}", tag, name, cur.unwrap_or("-"));
+            }
+        }
+        Some("json") => {
+            let items: Vec<text::json::Json> = list
+                .iter()
+                .map(|(tag, name, cur)| auth::jx::obj(vec![("tag", auth::jx::s(tag)), ("name", auth::jx::s(name)), ("currency", cur.map_or(text::json::Json::Null, auth::jx::s))]))
+                .collect();
+            oslayer::outln!("{}", auth::jx::obj(vec![("locales", text::json::Json::Arr(items))]).to_text());
+        }
+        Some(other) => return fail("locales", &format!("--format is text or json, not {}\n{}", other, LOCALES_USAGE)),
+    }
+    0
+}
+
 /// `wmv limits ...`: the limits registry on the command line (`limits`).
 pub fn run_limits(raw: &[Vec<u8>]) -> i32 {
     // (the global flags every command takes: `limits` reads no database, so they say nothing here)
