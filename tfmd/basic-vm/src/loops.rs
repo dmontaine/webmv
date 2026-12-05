@@ -180,6 +180,8 @@ impl Vm {
         // never which record a row was read from)
         let note: RowNotes = match &raw {
             Value::Noted(n, _) if n.one => n.rows.first().cloned().unwrap_or_default(),
+            // an element of a money column carries its own row's currency: the note has the one nameless member
+            Value::Tag(TagKind::Money(scale, cur), _) => vec![(String::new(), *scale, cur.clone())],
             _ => Vec::new(),
         };
         let row = raw.strip();
@@ -205,7 +207,7 @@ impl Vm {
                     let mut rows: Vec<RowNotes> = vec![Vec::new(); ids.len()];
                     ids.push(text);
                     rows.push(note);
-                    *slot = Value::Noted(Arc::new(Notes { one: false, col: false, rows }), Box::new(Value::List(SelList::from_ids(ids))));
+                    *slot = Value::Noted(Arc::new(Notes { one: false, col: false, rows, ..Default::default() }), Box::new(Value::List(SelList::from_ids(ids))));
                 }
                 Value::Noted(n, inner) => {
                     if let Value::List(sl) = &mut **inner {
@@ -217,7 +219,7 @@ impl Vm {
                     *other = if note.is_empty() {
                         Value::List(SelList::from_ids(vec![text]))
                     } else {
-                        Value::Noted(Arc::new(Notes { one: false, col: false, rows: vec![note] }), Box::new(Value::List(SelList::from_ids(vec![text]))))
+                        Value::Noted(Arc::new(Notes { one: false, col: false, rows: vec![note], ..Default::default() }), Box::new(Value::List(SelList::from_ids(vec![text]))))
                     }
                 }
             },
@@ -285,7 +287,7 @@ impl Vm {
         if notes.iter().all(|n| n.is_empty()) {
             return self.set_loc(tmp, list);
         }
-        self.set_loc(tmp, Value::Noted(Arc::new(Notes { one: false, col: false, rows: notes }), Box::new(list)))
+        self.set_loc(tmp, Value::Noted(Arc::new(Notes { one: false, col: false, rows: notes, ..Default::default() }), Box::new(list)))
     }
 
     /// `EachToList`: the matches of `acc` as a list value (the ids of a file's rows, or the elements).

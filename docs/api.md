@@ -425,12 +425,12 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 422 | `form.out_of_scope` | The record would be outside the form's row scope and nothing was written. Change the value that puts it outside. |
 | 422 | `form.readonly` | That field cannot be changed here. Leave it out. |
 | 422 | `form.required` | Some fields are required. The fields member lists them. |
+| 422 | `format.currency` | A BASIC program's `format` named a currency WebMV does not know (not an ISO 4217 code), asked for one on a percent, or used a locale with no currency of its own. The detail names the code and the nearest codes. |
 | 422 | `grant.invalid` | The grant is not acceptable. A grant is a role (developer or user), the files with their rights, and the encrypted fields to read in clear. |
 | 422 | `handler.refused` | The form's handler refused the save and nothing was written. The detail says why. |
 | 422 | `idempotency.mismatch` | This Idempotency-Key was used for another request. Send a new key for a different request. |
 | 422 | `job.invalid` | The job is not acceptable. Read the detail and correct it. |
 | 422 | `locale.unknown` | WebMV has no table for that locale. The detail names the tag and the nearest tags WebMV has. |
-| 422 | `format.currency` | A BASIC program's `format` named a currency WebMV does not know (not an ISO 4217 code), asked for one on a percent, or used a locale with no currency of its own. The detail names the code and the nearest codes. |
 | 422 | `mcp.definer_rights` | That subroutine runs with definer rights, not as its caller. An agent can never ask for it. |
 | 422 | `mcp.encrypted_field` | An agent never writes an encrypted field. Send it back as *** (unchanged), or leave it out. |
 | 422 | `mcp.no_change` | The record already holds exactly these fields. There is nothing to ask the person. |

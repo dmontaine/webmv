@@ -440,32 +440,61 @@ Some data should not be readable by everyone who can read the file it is in: a t
 **encrypted**, with `--encrypted`, and then its values are kept sealed. This section is short; chapter 16 says who may see them and
 how the keys are kept.
 
-```wmv-basic file=ch04_tax_ids.bas
-// Chapter 4, section 4.7: A value in an encrypted field
-if not has(customers, 'C1001') then
-   stop 'no C1001'
-end if
-rec = read(customers, 'C1001')
-rec.TAX_ID = 'DE-123456789'
-write rec
-back = read(customers, 'C1001')
-print 'read back: ':back.TAX_ID
-end
-```
-
 ```wmv-run
 wmv catalog field CUSTOMERS TAX_ID --pos 6 --type text --encrypted --data-dir shop_data --db shop
-wmv basic run programs/ch04_tax_ids.bas --db shop --data-dir shop_data --key-file shop_data/system.master
 ```
 
 ```output
 {"file":"CUSTOMERS","field":"TAX_ID","id":6,"pos":6}
-read back: DE-123456789
 ```
 
-The program runs with the database's own key, so it read the value. A person does not, unless an administrator grants the right
-to decrypt that field. Without it a listing shows `***`, and the field **cannot be used to choose records**, because a search
-would give the value away:
+A value is put into an encrypted field **through the API, by a person who is allowed to decrypt that field**. The command line holds
+no key for a field, so it cannot write one. The block below gives the person `dev` of chapter 3 the right to decrypt `TAX_ID`, makes
+a token that may read and update, starts the server, reads the record to get its ETag, changes the field, reads it back, and stops
+the server (section 3.4 explains the server and the token; chapter 16 explains the right):
+
+```wmv-run
+wmv user grant dev --db shop --decrypt CUSTOMERS=TAX_ID --data-dir shop_data
+TOKEN=$(wmv token create --user dev --db shop --role developer --scopes read,update --days 1 --data-dir shop_data 2>/dev/null)
+wmv serve --data-dir shop_data --socket s.sock > serve.log 2>&1 &
+SERVER=$!
+sleep 2
+ETAG=$(curl -s --unix-socket s.sock -H "Authorization: Bearer $TOKEN" http://x/api/v1/dbs/shop/files/CUSTOMERS/records/C1001 | jq -r .etag)
+curl -s --unix-socket s.sock -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H "If-Match: $ETAG" -X PATCH -d '{"fields":{"TAX_ID":"DE-123456789"}}' http://x/api/v1/dbs/shop/files/CUSTOMERS/records/C1001 | jq -r .fields.TAX_ID
+kill -TERM $SERVER
+wait $SERVER
+```
+
+```output
+dev is developer of shop
+DE-123456789
+```
+
+Now the command line. A BASIC program run with `wmv basic run` reads an encrypted field as `***`, and it is **refused** when it
+tries to set or change one. Nothing is written:
+
+```wmv-basic file=ch04_tax_ids.bas
+// Chapter 4, section 4.7: An encrypted field from the command line
+rec = read(customers, 'C1001')
+print 'read: ':rec.TAX_ID
+rec.TAX_ID = 'DE-123456789'
+write rec
+print 'not reached'
+end
+```
+
+```wmv-run
+wmv basic run programs/ch04_tax_ids.bas --db shop --data-dir shop_data --key-file shop_data/system.master
+```
+
+```output exit=1
+read: ***
+record.encrypted: TAX_ID of CUSTOMERS is an encrypted field and this run holds no key for it: command-line BASIC reads it as *** and cannot set or change it, so nothing was written (change it through the API as a person who may decrypt it) at line 5 of ch04_tax_ids
+  called from ch04_tax_ids line 5
+```
+
+A person without the right to decrypt sees the same `***` in a listing, and the field **cannot be used to choose records**, because a
+search would give the value away:
 
 ```wmv-run
 wmv query run 'LIST CUSTOMERS NAME TAX_ID WHERE NAME = "Zürich Bikes"' --data-dir shop_data --db shop

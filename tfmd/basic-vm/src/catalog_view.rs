@@ -16,11 +16,13 @@ impl CatalogView for catalog::Catalog {
         let m = st.file(name).ok().flatten()?;
         let mut fields: Vec<FieldInfo> = Vec::new();
         let mut shapes: Vec<FieldShape> = Vec::new();
-        if let Some(def) = &m.def {
-            let max = def.fields.iter().map(|f| f.pos as usize).max().unwrap_or(0);
-            fields = (1..=max).map(|p| FieldInfo { name: format!("F{}", p), ty: FieldType::Text, checked: false }).collect();
+        // an encrypted position no field describes still counts: the field list reaches the file's last encrypted position (DF-7)
+        let enc_max = m.row.encrypted.iter().map(|p| *p as usize).max().unwrap_or(0);
+        if m.def.is_some() || enc_max > 0 {
+            let max = m.def.as_ref().map(|d| d.fields.iter().map(|f| f.pos as usize).max().unwrap_or(0)).unwrap_or(0).max(enc_max);
+            fields =(1..=max).map(|p| FieldInfo { name: format!("F{}", p), ty: FieldType::Text, checked: false }).collect();
             shapes = vec![FieldShape::default(); max];
-            for f in &def.fields {
+            for f in m.def.iter().flat_map(|d| d.fields.iter()) {
                 if f.pos >= 1 {
                     shapes[f.pos as usize - 1] = FieldShape {
                         list: f.shape != catalog::model::Shape::Single,
@@ -29,7 +31,7 @@ impl CatalogView for catalog::Catalog {
                     };
                 }
             }
-            for f in &def.fields {
+            for f in m.def.iter().flat_map(|d| d.fields.iter()) {
                 let ty = match &f.ty {
                     catalog::FieldType::Date => FieldType::Date,
                     catalog::FieldType::Time => FieldType::Time,
@@ -86,10 +88,9 @@ impl CatalogView for catalog::Catalog {
         }
         let nfields = fields.len();
         let mut encrypted: Vec<bool> = vec![false; nfields];
-        if let Some(def) = &m.def {
-            for f in def.fields.iter().filter(|f| f.pos >= 1 && (f.pos as usize) <= nfields) {
-                encrypted[f.pos as usize - 1] = m.is_encrypted(f.pos);
-            }
+        // from the file's own encrypted positions, with or without a field there (DF-7)
+        for p in m.row.encrypted.iter().filter(|p| **p >= 1 && (**p as usize) <= nfields) {
+            encrypted[*p as usize - 1] = true;
         }
         Some(FileInfo { name: m.row.name.clone(), keyspace: m.row.ks, fields, shapes, computed, folds, money, encrypted })
     }

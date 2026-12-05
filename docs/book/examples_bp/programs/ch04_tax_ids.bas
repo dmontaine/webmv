@@ -1,10 +1,7 @@
-// Chapter 4, section 4.7: A value in an encrypted field
-if not has(customers, 'C1001') then
-   stop 'no C1001'
-end if
+// Chapter 4, section 4.7: An encrypted field from the command line
 rec = read(customers, 'C1001')
+print 'read: ':rec.TAX_ID
 rec.TAX_ID = 'DE-123456789'
 write rec
-back = read(customers, 'C1001')
-print 'read back: ':back.TAX_ID
+print 'not reached'
 end

@@ -979,7 +979,8 @@ impl Vm {
                 args.reverse();
                 // only the read of a member, an element or a loop of a group sees a value's notes; every other word gets it plain
                 let fname = &prog.consts[*n as usize];
-                if !matches!(fname.as_str(), "$dot" | "$dot.w" | "$idx" | "$dot.idx") {
+                // (and the put of an element into a group read with its notes, which keeps the other rows' currency)
+                if !matches!(fname.as_str(), "$dot" | "$dot.w" | "$idx" | "$dot.idx" | "$idx.set") {
                     args = args.into_iter().map(Value::strip).collect();
                 }
                 let r = self.func(fname, args)?;

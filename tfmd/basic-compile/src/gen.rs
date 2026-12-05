@@ -647,6 +647,32 @@ impl Gen {
         }
         Loc::Global(self.var_slot(n))
     }
+    /// The path of an assignment target with every index that is more than a name or a literal evaluated ONCE, in its place in the order
+    /// (the base before the index), into a hidden variable: the path is walked in and walked back (`a.g[f()].m = v` reads the row, then
+    /// writes it back), and an index with a call in it must not run twice (S6).  None: nothing to hoist.
+    fn hoist_indexes(&mut self, e: &Expr) -> Option<Expr> {
+        match e {
+            Expr::Dot(b, n, x, sp) => self.hoist_indexes(b).map(|b2| Expr::Dot(Box::new(b2), n.clone(), x.clone(), *sp)),
+            Expr::Substr(b, args, sp) if args.len() == 1 => {
+                let inner = self.hoist_indexes(b);
+                let simple = matches!(&args[0], Expr::Num(..) | Expr::Str(..) | Expr::Name(..));
+                if inner.is_none() && simple {
+                    return None;
+                }
+                let base = inner.unwrap_or_else(|| (**b).clone());
+                if simple {
+                    return Some(Expr::Substr(Box::new(base), args.clone(), *sp));
+                }
+                self.expr(&args[0]);
+                self.tmp += 1;
+                let n = format!("#t{}", self.tmp);
+                let l = Loc::Global(self.var_slot(&n));
+                self.emit(Instr::Store(l));
+                Some(Expr::Substr(Box::new(base), vec![Expr::Name(n, *sp)], *sp))
+            }
+            _ => None,
+        }
+    }
     fn tmp_loc(&mut self) -> Loc {
         self.tmp += 1;
         let n = format!("#t{}", self.tmp);
@@ -2484,6 +2510,20 @@ impl Gen {
 
     /// Pop the stack top into `target`.
     fn store_top(&mut self, target: &Expr) {
+        // a path with an index that is more than a name or a literal: the index is evaluated once (S6)
+        match target {
+            Expr::Dot(..) => {
+                if let Some(t2) = self.hoist_indexes(target) {
+                    return self.store_top(&t2);
+                }
+            }
+            Expr::Substr(b, args, sp) if args.len() == 1 && matches!(&**b, Expr::Dot(..) | Expr::Substr(..)) => {
+                if let Some(b2) = self.hoist_indexes(b) {
+                    return self.store_top(&Expr::Substr(Box::new(b2), args.clone(), *sp));
+                }
+            }
+            _ => {}
+        }
         match target {
             Expr::Name(n, sp) => {
                 if self.equates.contains_key(n) {

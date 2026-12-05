@@ -120,6 +120,17 @@ fn to_stored(info: &FileInfo, rec: &str) -> R<(String, u64)> {
     Ok((out, unfit))
 }
 
+/// The stored record `cur` in the form a write puts its plain fields in (`to_stored`, the encrypted fields held aside as the write does):
+/// an unchanged group whose stored text is not in that form is compared with what is written like with like (delta review 2, N4).
+fn plain_view(info: &FileInfo, cur: &str) -> String {
+    let mut t = cur.to_string();
+    info.take_sealed(&mut t);
+    match to_stored(info, &t) {
+        Ok((s, _)) => s,
+        Err(_) => cur.to_string(),
+    }
+}
+
 fn type_word(ty: FieldType) -> &'static str {
     match ty {
         FieldType::Text => "text",
@@ -148,6 +159,16 @@ fn conflicts(held: Mode, held_target: &Target, wanted: Mode) -> bool {
 impl Vm {
     fn file_of(&self, v: &Value) -> R<Arc<FileVar>> {
         match v {
+            // a group's file value (`f{'g'}`) is for `..fields` only: it has the parent's keyspace and a renumbered field list, so it is
+            // refused in every record operation - first as the parent file is (the grants and the files a program may never open), then
+            // as the wrong kind of value (DF-4, security review S1)
+            Value::File(f) if f.name.contains('.') => {
+                let base = f.name.split('.').next().unwrap_or_default();
+                if let Some(a) = self.access_now() {
+                    a.allow_id(base, crate::Need::Read, "").map_err(|why| Raise::fatal("sys.permission.denied", format!("File {}: {}", base, why)))?;
+                }
+                Err(Raise::new("value.wrong_kind", format!("{} is a group of {}: its members are listed by `..fields`, and it is no file to read, write or clear (use {})", f.name, base, base)))
+            }
             Value::File(f) => Ok(f.clone()),
             Value::Unassigned => Err(Raise::unassigned("file variable")),
             _ => Err(Raise::new("sys.program.datatype.not_file", "A file variable was expected: the value is not an open file")),
@@ -230,6 +251,79 @@ impl Vm {
         }
     }
 
+    /// Does this session already hold a lock on the record (before the statement takes its own)?
+    fn held_before(&mut self, ks: u32, id: &str) -> bool {
+        let Some(d) = self.db.as_mut() else { return false };
+        let rid = d.session.resolve_id(ks, id.as_bytes()).unwrap_or_else(|_| id.as_bytes().to_vec());
+        let me = d.session.id();
+        d.db.locks().held_mode(me, &Target::Record(ks, rid)).is_some()
+    }
+
+    /// Let the record go after a statement that took the lock itself ended without writing (delta review 3, T1 / T3): never a lock the
+    /// program held before, never inside a transaction.
+    fn release_taken(&mut self, ks: u32, id: &str, took: bool) {
+        if !took {
+            return;
+        }
+        if let Some(d) = self.db.as_mut() {
+            if !d.session.in_transaction() {
+                d.session.unlock_record(ks, id.as_bytes());
+            }
+        }
+    }
+
+    /// The old-style write's text, ready to store: a field's replacement made, the encrypted fields settled against the stored record, the
+    /// typed fields converted.  None: the statement ended in a clause (`failed`).
+    fn write_prepared(&mut self, f: &FileVar, id: &str, fld: Option<i64>, mut rec: String, cl: Clauses) -> R<Option<String>> {
+        if let Some(n) = fld {
+            let cur = {
+                let d = self.db.as_mut().ok_or_else(no_db)?;
+                match d.session.read(f.ks, id.as_bytes()) {
+                    Ok(Some(b)) => Vm::bytes_to_text(b)?,
+                    Ok(None) => String::new(),
+                    Err(e) => return self.failed(e, cl).map(|_| None),
+                }
+            };
+            rec = text::darray::replace(&cur, n, 0, 0, &rec).map_err(Raise::text)?;
+        }
+        // an encrypted field cannot be set or changed here (no field key): what was read (the mask) keeps its stored seal (DF-4)
+        let mut pending: Option<(Vec<(usize, String)>, Option<String>)> = None;
+        if let Some(info) = f.info.as_ref().filter(|i| i.has_encrypted()) {
+            let held = info.take_sealed(&mut rec);
+            let cur = {
+                let d = self.db.as_mut().ok_or_else(no_db)?;
+                match d.session.read(f.ks, id.as_bytes()) {
+                    Ok(Some(b)) => Some(Vm::bytes_to_text(b)?),
+                    Ok(None) => None,
+                    Err(e) => return self.failed(e, cl).map(|_| None),
+                }
+            };
+            pending = Some((held, cur));
+        }
+        if let Some(info) = &f.info {
+            let (stored, unfit) = to_stored(info, &rec)?;
+            rec = stored;
+            self.invalid.written += unfit;
+        }
+        // judged once, on the text that would be stored, against the stored record (a group with an encrypted member must be exactly
+        // as stored; an encrypted field only as read)
+        let mut sealed_back: Vec<(usize, String)> = Vec::new();
+        if let (Some(info), Some((held, cur))) = (f.info.as_ref(), pending) {
+            let plain = cur.as_deref().map(|c| plain_view(info, c));
+            match info.check_sealed(&held, cur.as_deref(), plain.as_deref(), &rec) {
+                Ok(b) => sealed_back = b,
+                Err(m) => return Err(Raise::new("record.encrypted", m)),
+            }
+        }
+        for (i, was) in &sealed_back {
+            rec = text::darray::replace(&rec, *i as i64 + 1, 0, 0, was).map_err(Raise::text)?;
+        }
+        if rec.len() > text::MAX_STRING_BYTES {
+            return Err(Raise::fatal("sys.limit.memory", "Operation exceeds the maximum string size"));
+        }
+        Ok(Some(rec))
+    }
+
     pub(crate) fn bytes_to_text(b: Vec<u8>) -> R<String> {
         String::from_utf8(b).map_err(|e| Raise::fatal("sys.file.invalid_utf8", format!("The stored record is not valid UTF-8 (byte {})", e.utf8_error().valid_up_to())))
     }
@@ -290,6 +384,11 @@ impl Vm {
                 let d = self.db.as_ref().ok_or_else(no_db)?;
                 match d.catalog.file(&name) {
                     Some(info) => {
+                        // a file with encrypted fields the grants keep a program from (a run by the server) is refused at once, as every later
+                        // use of it would be (clarification 21)
+                        if info.has_encrypted() {
+                            self.need(&FileVar { name: info.name.clone(), ks: info.keyspace, info: None }, crate::Need::Read)?;
+                        }
                         self.status = 0;
                         let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some(info) };
                         self.push(Value::File(Arc::new(fv)));
@@ -308,7 +407,10 @@ impl Vm {
                     self.push(v);
                     return self.os_op(basic_compile::OsOp::CloseSeq, cl);
                 }
-                self.file_of(&v)?;
+                // (closing a group's file value is harmless: it holds nothing open)
+                if !matches!(&v, Value::File(f) if f.name.contains('.')) {
+                    self.file_of(&v)?;
+                }
             }
             FileOp::Read { lock, field } => {
                 let fld = if *field { Some(self.pop_i()?) } else { None };
@@ -390,45 +492,27 @@ impl Vm {
                 if let Err(why) = catalog::idrule::check(&id) {
                     return Err(Raise::new("sys.file.illegal_id", format!("Illegal record id {:?}: {}", crate::error::clip(&id), why)));
                 }
-                let mut rec = sv(&val)?.to_string();
-                if let Some(n) = fld {
-                    let cur = {
-                        let d = self.db.as_mut().ok_or_else(no_db)?;
-                        match d.session.read(f.ks, id.as_bytes()) {
-                            Ok(Some(b)) => Vm::bytes_to_text(b)?,
-                            Ok(None) => String::new(),
-                            Err(e) => return self.failed(e, cl),
-                        }
-                    };
-                    rec = text::darray::replace(&cur, n, 0, 0, &rec).map_err(Raise::text)?;
+                let rec = sv(&val)?.to_string();
+                // a file with encrypted fields: the stored record is read and judged under its lock, so nothing can change between the read
+                // of it and this write (as `write record` does)
+                let guarded = f.info.as_ref().is_some_and(|i| i.has_encrypted());
+                let was_held = guarded && self.held_before(f.ks, &id);
+                if guarded {
+                    let d = self.db.as_mut().ok_or_else(no_db)?;
+                    if let Err(e) = d.session.lock_record(f.ks, id.as_bytes(), Mode::Update) {
+                        return self.failed(e, cl);
+                    }
                 }
-                // an encrypted field cannot be set or changed here (no field key): what was read (the mask) keeps its stored seal (DF-4)
-                let mut sealed_back: Vec<(usize, String)> = Vec::new();
-                if let Some(info) = f.info.as_ref().filter(|i| i.has_encrypted()) {
-                    let mut held_rec = rec.clone();
-                    let held = info.take_sealed(&mut held_rec);
-                    let cur = {
-                        let d = self.db.as_mut().ok_or_else(no_db)?;
-                        match d.session.read(f.ks, id.as_bytes()) {
-                            Ok(Some(b)) => Some(Vm::bytes_to_text(b)?),
-                            Ok(None) => None,
-                            Err(e) => return self.failed(e, cl),
-                        }
-                    };
-                    sealed_back = info.check_sealed(&held, cur.as_deref()).map_err(|m| Raise::new("record.encrypted", m))?;
-                    rec = held_rec;
-                }
-                if let Some(info) = &f.info {
-                    let (stored, unfit) = to_stored(info, &rec)?;
-                    rec = stored;
-                    self.invalid.written += unfit;
-                }
-                for (i, was) in &sealed_back {
-                    rec = text::darray::replace(&rec, *i as i64 + 1, 0, 0, was).map_err(Raise::text)?;
-                }
-                if rec.len() > text::MAX_STRING_BYTES {
-                    return Err(Raise::fatal("sys.limit.memory", "Operation exceeds the maximum string size"));
-                }
+                // a lock THIS statement took (not one the program held before) is let go on every way out without a write (delta review 2, N2;
+                // review 3, T1 / T3) - unless the statement keeps its lock (`writeu`) or a transaction holds it
+                let took = guarded && !was_held && !*keep;
+                let rec = match self.write_prepared(&f, &id, fld, rec, cl) {
+                    Ok(Some(r)) => r,
+                    other => {
+                        self.release_taken(f.ks, &id, took);
+                        return other.map(|_| ());
+                    }
+                };
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.write_waiting(f.ks, id.as_bytes(), rec.as_bytes()) {
                     Ok(()) => {
@@ -437,7 +521,10 @@ impl Vm {
                             d.session.unlock_record(f.ks, id.as_bytes());
                         }
                     }
-                    Err(e) => return self.failed(e, cl),
+                    Err(e) => {
+                        self.release_taken(f.ks, &id, took);
+                        return self.failed(e, cl);
+                    }
                 }
             }
             FileOp::Delete { keep } => {
@@ -760,7 +847,10 @@ impl Vm {
             }
             FileOp::NewRec => {
                 let fname = self.pop_s()?;
-                let (info, _) = self.file_named(&fname)?;
+                let (info, fv) = self.file_named(&fname)?;
+                // naming a file by `new(F)` needs the same right as `catalog{}` and `read` (delta review 3, T4): a file with encrypted
+                // fields, or one the grant leaves out, is refused as they are
+                self.need(&fv, crate::Need::Read)?;
                 self.push(Value::Record(Arc::new(RecMeta { info, id: None, etag: None }), String::new()));
             }
             FileOp::PutRec { to } => {
@@ -793,13 +883,17 @@ impl Vm {
                     return Err(Raise::fatal("sys.limit.memory", "Operation exceeds the maximum string size"));
                 }
                 self.invalid.written += unfit;
+                let took = !self.held_before(info.keyspace, &id);
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 if let Err(e) = d.session.lock_record(info.keyspace, id.as_bytes(), Mode::Update) {
                     return self.failed(e, Clauses::default());
                 }
                 let cur = match d.session.read(info.keyspace, id.as_bytes()) {
                     Ok(c) => c,
-                    Err(e) => return self.failed(e, Clauses::default()),
+                    Err(e) => {
+                        self.release_taken(info.keyspace, &id, took);
+                        return self.failed(e, Clauses::default());
+                    }
                 };
                 let verdict: Option<Raise> = if creating {
                     cur.as_ref().map(|_| Raise::new("record.duplicate", format!("{} already has a record {}: `write record` changes it, `write record to` only creates", info.name, id)))
@@ -812,27 +906,25 @@ impl Vm {
                     }
                 };
                 if let Some(r) = verdict {
-                    if !d.session.in_transaction() {
-                        d.session.unlock_record(info.keyspace, id.as_bytes());
-                    }
+                    self.release_taken(info.keyspace, &id, took);
                     return Err(r);
                 }
                 if info.has_encrypted() {
                     let cur_text = cur.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
-                    match info.check_sealed(&held, cur_text.as_deref()) {
+                    let plain = cur_text.as_deref().map(|c| plain_view(&info, c));
+                    match info.check_sealed(&held, cur_text.as_deref(), plain.as_deref(), &stored) {
                         Ok(back) => {
                             for (i, was) in &back {
                                 stored = text::darray::replace(&stored, *i as i64 + 1, 0, 0, was).map_err(Raise::text)?;
                             }
                         }
                         Err(m) => {
-                            if !d.session.in_transaction() {
-                                d.session.unlock_record(info.keyspace, id.as_bytes());
-                            }
+                            self.release_taken(info.keyspace, &id, took);
                             return Err(Raise::new("record.encrypted", m));
                         }
                     }
                 }
+                let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.write_waiting(info.keyspace, id.as_bytes(), stored.as_bytes()) {
                     Ok(()) => {
                         self.status = 0;
@@ -840,7 +932,10 @@ impl Vm {
                             d.session.unlock_record(info.keyspace, id.as_bytes());
                         }
                     }
-                    Err(e) => return self.failed(e, Clauses::default()),
+                    Err(e) => {
+                        self.release_taken(info.keyspace, &id, took);
+                        return self.failed(e, Clauses::default());
+                    }
                 }
                 let tag = crate::records::etag_of(&stored);
                 let shown = info.shield(&stored);

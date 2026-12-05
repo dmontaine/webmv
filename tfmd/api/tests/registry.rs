@@ -370,7 +370,7 @@ fn the_codes_made_at_run_time_belong_to_registry_families() {
     let families: std::collections::BTreeSet<&str> = PROBLEMS.iter().filter_map(|p| p.code.split('.').next()).collect();
     // An audit action, a note kind, a file name or a code that is turned into another before it is answered (the query crate's
     // `query.permission` becomes `permission.denied` with reason grant) that looks like a code but is not a problem's.
-    const NOT_PROBLEMS: &[&str] = &["query.permission", "program.bas", "report.run", "report.print", "report.check", "report.printed", "report.printers", "call.run", "deploy.promoted", "deploy.made", "deploy.candidate", "role.set", "role.removed"];
+    const NOT_PROBLEMS: &[&str] = &["query.permission", "program.bas", "report.run", "report.print", "report.check", "report.printed", "report.printers", "call.run", "deploy.promoted", "deploy.made", "deploy.candidate", "role.set", "role.removed", "format.unknown_key"];
     let mut bad = Vec::new();
     for (file, text) in sources(&["api"]) {
         if !DYNAMIC.iter().any(|(f, _)| *f == file) {

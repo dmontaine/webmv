@@ -816,12 +816,19 @@ a row already held, and there is no limit on the number of rows. It is never par
 join into text, or put back with `o.lines = ...` is a new plain row - its money members format as plain numbers. A loop with `where`
 or `by` over a group's rows keeps each row's currency (filtering and ordering change which rows, never where a row was read from). A
 group's column read as a list (`o.lines.amt`) gives each element its own row's currency when you take an element (`o.lines.amt[2]`) or loop
-over it; the list as a whole (printed, joined, `sum`, ...) is the plain numbers. Every currency, a code or a text, is held in the value
+over it - also when the list is held in a variable (`c = o.lines.amt`) and walked later (`for each a in c`, with `where` too); the list as a whole (printed, joined, `sum`, ...) is the plain numbers. Every currency, a code or a text, is held in the value
 itself, so there is no limit on how many different ones a run reads.
 
 **Encrypted fields.** A program run by the server never reads a file that has an encrypted field (`403 permission.denied`, "use the API"),
-whoever runs it. `wmv basic run` holds no field key: an encrypted field reads as `***`, and a write that sets or changes one is the error
-`record.encrypted` naming the field, with nothing written; a record written back as it was read keeps the sealed value
+whoever runs it - however the file is reached: by its name, by `catalog{...}`, by following a ref (`o.customer.name`, which also needs
+the right to read the target file, as `partner()` and a formula do), or by a group's file value. This refusal is never caught: a `try` /
+`catch` (or `on error`) does not see it, the call answers `403`, and a job or a scheduled run ends in error carrying `permission.denied`
+with nothing of the value in its output. (A plain file the grant leaves out, named by `catalog{...}`, is the ordinary catchable
+`permission.denied`.) `wmv basic run` holds no field key: an encrypted field reads as `***`, and a write that sets or changes one is the error
+`record.encrypted` naming the field, with nothing written; a record written back as it was read keeps the sealed value. A group with an encrypted member is closed whole to `wmv basic run`: a write of the record is
+`record.encrypted` (naming the encrypted member, nothing written) unless every member of that group - plain ones too, every row - is
+exactly as stored (so a new record with any content in such a group is refused too); change such a group through the API or the web. A write that changes only fields outside the group succeeds and
+keeps every seal. A group's file value (`catalog{'FILE'}{'group'}`) is for `..fields` only
 ([security.md](security.md#2-encryption-per-field-a-field-marked-encrypted)).
 
 A name or an option written as a literal is checked when the program is compiled: `format(x, 'mony')`, `decimls = 2`,

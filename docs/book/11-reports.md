@@ -496,7 +496,7 @@ grep -c '<script' invoice.html || true
 ```
 
 ```output
-wrote invoice.html (1 record(s), 2503 bytes)
+wrote invoice.html (1 record(s), 2524 bytes)
 Acme Tools
 0
 ```

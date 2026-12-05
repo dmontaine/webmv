@@ -105,6 +105,7 @@
 "problem.form.out_of_scope": "The record would be outside the form's row scope and nothing was written. Change the value that puts it outside.",
 "problem.form.readonly": "That field cannot be changed here. Leave it out.",
 "problem.form.required": "Some fields are required. The fields member lists them.",
+"problem.format.currency": "A BASIC program's `format` named a currency WebMV does not know (not an ISO 4217 code), asked for one on a percent, or used a locale with no currency of its own. The detail names the code and the nearest codes.",
 "problem.grant.invalid": "The grant is not acceptable. A grant is a role (developer or user), the files with their rights, and the encrypted fields to read in clear.",
 "problem.handler.fault": "The form's handler failed and nothing was saved. Quote the request id to an administrator.",
 "problem.handler.refused": "The form's handler refused the save and nothing was written. The detail says why.",

@@ -12,6 +12,18 @@ program or a note written for an earlier release can be brought up to date by re
 token - old: `e.ECUR = 'ZZZ'; write e` stored `ZZZ`; new: the field reads as `***` and a write that sets or changes it is refused
 (`record.encrypted`, naming the field, nothing written); a record written back as it was read keeps its seal. `wmv catalog check` counts a
 value stored unsealed by an earlier build as `unsealed` (never showing it); the catalog change `encrypt_fields` seals it.
+**Fixed (security):** command-line BASIC could swap or move the rows of a group with an encrypted member (`e.elines[1] = r2` ..., also with
+an edit to a row), leaving each sealed value beside another row's amount - and, after a security review, by a column, `<>` or the text
+form of `write` as well. Now a write of a record whose file has a group with an encrypted member is refused whole (`record.encrypted`,
+naming the member) unless every member of that group, plain ones too, is exactly as stored; a write that changes only fields outside
+the group succeeds and keeps every seal; the group's plain members change through the API. A group's file value
+(`catalog{'FILE'}{'group'}`) is for `..fields` only and refused in every record statement. An unchanged write of a record whose
+per-value seals are fewer than its rows now succeeds and stores exactly what was stored.
+**Fixed (security):** a file created or adopted with `"encrypted":[p]` before any field describes position p was not seen as encrypted
+by BASIC - the command line read the `e2:` token there and could write plain text into it, and a program run by the server got the
+catchable refusal instead of the fatal 403. Now the file's own encrypted positions decide: `***` on the command line, a change refused,
+the seal kept on an unchanged write, the fatal 403 on the server. A caught storage refusal of `write` / `write record` no longer leaves
+the record locked (and a lock the program held before the statement stays held); `new(FILE)` needs the read right as `catalog{}` does.
 **Fixed:** a report over a query that names a group's money column but not its currency column (`LIST ENCO ELINES.ELAMT`) failed with
 `report.invalid` - it now reads `ELINES.ELCUR` beside it, each row in its own currency. **Fixed:** a mixed-currency total is one line per
 code in code order, then the plain line, then each non-code text - on a line of its own in the text, HTML and PDF forms too (old: the text
@@ -25,6 +37,13 @@ run-as person's locale (it was always the system's). **Changed:** a report run's
 report.invalid`; new: `422 locale.unknown`. **Fixed:** `GET /api/v1/problems` lists `locale.unknown`. **Fixed:** `report check` refused
 nothing for a misspelt member (`currency_dispaly`); it now answers `format.unknown_key` naming it. **New:** the warning `pattern.am` in
 `report check` and `wmv project check` for a pattern that holds `am` (the warning of `wmv basic check`, for reports).
+**Fixed (security):** following a ref in BASIC (`o.customer.name`) read the target file without checking the caller's right to it - old: a
+call, job or scheduled run whose grant left the target file out (or whose target had encrypted fields) read its plain fields; new:
+`403 permission.denied`, as reading the file directly is. **Changed:** in a program run by the server, the refusal met because a file has
+encrypted fields (by name, `catalog{...}`, a ref or a group) cannot be caught by `try` / `catch`: the call answers `403`, a job ends in
+error (old: a statement naming the file was a catchable `422`, so a job could end `ok`). **Fixed:** the old-style write (`write text to
+FILE, id`) left the record locked after a refused field; a group written back unchanged is no longer refused when its stored number was not
+in normal form (`2.5` for `2.50`); `a.g[f()].m = v` calls `f` once (it called it twice).
 
 ## Locales and world currencies, part 2 (4 Dec 2026)
 

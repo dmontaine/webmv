@@ -105,7 +105,7 @@ pub enum Value {
 }
 
 /// The currencies a group read decided, apart from the text of its rows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Notes {
     /// True for one row, false for a group (its rows in order) or for a column.
     pub one: bool,
@@ -331,15 +331,42 @@ impl FileInfo {
     /// The encrypted fields, held against the stored record `cur` (None: the record is new): a field left as it was read (the mask, or
     /// the stored text itself) keeps its stored seal; one that is set or changed is refused naming it.  Returns the stored text of each
     /// field to put back.
-    pub fn check_sealed(&self, held: &[(usize, String)], cur: Option<&str>) -> Result<Vec<(usize, String)>, String> {
+    /// `cur_plain` is the stored record in the form `new_rec` is in (its plain fields normalised as a write normalises them), so an
+    /// unchanged group whose stored text is not in that form is compared like with like; None: `cur` as it is.
+    pub fn check_sealed(&self, held: &[(usize, String)], cur: Option<&str>, cur_plain: Option<&str>, new_rec: &str) -> Result<Vec<(usize, String)>, String> {
         let mut back = Vec::new();
+        // a group with an encrypted member (clarification 22, decided 5 Dec 2026 after the security review): the sealed values belong to
+        // their rows, and no way of building a record can prove a row is still itself - so it is judged HERE, once, against the stored
+        // record: every member of such a group (plain and encrypted, every row, the row count) must be exactly as stored
+        let trim = |s: &str| s.trim_end_matches('\u{1e}').to_string();
+        for (i, e) in self.encrypted.iter().enumerate() {
+            let Some(g) = self.shape(i).group.filter(|_| *e) else { continue };
+            let members: Vec<usize> = (0..self.fields.len()).filter(|j| self.shape(*j).group.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(&g))).collect();
+            // (a group is judged once: at its first encrypted member)
+            if members.iter().copied().find(|j| self.is_encrypted(*j)) != Some(i) {
+                continue;
+            }
+            for j in members.iter().copied().filter(|j| !self.is_encrypted(*j)) {
+                let now = text::darray::extract(new_rec, j as i64 + 1, 0, 0);
+                let was = cur_plain.or(cur).map(|c| text::darray::extract(c, j as i64 + 1, 0, 0)).unwrap_or("");
+                if now == was {
+                    continue;
+                }
+                if trim(now) != trim(was) {
+                    let name = self.fields[i].name.clone();
+                    return Err(format!("{} of {} is an encrypted field and this run holds no key for it: {} of the group {} is not as stored, and a sealed value stays with its row, so nothing was written (a group with an encrypted member changes through the API as a person who may decrypt it)", name, self.name, self.fields[j].name, g));
+                }
+                // only trailing empty values differ (a padded column): the value is the same as stored (`was` is the stored value in normal form, so only its spelling can differ, and only for a single value)
+                back.push((j, was.to_string()));
+            }
+        }
         for (i, e) in self.encrypted.iter().enumerate() {
             if !*e {
                 continue;
             }
             let now = held.iter().find(|(h, _)| *h == i).map(|(_, x)| x.as_str()).unwrap_or("");
             let was = cur.map(|c| text::darray::extract(c, i as i64 + 1, 0, 0).to_string()).unwrap_or_default();
-            if now == was || (!was.is_empty() && cur.is_some_and(|c| now == self.masked_member(c, i))) {
+            if now == was || (!was.is_empty() && cur.is_some_and(|c| trim(now) == trim(&self.masked_member(c, i)))) {
                 if !was.is_empty() {
                     back.push((i, was));
                 }

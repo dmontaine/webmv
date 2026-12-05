@@ -157,10 +157,11 @@ impl Vm {
     /// Element `at` of a group, a column or a loop that carries `notes`, as the value it is: a row keeps its own notes; an element of a
     /// money column is a money value in its own row's currency.  Without a note for it, the plain element.
     pub(crate) fn element_of(&self, notes: &Arc<Notes>, at: usize, v: Value) -> Value {
-        let Some(row) = notes.rows.get(at).filter(|r| !r.is_empty()) else { return v };
+        let found = notes.rows.get(at).filter(|r| !r.is_empty());
+        let Some(row) = found else { return v };
         match &v {
-            Value::Tag(TagKind::Json, _) if !notes.col => Value::Noted(Arc::new(Notes { one: true, col: false, rows: vec![row.clone()] }), Box::new(v)),
-            Value::Str(n) if notes.col && !n.is_empty() => self.row_money_value(Some(row), &row[0].0, n),
+            Value::Tag(TagKind::Json, _) if !notes.col => Value::Noted(Arc::new(Notes { one: true, col: false, rows: vec![row.clone()], ..Default::default() }), Box::new(v)),
+            Value::Str(n) if (notes.col || row[0].0.is_empty()) && !n.is_empty() => self.row_money_value(Some(row), &row[0].0, n),
             _ => v,
         }
     }
@@ -213,7 +214,7 @@ impl Vm {
                 if rows.iter().all(|r| r.is_empty()) {
                     return Ok(column);
                 }
-                Ok(Value::Noted(Arc::new(Notes { one: false, col: true, rows }), Box::new(column)))
+                Ok(Value::Noted(Arc::new(Notes { one: false, col: true, rows, ..Default::default() }), Box::new(column)))
             }
             Value::Noted(_, inner) => self.dot_get_in(inner, name, None),
             other => self.dot_get_in(other, name, None),
@@ -225,7 +226,10 @@ impl Vm {
             Value::Unassigned => Err(Raise::unassigned("")),
             Value::Record(meta, text_) => self.rec_get(meta, text_, name),
             Value::Ref(file, id) => {
-                let (info, _) = self.file_named(file)?;
+                let (info, fv) = self.file_named(file)?;
+                // following a ref reads the target file: the grants in force must allow it, and a file with encrypted fields is closed to a
+                // program run by the server, as reading it directly is (DF-6)
+                self.need(&fv, crate::Need::Read)?;
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.read(info.keyspace, id.as_bytes()) {
                     Ok(Some(b)) => {
@@ -374,7 +378,7 @@ impl Vm {
                 if all_notes.iter().all(|r| r.is_empty()) {
                     return Ok(list);
                 }
-                Ok(Value::Noted(Arc::new(Notes { one: false, col: false, rows: all_notes }), Box::new(list)))
+                Ok(Value::Noted(Arc::new(Notes { one: false, col: false, rows: all_notes, ..Default::default() }), Box::new(list)))
             }
         }
     }
@@ -399,6 +403,12 @@ impl Vm {
 
     /// `x.name = v`: `x` with the member set (the compiler stores the result back where `x` came from).
     pub(crate) fn dot_set(&mut self, base: &Value, name: &str, v: &Value) -> R<Value> {
+        let v = match v {
+            Value::Noted(_, inner) => &**inner,
+            other => other,
+        };
+        let base_plain = base.clone().strip();
+        let base = &base_plain;
         match base {
             Value::Record(meta, text_) => {
                 let info = meta.info.clone();
@@ -515,7 +525,7 @@ impl Vm {
                     if notes.is_empty() {
                         return Ok(row);
                     }
-                    return Ok(Value::Noted(Arc::new(Notes { one: true, col: false, rows: vec![notes] }), Box::new(row)));
+                    return Ok(Value::Noted(Arc::new(Notes { one: true, col: false, rows: vec![notes], ..Default::default() }), Box::new(row)));
                 }
             }
         }
@@ -555,6 +565,30 @@ impl Vm {
     }
 
     /// `x[i] = v`.
+    /// `list[i] = v` where the list may be a group read from a record (it then carries its notes): the other rows keep their own row's
+    /// currency; the row put in is a new plain row (clarification 23), so its note is blank.
+    pub(crate) fn idx_set_row(&mut self, base: &Value, i: &Value, v: &Value) -> R<Value> {
+        let (gn, inner) = match base {
+            Value::Noted(n, inner) if !n.one && !n.col => (Some(n.clone()), &**inner),
+            Value::Noted(_, inner) => (None, &**inner),
+            other => (None, other),
+        };
+        let pos = self.to_i(i)?;
+        let r = self.idx_set(inner, i, &v.clone().strip())?;
+        Ok(match gn {
+            Some(n) if pos >= 1 => {
+                let mut n = (*n).clone();
+                let at = pos as usize - 1;
+                if n.rows.len() <= at {
+                    n.rows.resize(at + 1, Vec::new());
+                }
+                n.rows[at] = Vec::new();
+                Value::Noted(Arc::new(n), Box::new(r))
+            }
+            _ => r,
+        })
+    }
+
     pub(crate) fn idx_set(&mut self, base: &Value, i: &Value, v: &Value) -> R<Value> {
         let pos = self.to_i(i)?;
         // (a list that came back as its JSON text - a value read out of a collection - is still a list)
@@ -649,6 +683,10 @@ impl Vm {
     fn grant_to_open(&self, info: &FileInfo) -> R<()> {
         if let Some(a) = self.access_now() {
             if let Err(why) = a.allow(&info.name, crate::Need::Read) {
+                // a file with encrypted fields is refused for that, whatever the program's `try`: the fatal form, never an `ok` run (clarification 21)
+                if info.has_encrypted() {
+                    return Err(Raise::fatal("sys.permission.denied", format!("File {}: {}", info.name, why)));
+                }
                 let mut r = Raise::new("permission.denied", format!("catalog{{...}} may not open {}: {} (reason: grant)", info.name, why));
                 r.data = "{\"reason\":\"grant\"}".to_string();
                 return Err(r);
@@ -793,7 +831,7 @@ impl Vm {
                 }
                 Err(e) => Err(e),
             },
-            "$idx.set" => self.idx_set(&a[0], &a[1], &a[2]),
+            "$idx.set" => self.idx_set_row(&a[0], &a[1], &a[2]),
             "$idx.remove" => self.idx_remove(&a[0], &a[1]),
             _ => return self.func_b2a(name, a),
         };

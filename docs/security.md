@@ -153,10 +153,22 @@ with `PATIENTS` field 2 (`SSN`):
   select records)
 - **a program run by the server never opens a file that has an encrypted field** - a call, a job or a scheduled run, for every caller, a
   decrypt holder included: `403 permission.denied` ("use the API"), and nothing of the value (or, for a currency field, of the currency) is in the
-  answer or in the job's output or error. This holds for a file whose only encrypted field is a money field's currency field.
+  answer or in the job's output or error. This holds for a file whose only encrypted field is a money field's currency field, and for
+  every way of reaching the file - its name, `catalog{...}`, a ref followed (`o.customer.name`: following a ref also needs the right to
+  read the target file, as `partner()` and a formula do), a group's file value. The program's `try` / `catch` does not see this refusal:
+  a call answers `403`, a job or a scheduled run ends in error carrying `permission.denied` - never `ok`.
 - **the command line holds no field key.** `wmv basic run` reads an encrypted field as the mask `***` - never the sealed `e2:` token and never
   plain text - and refuses a write that sets or changes one (`record.encrypted`, naming the field; nothing is written; a program that
   clears one is refused too). A record written back as it was read, with the mask unchanged, keeps its sealed value, as the API does.
+  A group with an encrypted member is closed whole to the command line: a write of a record whose file has such a group is refused
+  (`record.encrypted`, naming the encrypted member, nothing written) unless **every** member of that group - the plain ones too, every
+  row, the number of rows - is exactly as stored, the masks sent back unchanged (so a NEW record with any content in such a group is
+  refused too). This is judged once, at the write, against the stored
+  record, for every way of writing (`write`, `write ... to`, the text form `write text to FILE, id`, `writev`), never by how
+  the value was built: a sealed value belongs to its row, and no spelling of an edit can prove a row is still itself. A plain member
+  of such a group is changed through the API or the web, as the encrypted one is; a field outside the group is unaffected (a write
+  that changes only those succeeds and keeps every seal). A group's own file value (`catalog{'FILE'}{'group'}`) is for `..fields` only
+  and is refused in every record statement.
   Change an encrypted field through the API as a person who may decrypt it. (Before 5 Dec 2026 command-line BASIC wrote such a value without
   its seal and the API then masked it for everyone: `wmv catalog check FILE --db DB` counts a value that is not sealed as `unsealed` - never
   showing it - and the catalog change `encrypt_fields` with the field's position seals it.) The imports, `wmv db migrate` and `wmv backup restore` move
