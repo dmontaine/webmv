@@ -207,6 +207,8 @@ pub static PROBLEMS: &[Problem] = &[
     p("report.printing_off", 409, "Printing is off for this database. An administrator names a printer for it first.", &["db"]),
     p("report.printer_invalid", 422, "A printer is not acceptable. Give each a queue and a name.", &[]),
     p("report.invalid", 422, "The report or its parameters are not acceptable. The problem lists what is wrong.", &[]),
+    p("locale.unknown", 422, "WebMV has no table for that locale. The detail names the tag and the nearest tags WebMV has.", &["locale"]),
+    p("format.currency", 422, "A BASIC program's `format` named a currency WebMV does not know (not an ISO 4217 code), asked for one on a percent, or used a locale with no currency of its own. The detail names the code and the nearest codes.", &[]),
     p("report.print_failed", 502, "CUPS or the printer refused the job. Try again, or tell an administrator.", &[]),
     // ---- apps, forms, tables
     p("app.not_found", 404, "There is no such app that you may use.", &[]),

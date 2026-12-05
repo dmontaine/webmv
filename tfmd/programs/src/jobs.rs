@@ -507,6 +507,8 @@ pub struct Exec<'a> {
     pub cancel: Option<CancelToken>,
     /// `manual` or `schedule`.
     pub trigger: &'a str,
+    /// The run-as person's own locale, for `session.locale` (L6, clarification 16).
+    pub user_locale: Option<String>,
 }
 
 /// Runs the job once and records the run.  `next` is the job's next scheduled time afterwards.
@@ -536,7 +538,7 @@ pub fn execute(job: &Job, x: Exec, next: Option<u64>) -> Result<JobRun, String> 
         allow_os: true,
         cancel: x.cancel,
         why: &format!("job {}", job.id),
-        user_locale: None,
+        user_locale: x.user_locale,
     }) {
         Ok(r) => ("ok", r.output, None),
         Err(RunFailure::Vm(e)) => (if e.code == TIME_LIMIT_CODE { "timeout" } else { "error" }, String::new(), Some(e.to_json())),

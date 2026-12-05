@@ -262,3 +262,26 @@ fn deploy_makes_a_candidate_promote_makes_it_live_and_pull_brings_the_project_ba
     let o = fx.ok(&["audit", "verify", "--db", "main"]);
     assert!(!o.is_empty());
 }
+
+/// LC-C items 5 and 6: `project check` gives the WARNING `pattern.am` for a report pattern that holds `am` (exit 0), and refuses a
+/// misspelt member of a report (`currency_dispaly`), naming it.
+#[test]
+fn a_report_pattern_with_am_is_a_warning_and_a_misspelt_report_member_is_refused() {
+    let fx = Fx::new();
+    fx.ok(&["catalog", "field", "ORDERS", "AT", "--pos", "3", "--type", "time", "--db", "main"]);
+    let report = |detail: &str| format!("{{\"webmv\":1,\"title\":\"t\",\"data\":{{\"tree\":{{\"verb\":\"list\",\"file\":\"ORDERS\"}}}},\"detail\":[{}]}}\n", detail);
+    let warn = fx.project("am", &[("reports/t.report.json", &report(r#"{"field":"AT","format":"h:mi am"}"#))]);
+    let (c, o, e) = fx.run(&["project", "check", warn.to_str().unwrap(), "--db", "main", "--format", "json"]);
+    assert_eq!(c, 0, "a warning is not an error: {}{}", o, e);
+    assert!(o.contains("pattern.am") && o.contains("\"severity\":\"warning\"") && o.contains("\"ok\":true"), "{}", o);
+    // the letters in double quotes are text, no warning
+    let quoted = fx.project("amq", &[("reports/t.report.json", &report(r#"{"field":"AT","format":"hh:mi \"am\""}"#))]);
+    let (c, o, e) = fx.run(&["project", "check", quoted.to_str().unwrap(), "--db", "main", "--format", "json"]);
+    assert_eq!(c, 0, "{}{}", o, e);
+    assert!(!o.contains("pattern.am"), "{}", o);
+    // a misspelt member anywhere in the definition
+    let typo = fx.project("typo", &[("reports/t.report.json", &report(r#"{"field":"STATUS","currency_dispaly":"code"}"#))]);
+    let (c, o, e) = fx.run(&["project", "check", typo.to_str().unwrap(), "--db", "main", "--format", "json"]);
+    assert_eq!(c, 1, "{}{}", o, e);
+    assert!(o.contains("format.unknown_key") && o.contains("currency_dispaly"), "{}", o);
+}

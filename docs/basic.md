@@ -803,6 +803,27 @@ apostrophe, the minus as `-` or `−` or the whole in brackets, and the symbol, 
 locale's markers in any case (in English also `a.m.` and `p.m.`); an hour outside 1-12 does not convert. `true` `false` `1` `0` `on`
 `off` `yes` `no` read as booleans in every locale.
 
+**Money in a group's rows.** A money field of a group (a catalog currency, [catalog.md](catalog.md#money-a-fields-currency)) formats in the
+currency of its own ROW when its currency field is a column of the same group, and in the record's currency when it is a single-valued
+field of the record: `format(o.lines[1].amt)` is `€10.00` and `format(o.lines[2].amt)` is `$20.00`. An empty currency is the plain number,
+a text that is not a code follows it. Where the currency field is encrypted, the amount is the plain number with grouped digits and the
+field's places (`1,234.50`), with no symbol, code or text; the stored value and arithmetic are unchanged.
+
+The currency belongs to the row AS READ from its record: two records with identical rows keep their own, a file read later never changes
+a row already held, and there is no limit on the number of rows. It is never part of the row: a printed row, its JSON, a comparison
+(`=`), a member walk and a write show and store the columns only. **A copied row:** `s = r` (and `r = o.lines[1]`, a `for each` over
+`o.lines`) keeps the currency of its read; a row you change (`r.amt = '7.00'`), build from another, pass to a subroutine or function,
+join into text, or put back with `o.lines = ...` is a new plain row - its money members format as plain numbers. A loop with `where`
+or `by` over a group's rows keeps each row's currency (filtering and ordering change which rows, never where a row was read from). A
+group's column read as a list (`o.lines.amt`) gives each element its own row's currency when you take an element (`o.lines.amt[2]`) or loop
+over it; the list as a whole (printed, joined, `sum`, ...) is the plain numbers. Every currency, a code or a text, is held in the value
+itself, so there is no limit on how many different ones a run reads.
+
+**Encrypted fields.** A program run by the server never reads a file that has an encrypted field (`403 permission.denied`, "use the API"),
+whoever runs it. `wmv basic run` holds no field key: an encrypted field reads as `***`, and a write that sets or changes one is the error
+`record.encrypted` naming the field, with nothing written; a record written back as it was read keeps the sealed value
+([security.md](security.md#2-encryption-per-field-a-field-marked-encrypted)).
+
 A name or an option written as a literal is checked when the program is compiled: `format(x, 'mony')`, `decimls = 2`,
 `align = 'middle'`, `locale = 'en_US'`, `currency = 'QQQ'` are errors (B0200) with the nearest right word (the nearest locale tags
 and currency codes). `fmt`, mask strings and `oconv` / `iconv` with code strings

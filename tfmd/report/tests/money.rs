@@ -102,6 +102,27 @@ fn mixed_totals_are_one_line_per_currency_in_code_order_and_a_single_currency_is
 }
 
 #[test]
+fn a_mixed_total_is_one_line_per_code_in_the_text_the_html_and_a_footer() {
+    let e = inv(false, r#""currency_field":"CUR""#);
+    let r = rep(COLS_AMT_ONLY, r#","detail":[{"field":"ID"}],"report_footer":[{"aggregate":{"fn":"sum","field":"AMT"}}]"#);
+    let doc = e.run(&r, None, &[]).unwrap();
+    let t = report::textout::render(&doc, &report::textout::TextOpts::default());
+    let ls: Vec<&str> = t.lines().map(str::trim).collect();
+    // each part on a line of its own, in order, and never two codes on one line
+    let at = ls.iter().position(|l| *l == format!("EUR{NB}1,200.00")).unwrap_or_else(|| panic!("{:?}", ls));
+    assert_eq!(&ls[at..at + 4], [format!("EUR{NB}1,200.00"), format!("USD{NB}300.00"), "50.50".to_string(), "7.25 XYZ".to_string()]);
+    assert!(!ls.iter().any(|l| l.contains("EUR") && l.contains("USD")), "{:?}", ls);
+    // the html keeps the line breaks (a cell that shows them), the pdf splits on them
+    assert!(report::html::render(&doc).contains("white-space:pre-line"));
+    // a break's footer total over lines of two currencies is the same
+    let r = rep(COLS_ALL, r#","detail":[{"field":"ID"}],"nested":[{"group":"LINES","footer":[{"aggregate":{"fn":"sum","field":"LP"}}]}]"#);
+    let t = report::textout::render(&e.run(&r, None, &[]).unwrap(), &report::textout::TextOpts::default());
+    let ls: Vec<&str> = t.lines().map(str::trim).collect();
+    let at = ls.iter().position(|l| l.ends_with(&format!("EUR{NB}1.5000"))).unwrap_or_else(|| panic!("{:?}", ls));
+    assert!(ls[at + 1].ends_with(&format!("USD{NB}2.2500")), "{:?}", ls);
+}
+
+#[test]
 fn a_reader_who_may_not_read_the_currency_field_sees_no_symbol_no_code_no_text_and_one_plain_total() {
     let e = inv(true, r#""currency_field":"CUR""#);
     let r = rep(COLS_AMT_ONLY, r#","detail":[{"field":"ID"},{"field":"AMT"}],"report_footer":[{"aggregate":{"fn":"sum","field":"AMT"}}]"#);
@@ -121,6 +142,72 @@ fn a_reader_who_may_not_read_the_currency_field_sees_no_symbol_no_code_no_text_a
     e.put("INV", &[("i5", rec(&["1500.00", "JPY", "", ""])), ("i6", rec(&["1.500", "BHD", "", ""]))]);
     let d = lines(&e.run_with(&r, None, &[], &masked).unwrap());
     assert!(d.contains(&"detail | i5 | 1,500.00".to_string()) && d.contains(&"detail | i6 | 1.50".to_string()), "{:?}", d);
+}
+
+/// LC-C 7: a query that names a group's money column and not its currency column (`LIST ENCO ELINES.ELAMT`): the run adds the currency
+/// column as GROUP.FIELD, read per row (and masked for a reader who may not decrypt it).
+fn enco(cur_encrypted: bool) -> Env {
+    let e = Env::empty();
+    e.op(r#"{"op":"create_file","file":"ENCO"}"#);
+    e.op(r#"{"op":"define_field","file":"ENCO","name":"ECUST","pos":1,"type":"text"}"#);
+    e.op(r#"{"op":"define_field","file":"ENCO","name":"ELAMT","pos":2,"type":"number(2)","shape":"multi","group":"ELINES"}"#);
+    e.op(&format!(r#"{{"op":"define_field","file":"ENCO","name":"ELCUR","pos":3,"type":"text","shape":"multi","group":"ELINES"{}}}"#, if cur_encrypted { r#","encrypted":true"# } else { "" }));
+    e.op(r#"{"op":"set_currency","file":"ENCO","field":"ELAMT","currency_field":"ELCUR"}"#);
+    e.put(
+        "ENCO",
+        &[
+            ("o1", rec(&["c", &vm(&["10.00", "20.00"]), &vm(&["EUR", "USD"])])),
+            ("o2", rec(&["c", "5.00", "EUR"])),
+        ],
+    );
+    e
+}
+
+const ENCO_ELAMT: &str = r#"{"verb":"list","file":"ENCO","columns":[{"expr":{"path":["ELINES","ELAMT"]}}]}"#;
+
+#[test]
+fn a_query_that_names_a_group_money_column_alone_still_follows_each_rows_currency() {
+    for encrypted in [false, true] {
+        let e = enco(encrypted);
+        let r = rep(ENCO_ELAMT, r#","detail":[{"field":"ID"},{"field":"ELAMT"}],"report_footer":[{"aggregate":{"fn":"sum","field":"ELAMT"}}]"#);
+        let doc = e.run_with(&r, None, &[], &Guarded { can_decrypt: true }).unwrap();
+        let d = lines(&doc);
+        assert_eq!(d[0], "detail | o1 | \u{20ac}10.00, $20.00", "{:?}", d);
+        assert_eq!(d[1], "detail | o2 | \u{20ac}5.00");
+        assert_eq!(d.last().unwrap(), &format!("report-footer | EUR{NB}15.00\nUSD{NB}20.00"), "{:?}", d);
+        // the nested group of a single row, and a break footer, are the same rule
+        let r = rep(ENCO_ELAMT, r#","nested":[{"group":"ELINES","detail":[{"field":"ELAMT"}],"footer":[{"aggregate":{"fn":"sum","field":"ELAMT"}}]}]"#);
+        let d = lines(&e.run_with(&r, None, &[], &Guarded { can_decrypt: true }).unwrap());
+        assert!(d.iter().any(|l| l == &format!("nested-footer | EUR{NB}10.00\nUSD{NB}20.00")), "{:?}", d);
+        // a reader who may not read the currency column (an encrypted one): the plain numbers and one plain total
+        if encrypted {
+            let r = rep(ENCO_ELAMT, r#","detail":[{"field":"ID"},{"field":"ELAMT"}],"report_footer":[{"aggregate":{"fn":"sum","field":"ELAMT"}}]"#);
+            let d = lines(&e.run_with(&r, None, &[], &Guarded { can_decrypt: false }).unwrap());
+            assert_eq!(d[0], "detail | o1 | 10.00, 20.00", "{:?}", d);
+            assert_eq!(d.last().unwrap(), "report-footer | 35.00", "{:?}", d);
+        }
+    }
+}
+
+#[test]
+fn report_check_warns_about_am_in_a_pattern_and_keeps_ok() {
+    let e = Env::empty();
+    e.op(r#"{"op":"create_file","file":"EVT"}"#);
+    e.op(r#"{"op":"define_field","file":"EVT","name":"TM","pos":1,"type":"time"}"#);
+    e.op(r#"{"op":"define_field","file":"EVT","name":"DT","pos":2,"type":"date"}"#);
+    let st = e.cat.state();
+    let check = |r: &str| {
+        let rep = Report::from_json(&text::json::parse(r).unwrap()).unwrap();
+        report::check(&rep, &report::CheckEnv { st: &st, saved: &|_| None, saved_names: &[] })
+    };
+    let tree = r#"{"verb":"list","file":"EVT"}"#;
+    let ps = check(&rep(tree, r#","detail":[{"field":"TM","format":"h:mi am"},{"text":"{TM|hh:mi AM}"}]"#));
+    assert!(ps.iter().all(|p| p.code == "pattern.am" && p.warning), "{:?}", ps);
+    assert_eq!(ps.len(), 2, "{:?}", ps);
+    // quoted letters are text; named formats and patterns with no `am` are left alone
+    for ok in [r#"{"field":"DT","format":"dd \"am\" mmmm"}"#, r#"{"field":"TM","format":"hh:mi"}"#, r#"{"field":"TM","format":"time.short"}"#, r#"{"field":"DT","format":"date.long"}"#] {
+        assert!(check(&rep(tree, &format!(r#","detail":[{}]"#, ok))).is_empty(), "{}", ok);
+    }
 }
 
 fn run_in(e: &Env, report: &str, locale: Option<&str>) -> report::doc::Doc {

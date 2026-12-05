@@ -66,6 +66,27 @@ Deno.test('a table cell shows money for a money field, and the plain number when
   assertEquals(showMoney(FORM.fields[0], FORM, { ...rec, fields: { ...rec.fields, total: '' } }, 'en-US'), null, 'no value');
 });
 
+Deno.test('a money column of a group follows each ROW\'s currency, or the record\'s (names table M11), and the plain number when it may not be read', () => {
+  const GF = {
+    fields: [
+      f('rcur'),
+      f('amt', { type: 'number(2)', shape: 'multi', group: 'lines', currency_field: 'lcur' }),
+      f('lcur', { shape: 'multi', group: 'lines' }),
+      f('rec', { type: 'number(2)', shape: 'multi', group: 'lines', currency_field: 'rcur' }),
+    ],
+  };
+  const [rcur, amt, lcur, rec] = GF.fields;
+  assert(isMoney(amt) && isMoney(rec) && !isMoney(lcur), 'a column of a group is money, the currency column is not');
+  const fields = { rcur: 'GBP', amt: ['10.00', '20.00'], lcur: ['EUR', 'USD'], rec: ['1.50', '2.50'] };
+  const r = { id: 'a', fields, masked: [] };
+  assertEquals(showMoney(amt, GF, r, 'en-US'), '€10.00, $20.00');
+  assertEquals(showMoney(rec, GF, r, 'en-US'), '£1.50, £2.50', 'a field of the record: every row follows it');
+  assertEquals(resolveCurrency(amt, GF, fields, [], { lcur: 'EUR' }), { kind: 'code', code: 'EUR' });
+  assertEquals(showMoney(amt, GF, { ...r, masked: ['lcur'] }, 'en-US'), '10.00, 20.00', 'a currency column the person may not read: the plain numbers');
+  assertEquals(showMoney(amt, { fields: [amt] }, r, 'en-US'), '10.00, 20.00', 'the form leaves the currency column out');
+  assertEquals(rcur.key, 'rcur');
+});
+
 Deno.test('what a person types in a money field is read as the locale writes it, or canonically, and never rounded', () => {
   const usd = { kind: 'code', code: 'USD' };
   const eur = { kind: 'code', code: 'EUR' };

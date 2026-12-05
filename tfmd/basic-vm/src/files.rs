@@ -352,6 +352,11 @@ impl Vm {
                     Ok(Some(b)) => {
                         self.status = 0;
                         let t = Vm::bytes_to_text(b)?;
+                        // an encrypted field reads as the mask: this run holds no field key (DF-4)
+                        let t = match &f.info {
+                            Some(info) => info.shield(&t),
+                            None => t,
+                        };
                         let v = match fld {
                             None => self.record_value(&f, t)?,
                             Some(0) => Value::Str(id),
@@ -397,10 +402,29 @@ impl Vm {
                     };
                     rec = text::darray::replace(&cur, n, 0, 0, &rec).map_err(Raise::text)?;
                 }
+                // an encrypted field cannot be set or changed here (no field key): what was read (the mask) keeps its stored seal (DF-4)
+                let mut sealed_back: Vec<(usize, String)> = Vec::new();
+                if let Some(info) = f.info.as_ref().filter(|i| i.has_encrypted()) {
+                    let mut held_rec = rec.clone();
+                    let held = info.take_sealed(&mut held_rec);
+                    let cur = {
+                        let d = self.db.as_mut().ok_or_else(no_db)?;
+                        match d.session.read(f.ks, id.as_bytes()) {
+                            Ok(Some(b)) => Some(Vm::bytes_to_text(b)?),
+                            Ok(None) => None,
+                            Err(e) => return self.failed(e, cl),
+                        }
+                    };
+                    sealed_back = info.check_sealed(&held, cur.as_deref()).map_err(|m| Raise::new("record.encrypted", m))?;
+                    rec = held_rec;
+                }
                 if let Some(info) = &f.info {
                     let (stored, unfit) = to_stored(info, &rec)?;
                     rec = stored;
                     self.invalid.written += unfit;
+                }
+                for (i, was) in &sealed_back {
+                    rec = text::darray::replace(&rec, *i as i64 + 1, 0, 0, was).map_err(Raise::text)?;
                 }
                 if rec.len() > text::MAX_STRING_BYTES {
                     return Err(Raise::fatal("sys.limit.memory", "Operation exceeds the maximum string size"));
@@ -663,7 +687,9 @@ impl Vm {
                     Err(e) => return self.failed(e, Clauses::default()),
                     Ok(Some(b)) => {
                         let t = Vm::bytes_to_text(b)?;
-                        Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(crate::records::etag_of(&t)) }), t)
+                        let etag = crate::records::etag_of(&t);
+                        let shown = info.shield(&t);
+                        Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(etag) }), shown)
                     }
                     Ok(None) if *or_new => Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: None }), String::new()),
                     Ok(None) => return Err(Raise::new("record.missing", format!("{} has no record {} (has({}, id) asks first; read_or_new(...) makes an empty one)", info.name, id, info.name))),
@@ -719,7 +745,9 @@ impl Vm {
                 let rv = match (found, pid) {
                     (Some(b), pid) => {
                         let text = Vm::bytes_to_text(b)?;
-                        Value::Record(Arc::new(RecMeta { info, id: pid, etag: Some(crate::records::etag_of(&text)) }), text)
+                        let etag = crate::records::etag_of(&text);
+                        let shown = info.shield(&text);
+                        Value::Record(Arc::new(RecMeta { info, id: pid, etag: Some(etag) }), shown)
                     }
                     // no partner: an empty record (it exists only once written; a member joined by id has its id ready)
                     (None, _) => Value::Record(Arc::new(RecMeta { info, id: if pr.by_id && !pr.key.is_empty() { Some(pr.key.clone()) } else { None }, etag: None }), String::new()),
@@ -757,7 +785,10 @@ impl Vm {
                 if let Err(why) = catalog::idrule::check(&id) {
                     return Err(Raise::new("sys.file.illegal_id", format!("Illegal record id {:?}: {}", crate::error::clip(&id), why)));
                 }
-                let (stored, unfit) = to_stored(&info, &t)?;
+                // the encrypted fields are held aside: the type checks never meet the mask, and they are settled against the stored record below
+                let mut t = t;
+                let held = info.take_sealed(&mut t);
+                let (mut stored, unfit) = to_stored(&info, &t)?;
                 if stored.len() > text::MAX_STRING_BYTES {
                     return Err(Raise::fatal("sys.limit.memory", "Operation exceeds the maximum string size"));
                 }
@@ -786,6 +817,22 @@ impl Vm {
                     }
                     return Err(r);
                 }
+                if info.has_encrypted() {
+                    let cur_text = cur.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+                    match info.check_sealed(&held, cur_text.as_deref()) {
+                        Ok(back) => {
+                            for (i, was) in &back {
+                                stored = text::darray::replace(&stored, *i as i64 + 1, 0, 0, was).map_err(Raise::text)?;
+                            }
+                        }
+                        Err(m) => {
+                            if !d.session.in_transaction() {
+                                d.session.unlock_record(info.keyspace, id.as_bytes());
+                            }
+                            return Err(Raise::new("record.encrypted", m));
+                        }
+                    }
+                }
                 match d.session.write_waiting(info.keyspace, id.as_bytes(), stored.as_bytes()) {
                     Ok(()) => {
                         self.status = 0;
@@ -796,7 +843,8 @@ impl Vm {
                     Err(e) => return self.failed(e, Clauses::default()),
                 }
                 let tag = crate::records::etag_of(&stored);
-                self.push(Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(tag) }), stored));
+                let shown = info.shield(&stored);
+                self.push(Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(tag) }), shown));
             }
             FileOp::DelRec => {
                 let id = self.pop_s()?;

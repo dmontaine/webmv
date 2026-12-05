@@ -151,6 +151,16 @@ with `PATIENTS` field 2 (`SSN`):
   (sending the mask `***` back keeps the value and is no change)
 - a query condition on it by someone without the right: `query.encrypted` (SSN is encrypted and you may not decrypt it: it cannot
   select records)
+- **a program run by the server never opens a file that has an encrypted field** - a call, a job or a scheduled run, for every caller, a
+  decrypt holder included: `403 permission.denied` ("use the API"), and nothing of the value (or, for a currency field, of the currency) is in the
+  answer or in the job's output or error. This holds for a file whose only encrypted field is a money field's currency field.
+- **the command line holds no field key.** `wmv basic run` reads an encrypted field as the mask `***` - never the sealed `e2:` token and never
+  plain text - and refuses a write that sets or changes one (`record.encrypted`, naming the field; nothing is written; a program that
+  clears one is refused too). A record written back as it was read, with the mask unchanged, keeps its sealed value, as the API does.
+  Change an encrypted field through the API as a person who may decrypt it. (Before 5 Dec 2026 command-line BASIC wrote such a value without
+  its seal and the API then masked it for everyone: `wmv catalog check FILE --db DB` counts a value that is not sealed as `unsealed` - never
+  showing it - and the catalog change `encrypt_fields` with the field's position seals it.) The imports, `wmv db migrate` and `wmv backup restore` move
+  or create whole files and databases and keep sealed values as they are: they cannot set an encrypted field.
 
 Grant the right with `wmv user role NAME developer --db DB && wmv user grant NAME --db DB --decrypt FILE=FIELD` (the command line names the field, as the API does) or
 `PUT /system/users/NAME/grants/DB` with `{"role":"developer","decrypt":{"PATIENTS":["SSN"]}}` (the API names the field). An encrypted field cannot be sorted or searched by range. Searching it by equality

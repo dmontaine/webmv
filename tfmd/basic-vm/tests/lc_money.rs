@@ -19,7 +19,7 @@ fn db() -> MemDb {
     let f = |n: &str, t: FieldType| FieldInfo { name: n.into(), ty: t, checked: false };
     cat.add("orders", vec![f("amount", FieldType::Number { scale: 2 }), f("cur", FieldType::Text), f("whole", FieldType::Number { scale: 0 }), f("four", FieldType::Number { scale: 4 })]);
     let info = cat.files.last_mut().unwrap();
-    info.money = vec![Some(MoneySpec { code: None, from: Some(1) }), None, Some(MoneySpec { code: Some("USD".into()), from: None }), Some(MoneySpec { code: Some("USD".into()), from: None })];
+    info.money = vec![Some(MoneySpec { code: None, from: Some(1), row_from: None }), None, Some(MoneySpec { code: Some("USD".into()), from: None, row_from: None }), Some(MoneySpec { code: Some("USD".into()), from: None, row_from: None })];
     let d = MemDb::new(cat);
     let ks = d.catalog.file("orders").unwrap().keyspace;
     let mut s = d.session();

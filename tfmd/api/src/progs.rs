@@ -1071,9 +1071,11 @@ pub fn run_job_now(api: &Api, dbh: &Arc<DbHandle>, job: &Job, trigger: &str) -> 
     let env = env_of(api);
     let denied = dbh.files().map_err(|e| e.detail)?.into_iter().filter(|f| !f.encrypted.is_empty()).map(|f| f.name).collect();
     let next = next_of(&st, &job.schedule, journal::audit::now_ms());
+    // L6, clarification 16: `session.locale` in a job is the run-as person's own locale (the VM falls back to formats.locale when it has no table)
+    let user_locale = api.sys.user(&job.owner).ok().flatten().and_then(|u| u.locale.clone());
     let r = jobs::execute(
         job,
-        jobs::Exec { db: &dbh.db, registry: &dbh.programs, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: offset(&st), client: "job", cancel: Some(cancel), trigger },
+        jobs::Exec { db: &dbh.db, registry: &dbh.programs, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: offset(&st), client: "job", cancel: Some(cancel), trigger, user_locale },
         next,
     );
     dbh.running.end(&job.id);

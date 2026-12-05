@@ -107,7 +107,7 @@ impl Vm {
             return Ok(key(x).cmp(&key(y)));
         }
         let kind = |v: &Value| match v {
-            Value::Tag(k @ (TagKind::Date | TagKind::Time | TagKind::DateTime), _) => Some(*k),
+            Value::Tag(k @ (TagKind::Date | TagKind::Time | TagKind::DateTime), _) => Some(k.clone()),
             _ => None,
         };
         let as_kind = |k: TagKind, v: &Value| -> R<String> {
@@ -158,7 +158,7 @@ impl Vm {
             (Some(k), _) | (None, Some(k)) => {
                 // a plain number is no date: say what to use (text that names a date is read as one)
                 for (v, s, left) in [(a, x, true), (b, y, false)] {
-                    if kind(v).is_none() && as_kind(k, v).is_err() && numeric(s).is_some() {
+                    if kind(v).is_none() && as_kind(k.clone(), v).is_err() && numeric(s).is_some() {
                         return Err(Raise::tag(if left {
                             format!("comparing the plain number {} with a {} value: convert it with DAY_NUMBER or ISO_DATE", s, k.name())
                         } else {
@@ -166,7 +166,7 @@ impl Vm {
                         }));
                     }
                 }
-                let p = as_kind(k, a)?;
+                let p = as_kind(k.clone(), a)?;
                 let q = as_kind(k, b)?;
                 Ok(p.cmp(&q))
             }

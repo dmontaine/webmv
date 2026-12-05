@@ -281,7 +281,7 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
                 i,
                 match a {
                     ArgVal::Text(t) => Value::Str(t.clone()),
-                    ArgVal::Tag(k, t) => Value::Tag(*k, t.clone()),
+                    ArgVal::Tag(k, t) => Value::Tag(k.clone(), t.clone()),
                 },
             );
         }

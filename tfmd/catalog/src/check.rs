@@ -109,6 +109,20 @@ fn check(state: &State, r: &dyn store::Rd, meta: &FileMeta, only: Option<&FieldD
                     }
                 }
             }
+            // an encrypted field's value that is not sealed (DF-4: an earlier command-line BASIC stored it as written): counted, never shown
+            if let Some(def) = &meta.def {
+                for f in def.fields.iter().filter(|f| f.pos >= 1 && !f.is_virtual() && meta.is_encrypted(f.pos) && only.map_or(true, |o| o.name == f.name)) {
+                    for (_, _, v) in rec::leaves(rec::field_slice(data, f.pos), f.shape) {
+                        if !record::enc::is_encrypted(v.as_bytes()) {
+                            *by_field.entry(f.name.clone()).or_default().entry("unsealed").or_default() += 1;
+                            rep.total += 1;
+                            if rep.examples.len() < max_examples {
+                                rep.examples.push(format!("{} {}: {} is an encrypted field and holds a value that is not sealed (stored by an earlier version); set it again through the API as a person who may decrypt it", meta.row.name, String::from_utf8_lossy(id), f.name));
+                            }
+                        }
+                    }
+                }
+            }
             for v in rules::check_record(state, meta, id, data, &mut l, false) {
                 if only.is_some_and(|f| f.name != v.field) {
                     continue;

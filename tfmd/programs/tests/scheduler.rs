@@ -362,7 +362,7 @@ fn a_failed_scheduled_run_is_retried_then_given_up_and_a_run_over_its_limit_is_s
     let env = Env::default();
     let run = |id: &str, trigger: &str, far: u64| {
         let j = jobs::get(t.db.store().as_ref(), id).unwrap().unwrap();
-        jobs::execute(&j, jobs::Exec { db: &t.db, registry: &reg, catalog_version: t.db.catalog().state().version, principal: &p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger }, Some(far)).unwrap()
+        jobs::execute(&j, jobs::Exec { db: &t.db, registry: &reg, catalog_version: t.db.catalog().state().version, principal: &p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger, user_locale: None }, Some(far)).unwrap()
     };
     let far = programs_now() + 86_400_000;
     let mk = |id: &str, program: &str, time_ms: Option<u64>, pol: Policy| {
@@ -450,7 +450,7 @@ fn a_job_reads_and_writes_only_what_its_owners_grants_allow() {
         j.program = program.into();
         j.owner = p.user.clone();
         jobs::save(&t.db, &j, "tester", "test").unwrap();
-        jobs::execute(&j, jobs::Exec { db: &t.db, registry: &reg, catalog_version: t.db.catalog().state().version, principal: p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger: "schedule" }, Some(far)).unwrap()
+        jobs::execute(&j, jobs::Exec { db: &t.db, registry: &reg, catalog_version: t.db.catalog().state().version, principal: p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger: "schedule", user_locale: None }, Some(far)).unwrap()
     };
     // the allowed case
     let ok = run("read_customers", &owner);

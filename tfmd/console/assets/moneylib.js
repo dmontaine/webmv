@@ -34,7 +34,19 @@ export function scaleOf(f) {
 /** Does the catalog show this field as money? */
 export function isMoney(f) {
   // `currency_field: null` is the server saying "money, but this form does not carry the currency field": the plain number
-  return Boolean(f && (f.currency || f.currency_field || f.currency_field === null) && f.shape !== 'multi' && f.shape !== 'multi2' && !f.group);
+  // a column of a group is money too (each row has its amount); a list outside a group is not shown as one amount
+  return Boolean(f && (f.currency || f.currency_field || f.currency_field === null) && (f.group || (f.shape !== 'multi' && f.shape !== 'multi2')));
+}
+
+/** Row `i` of a group as {key: text}: each member of the group in the form, its i-th value (the record's lists are by column). */
+export function lineAt(form, group, fields, i) {
+  const line = {};
+  for (const m of (form && form.fields) || []) {
+    if (m.group !== group) continue;
+    const v = fields ? fields[m.key] : undefined;
+    line[m.key] = Array.isArray(v) ? (v[i] ?? '') : (typeof v === 'string' && i === 0 ? v : '');
+  }
+  return line;
 }
 
 /** The places a currency has in `loc` (ISO digits: JPY 0, USD 2, BHD 3). */
@@ -47,12 +59,13 @@ export function currencyDigits(code, loc) {
  * empty currency field, or one the person may not read), {kind: 'code', code} or {kind: 'text', text} (a currency field that is not a code).
  * `fields` is the record's values by key, `masked` its masked keys.
  */
-export function resolveCurrency(f, form, fields, masked) {
+export function resolveCurrency(f, form, fields, masked, line) {
   if (!isMoney(f)) return { kind: 'none' };
   if (f.currency) return { kind: 'code', code: String(f.currency).toUpperCase() };
   const cf = ((form && form.fields) || []).find((x) => x.key === f.currency_field);
   if (!cf || cf.hidden || cf.masked || (masked || []).includes(cf.key)) return { kind: 'plain' };
-  const raw = fields ? fields[cf.key] : undefined;
+  // a column of a group: its currency field is a column of the same group (read from the row `line`) or a field of the record
+  const raw = f.group && cf.group === f.group ? (line ? line[cf.key] : undefined) : (fields ? fields[cf.key] : undefined);
   if (typeof raw !== 'string') return { kind: 'plain' };
   const text = raw.trim();
   if (text === '' || text === '***') return { kind: 'plain' };
@@ -89,8 +102,13 @@ export function showMoney(f, form, rec, locale) {
   const masked = rec.masked || [];
   if (masked.includes(f.key)) return null;
   const v = rec.fields[f.key];
-  if (typeof v !== 'string' || v === '') return null;
   const loc = locale || effectiveLocale();
+  if (f.group && Array.isArray(v)) {
+    // a group's column: each row's amount in its own row's currency (or the record's)
+    const parts = v.map((x, i) => (typeof x === 'string' && x !== '' ? (moneyText(x, scaleOf(f), resolveCurrency(f, form, rec.fields, masked, lineAt(form, f.group, rec.fields, i)), loc) ?? x) : ''));
+    return parts.some((p) => p !== '') ? parts.filter((p) => p !== '').join(', ') : null;
+  }
+  if (typeof v !== 'string' || v === '') return null;
   return moneyText(v, scaleOf(f), resolveCurrency(f, form, rec.fields, masked), loc);
 }
 

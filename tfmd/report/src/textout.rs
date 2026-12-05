@@ -42,7 +42,16 @@ fn pad(s: &str, w: usize, a: Align) -> String {
     }
 }
 
+/// A cell's lines: a line break in the value (a total of mixed currencies is one line per code) starts a new line; every other control
+/// character is a space.
 fn wrap(s: &str, w: usize) -> Vec<String> {
+    if s.contains('\n') {
+        return s.split('\n').flat_map(|l| wrap_line(l, w)).collect();
+    }
+    wrap_line(s, w)
+}
+
+fn wrap_line(s: &str, w: usize) -> Vec<String> {
     let s = clean(s);
     if display_width(&s) <= w {
         return vec![s];

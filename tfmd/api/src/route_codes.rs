@@ -87,7 +87,7 @@ pub fn specific(id: &str) -> &'static [&'static str] {
         "runSavedQuery" => &["query.not_found", "query.missing_param", "query.unknown_param", "query.limit"],
         // ---- reports and printing
         "getReport" => &["report.not_found"],
-        "runReport" | "appRunReport" => &["report.not_found", "report.invalid", "report.unknown_query", "report.form_file", "app.not_found"],
+        "runReport" | "appRunReport" => &["report.not_found", "report.invalid", "locale.unknown", "report.unknown_query", "report.form_file", "app.not_found"],
         "defaultReport" => &["file.not_found", "report.invalid"],
         "appGetReport" => &["report.not_found", "app.not_found"],
         "printReport" | "appPrintReport" => &["report.not_found", "report.invalid", "report.no_printer", "report.printing_off", "report.print_failed", "app.not_found"],

@@ -209,3 +209,26 @@ fn a_position_encrypted_before_a_field_is_defined_there_keeps_its_loose_key_id()
     let (row, _) = catalog::filerec::decode(b"L", &rec).unwrap();
     assert_eq!((row.key_fid(2), row.id.len()), (loose, 32));
 }
+
+/// DF-4: a value an earlier command-line BASIC stored into an encrypted field without its seal is FOUND by `catalog check` (counted as
+/// `unsealed`, the example never showing the value), and `encrypt_fields` seals it.
+#[test]
+fn catalog_check_finds_an_unsealed_value_in_an_encrypted_field_and_encrypt_fields_seals_it() {
+    let e = Env::new();
+    e.ok(r#"{"op":"create_file","file":"INV"}"#);
+    e.ok(r#"{"op":"define_field","file":"INV","name":"A","pos":1,"type":"text"}"#);
+    e.ok(r#"{"op":"define_field","file":"INV","name":"CUR","pos":2,"type":"text","encrypted":true}"#);
+    e.put("INV", "ok", &["x", ""]);
+    let clean = e.db.catalog().check_file("INV").unwrap();
+    assert_eq!(clean.total, 0, "{}", clean.text());
+    // a value written without the seal, as command-line BASIC did before DF-4
+    e.put("INV", "bad", &["x", "ZZZ-SECRET"]);
+    let r = e.db.catalog().check_file("INV").unwrap();
+    assert_eq!(r.total, 1, "{}", r.text());
+    assert_eq!(r.fields.iter().find(|f| f.field == "CUR").and_then(|f| f.counts.get("unsealed")), Some(&1), "{}", r.text());
+    assert!(r.text().contains("bad") && !r.text().contains("ZZZ-SECRET") && !r.to_json().to_text().contains("ZZZ-SECRET"), "never the value: {}", r.text());
+    // sealed again, it is clean
+    assert_eq!(num(&e.ok(r#"{"op":"encrypt_fields","file":"INV","positions":[2]}"#), "sealed"), 1);
+    assert_eq!(e.db.catalog().check_file("INV").unwrap().total, 0);
+    assert_eq!(e.opened("INV", "bad", 2), b"ZZZ-SECRET");
+}

@@ -873,11 +873,11 @@ pub fn format_value(loc: &Locale, v: &Value, name: Option<&str>, o: &Opts) -> Re
                         // asked for (clarification 11); the text of a currency field that is not a code follows the plain number (M11)
                         let mut field_code: Option<String> = None;
                         let mut suffix: Option<String> = None;
-                        if let (Value::Tag(TagKind::Money(_, id), _), true, false) = (v, money, o.currency.is_some() || o.currency_code.is_some()) {
-                            match cur_get(*id) {
-                                MoneyCur::Code(c) => field_code = Some(c),
+                        if let (Value::Tag(TagKind::Money(_, cur), _), true, false) = (v, money, o.currency.is_some() || o.currency_code.is_some()) {
+                            match &**cur {
+                                MoneyCur::Code(c) => field_code = Some(c.clone()),
                                 MoneyCur::Text(t) => {
-                                    suffix = Some(t);
+                                    suffix = Some(t.clone());
                                     money = false;
                                 }
                                 MoneyCur::Plain => money = false,

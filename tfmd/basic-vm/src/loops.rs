@@ -156,7 +156,8 @@ impl Vm {
             match d.session.read(info.keyspace, id.as_bytes()) {
                 Ok(Some(b)) => {
                     let t = Vm::bytes_to_text(b)?;
-                    let rv = Value::Record(Arc::new(RecMeta { info: info.clone(), id: Some(id), etag: Some(crate::records::etag_of(&t)) }), t);
+                    let etag = crate::records::etag_of(&t);
+                    let rv = Value::Record(Arc::new(RecMeta { info: info.clone(), id: Some(id), etag: Some(etag) }), info.shield(&t));
                     self.set_loc(var, rv)?;
                     return Ok(true);
                 }
@@ -174,7 +175,14 @@ impl Vm {
             keys.push(key_text(&self.pop()?));
         }
         keys.reverse();
-        let row = self.get_loc(var, false)?;
+        let raw = self.get_loc(var, false)?;
+        // a row of a group keeps the notes of its read through a `where` and an `order by` (they change which rows and in what order,
+        // never which record a row was read from)
+        let note: RowNotes = match &raw {
+            Value::Noted(n, _) if n.one => n.rows.first().cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let row = raw.strip();
         let elem = if file {
             match &row {
                 Value::Record(meta, _) => meta.id.clone().unwrap_or_default(),
@@ -190,23 +198,55 @@ impl Vm {
         self.account(0, sz)?;
         match list_slot(self, acc) {
             Some(slot) => match slot {
-                Value::List(sl) => sl.ids.push(text),
-                other => *other = Value::List(SelList::from_ids(vec![text])),
+                Value::List(sl) if note.is_empty() => sl.ids.push(text),
+                // the first row with a note: the matches so far had none
+                Value::List(sl) => {
+                    let mut ids = std::mem::take(&mut sl.ids);
+                    let mut rows: Vec<RowNotes> = vec![Vec::new(); ids.len()];
+                    ids.push(text);
+                    rows.push(note);
+                    *slot = Value::Noted(Arc::new(Notes { one: false, col: false, rows }), Box::new(Value::List(SelList::from_ids(ids))));
+                }
+                Value::Noted(n, inner) => {
+                    if let Value::List(sl) = &mut **inner {
+                        sl.ids.push(text);
+                    }
+                    Arc::make_mut(n).rows.push(note);
+                }
+                other => {
+                    *other = if note.is_empty() {
+                        Value::List(SelList::from_ids(vec![text]))
+                    } else {
+                        Value::Noted(Arc::new(Notes { one: false, col: false, rows: vec![note] }), Box::new(Value::List(SelList::from_ids(vec![text]))))
+                    }
+                }
             },
             None => return Err(internal("the matches of a loop are held in a hidden variable")),
         }
         Ok(())
     }
 
-    fn entries(&mut self, acc: Loc) -> Vec<Vec<String>> {
-        let raw: Vec<String> = match list_slot(self, acc) {
-            Some(Value::List(sl)) => std::mem::take(&mut sl.ids),
-            _ => Vec::new(),
+    /// The matches of `acc` taken out of it: each entry (the element and its sort keys) with its row's notes (empty for none).
+    fn entries(&mut self, acc: Loc) -> Vec<(Vec<String>, RowNotes)> {
+        let (raw, notes): (Vec<String>, Vec<RowNotes>) = match list_slot(self, acc) {
+            Some(Value::List(sl)) => (std::mem::take(&mut sl.ids), Vec::new()),
+            Some(Value::Noted(n, inner)) => {
+                let rows = std::mem::take(&mut Arc::make_mut(n).rows);
+                match &mut **inner {
+                    Value::List(sl) => (std::mem::take(&mut sl.ids), rows),
+                    _ => (Vec::new(), Vec::new()),
+                }
+            }
+            _ => (Vec::new(), Vec::new()),
         };
+        let mut notes = notes.into_iter();
         raw.iter()
-            .map(|t| match text::json::parse(t) {
-                Ok(Json::Arr(items)) => items.into_iter().map(|j| if let Json::Str(s) = j { s } else { String::new() }).collect(),
-                _ => Vec::new(),
+            .map(|t| {
+                let e: Vec<String> = match text::json::parse(t) {
+                    Ok(Json::Arr(items)) => items.into_iter().map(|j| if let Json::Str(s) = j { s } else { String::new() }).collect(),
+                    _ => Vec::new(),
+                };
+                (e, notes.next().unwrap_or_default())
             })
             .collect()
     }
@@ -215,7 +255,7 @@ impl Vm {
     pub(crate) fn each_sort(&mut self, acc: Loc, tmp: Loc, desc: u32, natural: u32) -> R<()> {
         let mut rows = self.entries(acc);
         let mut err: Option<Raise> = None;
-        rows.sort_by(|a, b| {
+        rows.sort_by(|(a, _), (b, _)| {
             for i in 1..a.len().min(b.len()) {
                 // a key written `natural` compares its text with digit runs by value; an empty one still comes first
                 let o = if natural & (1 << (i - 1)) != 0 && !a[i].is_empty() && !b[i].is_empty() {
@@ -239,15 +279,20 @@ impl Vm {
         if let Some(e) = err {
             return Err(e);
         }
-        let ids: Vec<String> = rows.into_iter().filter_map(|r| r.into_iter().next()).collect();
-        self.set_loc(tmp, Value::List(SelList::from_ids(ids)))
+        // (an entry without an element is dropped, with its notes)
+        let (ids, notes): (Vec<String>, Vec<RowNotes>) = rows.into_iter().filter_map(|(r, n)| r.into_iter().next().map(|e| (e, n))).unzip();
+        let list = Value::List(SelList::from_ids(ids));
+        if notes.iter().all(|n| n.is_empty()) {
+            return self.set_loc(tmp, list);
+        }
+        self.set_loc(tmp, Value::Noted(Arc::new(Notes { one: false, col: false, rows: notes }), Box::new(list)))
     }
 
     /// `EachToList`: the matches of `acc` as a list value (the ids of a file's rows, or the elements).
     pub(crate) fn each_to_list(&mut self, acc: Loc) -> R<Value> {
         let rows = self.entries(acc);
         let mut items: Vec<Json> = Vec::new();
-        for r in rows {
+        for (r, _) in rows {
             let Some(e) = r.into_iter().next() else { continue };
             items.push(match e.strip_prefix('\u{0}') {
                 Some(enc) => match Vm::pair_value(enc) {

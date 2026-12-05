@@ -230,6 +230,15 @@ impl Ck<'_> {
                 pr = pr.fix(f);
             }
             self.out.push(pr);
+        } else if let Some(n) = spec.name.as_deref() {
+            // T3: a pattern that holds `am` outside double quotes meant text and a month before `am` was a token
+            if !matches!(fam, Family::Text | Family::Boolean) && !basic_vm::format::is_known_format(n) && basic_vm::format::user_tokens(n).iter().any(|t| matches!(t, basic_vm::format::Tk::AmPm)) {
+                self.out.push(
+                    Problem::err("pattern.am", at, format!("{:?} holds am, which writes the AM or PM marker now (and makes hh and h a 12-hour clock); to write the letters as text put them in double quotes, \"am\"", n))
+                        .fix("write \"am\" in double quotes to keep the letters as text".to_string())
+                        .warn(),
+                );
+            }
         }
     }
 

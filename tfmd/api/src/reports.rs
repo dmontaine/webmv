@@ -174,7 +174,18 @@ pub fn check_report(ctx: &mut Ctx) -> ApiResult<Response> {
         Err(m) => {
             return Ok(Response::new(200).json(jx::obj(vec![("kind", jx::s("report")), ("ok", Json::Bool(false)), ("problems", Json::Arr(vec![jx::obj(vec![("code", jx::s("report.invalid")), ("at", Json::Arr(vec![])), ("where", jx::s("the report")), ("message", jx::s(&m)), ("fix", Json::Null), ("warning", Json::Bool(false))])]))]).to_text()));
         }
-        Ok(rep) => report::check(&rep, &report::CheckEnv { st: &st, saved: &lookup, saved_names: &names }),
+        Ok(rep) => {
+            // an unknown member anywhere in the definition (a misspelt `currency_dispaly`) is refused, as the deploy check refuses it
+            let text = raw.to_text();
+            let (_, shape) = studio::formats::validate("report", "report", &text);
+            let mut v: Vec<report::Problem> = shape
+                .into_iter()
+                .filter(|d| d.code == "format.unknown_key")
+                .map(|d| report::Problem { code: d.code, at: Vec::new(), message: format!("line {}, column {}: {}", d.line, d.column, d.message), fix: d.fix, warning: false })
+                .collect();
+            v.extend(report::check(&rep, &report::CheckEnv { st: &st, saved: &lookup, saved_names: &names }));
+            v
+        }
     };
     let ok = !problems.iter().any(|p| !p.warning);
     let list: Vec<Json> = problems
@@ -376,7 +387,7 @@ fn asked_locale(ctx: &Ctx, job: &Job) -> ApiResult<Option<String>> {
                 return Err(ApiError::new(422, "report.invalid", "The locale is a BCP 47 tag of letters, digits and hyphens, at most 35 characters, such as en-US or de-CH. Send one of that form.").with("locale", jx::s(&shown)));
             }
             if locales::resolve(t).is_err() {
-                return Err(ApiError::new(422, "report.invalid", format!("WebMV has no table for the locale {}. The nearest are {}.", shown, locales::nearest(t).join(", "))).with("locale", jx::s(&shown)));
+                return Err(ApiError::new(422, "locale.unknown", format!("WebMV has no table for the locale {}. The nearest are {}.", shown, locales::nearest(t).join(", "))).with("locale", jx::s(&shown)));
             }
             return Ok(Some(t.clone()));
         }

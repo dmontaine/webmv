@@ -144,7 +144,7 @@ pub fn render(doc: &Doc) -> String {
     css.push_str(&format!("@page {{ size: {}; margin: {}mm;\n{}}}\n", size_css(&doc.page), doc.page.margin, boxes));
     css.push_str("body{font:10pt/1.35 system-ui,sans-serif;margin:0;color:#000;background:#fff}\n");
     css.push_str("table.page{width:100%;border-collapse:collapse}table.page>*>tr>td{padding:0}\n");
-    css.push_str(".row{display:flex;gap:.6em;break-inside:avoid}.c{box-sizing:border-box;overflow-wrap:anywhere;min-width:0}\n");
+    css.push_str(".row{display:flex;gap:.6em;break-inside:avoid}.c{box-sizing:border-box;overflow-wrap:anywhere;min-width:0;white-space:pre-line}\n");
     css.push_str(".left{text-align:left}.right{text-align:right}.center{text-align:center}.b{font-weight:bold}.i{font-style:italic}.bd{border:1px solid #000;padding:0 .3em}\n");
     css.push_str("hr{border:0;border-top:1px solid #000;margin:.25em 0}.np{break-before:page}.nested-detail,.nested-header,.nested-footer{padding-left:1.5em}\n");
     css.push_str(".notes{font:9pt sans-serif;color:#555;margin:.5em 0}@media print{.notes{display:none}}\n");

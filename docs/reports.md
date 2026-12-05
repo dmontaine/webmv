@@ -717,12 +717,27 @@ rather than the locale's own. `wmv project check` trial-formats every format in 
 a locale with no currency of its own needs a code, a percent takes no currency, a code CLDR does not know is refused.
 
 **Totals over mixed currencies.** A total of a column whose currency field holds more than one code in the rows summed is written as one
-line per code, in code order, each in the code form (`EUR 1,200.00` / `USD 300.00`; a row with no currency, or a text that is not a code,
-adds a line of the plain number). Over one currency it is one ordinary total. Any other aggregate over mixed currencies is the plain number.
+line per code, in code order, each in the code form (`EUR 1,200.00` / `USD 300.00`, a no-break space after the code), and never one symbol
+over mixed amounts. After the coded lines come the rows whose currency is EMPTY, summed as one plain line (`50.50`), and then each text that
+is not a code, summed per text and written `7.25 XYZ`, the texts in byte order. Over one currency (or all empty) it is one ordinary total.
+Any other aggregate over mixed currencies is the plain number. A break footer follows the same rule over the rows of its break.
 
-**Who sees a currency.** A reader who may not read the currency field (it is encrypted and they may not decrypt it) sees every amount as
-a plain number with the field's own places, and a mixed total as ONE plain total with no codes. A scheduled report is written as its
+**A group's money column.** A money field of a group whose currency field is a column of the SAME group follows each row's own
+currency (`€10.00`, `$20.00`); one whose currency field is a single-valued field of the record follows the record's. The query
+need not return the currency column - `LIST ENCO ELINES.ELAMT` is enough: the run reads `ELINES.ELCUR` beside it (the same rights apply to
+it), and a total over the rows is the mixed-currency rule above.
+
+**Who sees a currency.** A person who MAY read the currency field (a currency field that is encrypted is read by someone with the
+decrypt right on it) sees each amount in its own currency - `BHD 1,234.500` with BHD's three places, in the code form where the
+locale has no symbol. A reader who may not (the field is encrypted and they may not decrypt it, a field right or an app narrows it away) sees every amount as
+a plain number with the field's own places, no symbol, no code, no text, and a mixed total as ONE plain total with no codes. A scheduled report is written as its
 run-as identity, so the people who read it see what that identity sees - the rule of [Rights and masking](#rights-and-masking), unchanged.
+
+**What `report check` and `wmv project check` say.** A misspelt member anywhere in a report definition (`currency_dispaly`) is refused,
+naming it (`format.unknown_key`), by `POST .../check` with `"kind": "report"`, by `wmv project check` and by a deploy. A date or time pattern
+that holds the letters `am` (`'h:mi am'`) gets the WARNING `pattern.am` - `am` now writes the AM or PM marker and makes `hh` and `h` a 12-hour
+clock; put the letters in double quotes (`'dd "am" mmmm'`) to keep them as text. A warning leaves `ok` true and the exit status 0; it goes away
+on 1 June 2027. A run body's `locale` that is well formed but has no table is `422 locale.unknown`.
 
 ## Rights and masking
 

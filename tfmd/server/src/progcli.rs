@@ -944,8 +944,12 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
                     Job { id: format!("run.{}", id), program: id.clone(), args: a.opts.get("arg").cloned().unwrap_or_default(), owner: user.to_string(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: now, next: None, last_run: None }
                 }
             };
+            let mut user_locale = None;
             let principal = match sys.user(&job.owner) {
-                Ok(Some(u)) => sys.principal(&u, &db_name, None, false),
+                Ok(Some(u)) => {
+                    user_locale = u.locale.clone();
+                    sys.principal(&u, &db_name, None, false)
+                }
                 _ => None,
             };
             let Some(p) = principal else { return fail("job", &format!("{} has no standing in {}", job.owner, db_name)) };
@@ -954,7 +958,7 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
             let denied = encrypted_files(&d);
             let r = jobs::execute(
                 &job,
-                jobs::Exec { db: &d, registry: &reg, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: st.tz.offset_at((now / 1000) as i64), client: "local", cancel: None, trigger: "manual (command line)" },
+                jobs::Exec { db: &d, registry: &reg, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: st.tz.offset_at((now / 1000) as i64), client: "local", cancel: None, trigger: "manual (command line)", user_locale },
                 job.next,
             );
             match r {

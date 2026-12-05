@@ -71,13 +71,27 @@ impl CatalogView for catalog::Catalog {
             let n = money.len();
             for f in def.fields.iter().filter(|f| f.pos >= 1 && !f.is_virtual() && (f.pos as usize) <= n) {
                 if let Some(c) = &f.currency {
-                    money[f.pos as usize - 1] = Some(MoneySpec { code: Some(c.clone()), from: None });
-                } else if let Some(cf) = f.currency_field.as_deref().and_then(|n| def.field(n)).filter(|g| g.pos >= 1 && g.shape == catalog::model::Shape::Single && g.group.is_none() && !m.is_encrypted(g.pos)) {
-                    money[f.pos as usize - 1] = Some(MoneySpec { code: None, from: Some(cf.pos as usize - 1) });
+                    money[f.pos as usize - 1] = Some(MoneySpec { code: Some(c.clone()), from: None, row_from: None });
+                } else if let Some(cf) = f.currency_field.as_deref().and_then(|n| def.field(n)).filter(|g| g.pos >= 1 && !g.is_virtual()) {
+                    // an encrypted currency field is not read here (no oracle on its content): the amount is the plain number (section 9)
+                    let readable = !m.is_encrypted(cf.pos);
+                    let same_group = f.group.is_some() && cf.group.as_deref().zip(f.group.as_deref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+                    if same_group {
+                        money[f.pos as usize - 1] = Some(MoneySpec { code: None, from: None, row_from: if readable { Some(cf.pos as usize - 1) } else { None } });
+                    } else if cf.shape == catalog::model::Shape::Single && cf.group.is_none() {
+                        money[f.pos as usize - 1] = Some(MoneySpec { code: None, from: if readable { Some(cf.pos as usize - 1) } else { None }, row_from: None });
+                    }
                 }
             }
         }
-        Some(FileInfo { name: m.row.name.clone(), keyspace: m.row.ks, fields, shapes, computed, folds, money })
+        let nfields = fields.len();
+        let mut encrypted: Vec<bool> = vec![false; nfields];
+        if let Some(def) = &m.def {
+            for f in def.fields.iter().filter(|f| f.pos >= 1 && (f.pos as usize) <= nfields) {
+                encrypted[f.pos as usize - 1] = m.is_encrypted(f.pos);
+            }
+        }
+        Some(FileInfo { name: m.row.name.clone(), keyspace: m.row.ks, fields, shapes, computed, folds, money, encrypted })
     }
 
     fn partner_ref(&self, file: &str, name: &str, id: &str, record: &str) -> Option<Result<PartnerRef, String>> {

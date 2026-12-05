@@ -2758,6 +2758,21 @@ impl Gen {
                 self.emit(Instr::Extract(args.len() as u8));
             }
             // `order.lines[2]`, `parts..x[1]`: the element at a position of a list or of a group's rows
+            // `order.lines[i]`: one row of a group, read without building the others (the run falls back to the plain two steps when the
+            // value is not a record's group)
+            Expr::Substr(b, args, _)
+                if args.len() == 1
+                    && self.in_where == 0
+                    && matches!(&**b, Expr::Dot(_, _, None, _))
+                    && b.dotted_name().is_none_or(|dn| !self.equates.contains_key(&dn)) =>
+            {
+                let Expr::Dot(base, name, _, _) = &**b else { return };
+                self.expr(base);
+                self.push_str(name);
+                self.expr(&args[0]);
+                let f = self.konst("$dot.idx");
+                self.emit(Instr::Func(f, 3));
+            }
             Expr::Substr(b, args, _) if args.len() == 1 && (matches!(&**b, Expr::Dot(..) | Expr::Member(..) | Expr::Substr(..) | Expr::Coll(..)) || self.is_list_var(b)) => {
                 self.expr(b);
                 self.expr(&args[0]);

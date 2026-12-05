@@ -121,6 +121,27 @@ fn json_text(j: &Json) -> String {
     }
 }
 
+/// The notes of one row of a group: each money member (of `ms`, the group's members) and the currency THIS row was read with.  `cell(j)`
+/// is the value of the row in member `j` of `ms`.
+fn row_notes_of(info: &FileInfo, ms: &[usize], text_: &str, cell: &dyn Fn(usize) -> String) -> RowNotes {
+    let mut row_notes: RowNotes = Vec::new();
+    for i in ms.iter() {
+        let (Some(spec), FieldType::Number { scale }) = (info.money_of(*i), info.fields[*i].ty) else { continue };
+        let cur = match (&spec.code, spec.row_from, spec.from) {
+            (Some(c), _, _) => crate::format::MoneyCur::Code(c.clone()),
+            (None, Some(at), _) => match ms.iter().position(|m| *m == at) {
+                Some(j) => crate::format::MoneyCur::of_text(&cell(j)),
+                None => continue,
+            },
+            (None, None, Some(at)) => crate::format::MoneyCur::of_text(field_text(text_, at)),
+            // money whose currency this run may not read (an encrypted currency field): the plain number, grouped
+            _ => crate::format::MoneyCur::Plain,
+        };
+        row_notes.push((info.fields[*i].name.clone(), scale, Arc::new(cur)));
+    }
+    row_notes
+}
+
 fn wrong_kind(name: &str, what: &str) -> Raise {
     Raise::new("value.wrong_kind", format!("`.{}` reads the data a value holds, and {} holds none: a function of a value is written `..{}`", name, what, name))
 }
@@ -133,10 +154,33 @@ fn row_no_member(name: &str, kv: &[(String, Json)]) -> Raise {
 }
 
 impl Vm {
+    /// Element `at` of a group, a column or a loop that carries `notes`, as the value it is: a row keeps its own notes; an element of a
+    /// money column is a money value in its own row's currency.  Without a note for it, the plain element.
+    pub(crate) fn element_of(&self, notes: &Arc<Notes>, at: usize, v: Value) -> Value {
+        let Some(row) = notes.rows.get(at).filter(|r| !r.is_empty()) else { return v };
+        match &v {
+            Value::Tag(TagKind::Json, _) if !notes.col => Value::Noted(Arc::new(Notes { one: true, col: false, rows: vec![row.clone()] }), Box::new(v)),
+            Value::Str(n) if notes.col && !n.is_empty() => self.row_money_value(Some(row), &row[0].0, n),
+            _ => v,
+        }
+    }
+
     /// The shape (member names in the catalog's spelling, and the file each ref member points at) of the group rows `kv` is one
     /// of: a row read out of a group keeps its members.  None for a collection of the program's own.
     fn row_shape_of(&self, kv: &[(String, Json)]) -> Option<&Vec<(String, Option<String>)>> {
         self.row_shapes.iter().find(|s| s.len() == kv.len() && s.iter().zip(kv.iter()).all(|(a, (k, _))| a.0 == *k))
+    }
+
+    /// Member `name` (the catalog's spelling) of a group row as the value it is: a money member carries the currency its own row was
+    /// read with - the note the row's read made, held WITH the value read (`Value::Noted`), never in a table of the run - so nothing
+    /// another record or file read can change it (names table M11, section 9).
+    fn row_money_value(&self, notes: Option<&RowNotes>, name: &str, n: &str) -> Value {
+        let plain = || crate::enhance::from_json(&Json::Str(n.to_string()));
+        let Some((_, scale, cur)) = notes.and_then(|r| r.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(name))) else { return plain() };
+        if text::Decimal::parse(n).is_err() {
+            return plain();
+        }
+        Value::Tag(TagKind::Money(*scale, cur.clone()), n.to_string())
     }
 
     /// `x.name` inside a `where`: as `dot_get`, but text of a case-blind or natural field keeps its collation.
@@ -160,6 +204,24 @@ impl Vm {
     /// `x.name`: the data `x` holds.
     pub(crate) fn dot_get(&mut self, base: &Value, name: &str) -> R<Value> {
         match base {
+            // a row read with its notes: its money members follow the row's own currency; a group's column is plain numbers
+            Value::Noted(n, inner) if n.one => self.dot_get_in(inner, name, n.rows.first()),
+            // a group's column of a money member: each element is money in its own row's currency
+            Value::Noted(n, inner) if !n.col => {
+                let column = self.dot_get_in(inner, name, None)?;
+                let rows: Vec<RowNotes> = n.rows.iter().map(|r| r.iter().filter(|(k, _, _)| k.eq_ignore_ascii_case(name)).cloned().collect()).collect();
+                if rows.iter().all(|r| r.is_empty()) {
+                    return Ok(column);
+                }
+                Ok(Value::Noted(Arc::new(Notes { one: false, col: true, rows }), Box::new(column)))
+            }
+            Value::Noted(_, inner) => self.dot_get_in(inner, name, None),
+            other => self.dot_get_in(other, name, None),
+        }
+    }
+
+    fn dot_get_in(&mut self, base: &Value, name: &str, notes: Option<&RowNotes>) -> R<Value> {
+        match base {
             Value::Unassigned => Err(Raise::unassigned("")),
             Value::Record(meta, text_) => self.rec_get(meta, text_, name),
             Value::Ref(file, id) => {
@@ -169,7 +231,8 @@ impl Vm {
                     Ok(Some(b)) => {
                         let t = Vm::bytes_to_text(b)?;
                         let meta = Arc::new(RecMeta { info, id: Some(id.clone()), etag: Some(etag_of(&t)) });
-                        self.rec_get(&meta, &t, name)
+                        let shown = meta.info.shield(&t);
+                        self.rec_get(&meta, &shown, name)
                     }
                     Ok(None) => Err(Raise::new("record.missing", format!("the ref points at {} {}, which is not in the file", file, id))),
                     Err(e) => Err(Raise::new("sys.file.error", e.to_string())),
@@ -185,6 +248,7 @@ impl Vm {
                             return match at {
                                 Some(i) => Ok(match (&shape[i].1, &v[i].1) {
                                     (Some(file), Json::Str(id)) if !id.is_empty() => Value::Ref(file.clone(), id.clone()),
+                                    (_, Json::Str(n)) if !n.is_empty() => self.row_money_value(notes, &v[i].0, n),
                                     _ => crate::enhance::from_json(&v[i].1),
                                 }),
                                 None => Err(row_no_member(name, v)),
@@ -240,8 +304,15 @@ impl Vm {
                 Ok(self.typed_read(ty, t))
             }
             Slot::Field(i) => {
-                let x = field_text(text_, i).to_string();
+                let mut x = field_text(text_, i).to_string();
                 let sh = info.shape(i);
+                if info.is_encrypted(i) {
+                    // no field key is held here (the command line): the mask, never the sealed token (DF-4)
+                    x = info.masked_member(text_, i);
+                    if !sh.list && !x.is_empty() {
+                        return Ok(Value::Str(x));
+                    }
+                }
                 if sh.list {
                     let items: Vec<Json> = if x.is_empty() { Vec::new() } else { x.split(VM).map(|v| Json::Str(v.to_string())).collect() };
                     return Ok(Value::Tag(TagKind::Json, Json::Arr(items).to_text()));
@@ -260,9 +331,7 @@ impl Vm {
                         (None, Some(at)) => crate::format::MoneyCur::of_text(field_text(text_, at)),
                         _ => crate::format::MoneyCur::Plain,
                     };
-                    if let Some(id) = cur_intern(&cur) {
-                        return Ok(Value::Tag(TagKind::Money(*scale, id), n.clone()));
-                    }
+                    return Ok(Value::Tag(TagKind::Money(*scale, Arc::new(cur)), n.clone()));
                 }
                 Ok(v)
             }
@@ -271,7 +340,7 @@ impl Vm {
                 let cols: Vec<Vec<String>> = ms
                     .iter()
                     .map(|i| {
-                        let x = field_text(text_, *i);
+                        let x = if info.is_encrypted(*i) { info.masked_member(text_, *i) } else { field_text(text_, *i).to_string() };
                         if x.is_empty() { Vec::new() } else { x.split(VM).map(|s| s.to_string()).collect() }
                     })
                     .collect();
@@ -288,14 +357,24 @@ impl Vm {
                 if !self.row_shapes.contains(&shape) {
                     self.row_shapes.push(shape);
                 }
+                let mut all_notes: Vec<RowNotes> = Vec::with_capacity(n);
                 let rows: Vec<Json> = (0..n)
                     .map(|r| {
                         let mut kv: Vec<(String, Json)> = ms.iter().enumerate().map(|(k, i)| (info.fields[*i].name.clone(), Json::Str(cols[k].get(r).cloned().unwrap_or_default()))).collect();
                         kv.extend(extra.iter().map(|(n, v)| (n.clone(), Json::Str(v.get(r).cloned().unwrap_or_default()))));
+                        // the money members of the row (M11) carry the currency THIS row was read with: its own row's currency member, the
+                        // record's currency field, or the catalog's code - decided here for this record (a currency field this person may
+                        // not read has no spec, so the amount stays plain).  The decision travels WITH the value as its notes - never in
+                        // the row's text or members, never in a table of the run - so nothing is shared between records or files.
+                        all_notes.push(row_notes_of(info, &ms, text_, &|j| cols[j].get(r).cloned().unwrap_or_default()));
                         Json::Obj(kv)
                     })
                     .collect();
-                Ok(Value::Tag(TagKind::Json, Json::Arr(rows).to_text()))
+                let list = Value::Tag(TagKind::Json, Json::Arr(rows).to_text());
+                if all_notes.iter().all(|r| r.is_empty()) {
+                    return Ok(list);
+                }
+                Ok(Value::Noted(Arc::new(Notes { one: false, col: false, rows: all_notes }), Box::new(list)))
             }
         }
     }
@@ -349,7 +428,7 @@ impl Vm {
                         let mut cols: Vec<Vec<String>> = vec![Vec::new(); ms.len()];
                         for r in &rows {
                             let Json::Obj(kv) = r else { return Err(Raise::new("value.wrong_kind", format!("a row of {} is a collection of its columns", g))) };
-                            for (k, _) in kv {
+                            for (k, _) in kv.iter() {
                                 if !ms.iter().any(|i| info.fields[*i].name.eq_ignore_ascii_case(k)) {
                                     let hint = nearest(k, ms.iter().map(|i| info.fields[*i].name.as_str())).map(|n| format!(" (did you mean {}?)", n)).unwrap_or_default();
                                     return Err(Raise::new("field.unknown", format!("{} has no column {}{}", g, k, hint)));
@@ -408,9 +487,51 @@ impl Vm {
         }
     }
 
+    /// `record.group[i]`: one row of a record's group, read without building the others - so a pass over a group by index costs the row
+    /// read (a few scans of the stored text), not a rebuild and a parse of the whole group each time.  Anything else (a ref, a
+    /// collection, a group with row formulas) is the two steps: `dot_get`, then `idx_get`.
+    pub(crate) fn dot_idx(&mut self, base: &Value, name: &str, i: &Value) -> R<Value> {
+        if let Value::Record(meta, text_) = base {
+            let info = &meta.info;
+            if let Ok(Slot::Group(g)) = resolve(info, name) {
+                if !info.computed.iter().any(|(_, cg, _)| cg.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&g))) {
+                    let pos = self.to_i(i)?;
+                    let ms = members(info, &g);
+                    let texts: Vec<String> = ms.iter().map(|m| if info.is_encrypted(*m) { info.masked_member(text_, *m) } else { field_text(text_, *m).to_string() }).collect();
+                    let count = |t: &str| if t.is_empty() { 0 } else { t.bytes().filter(|b| *b == VM as u8).count() + 1 };
+                    let n = texts.iter().map(|t| count(t)).max().unwrap_or(0);
+                    if pos < 1 || pos as usize > n {
+                        return Err(Raise::new("collection.no_element", format!("there is no element {} in the list (it has {}; positions start at 1)", pos, n)));
+                    }
+                    let r = pos as usize - 1;
+                    let cells: Vec<String> = texts.iter().map(|t| if t.is_empty() { String::new() } else { t.split(VM).nth(r).unwrap_or("").to_string() }).collect();
+                    let shape: Vec<(String, Option<String>)> = ms.iter().map(|m| (info.fields[*m].name.clone(), info.shape(*m).refto)).collect();
+                    if !self.row_shapes.contains(&shape) {
+                        self.row_shapes.push(shape);
+                    }
+                    let kv: Vec<(String, Json)> = ms.iter().zip(&cells).map(|(m, c)| (info.fields[*m].name.clone(), Json::Str(c.clone()))).collect();
+                    let row = Value::Tag(TagKind::Json, Json::Obj(kv).to_text());
+                    let notes = row_notes_of(info, &ms, text_, &|j| cells[j].clone());
+                    if notes.is_empty() {
+                        return Ok(row);
+                    }
+                    return Ok(Value::Noted(Arc::new(Notes { one: true, col: false, rows: vec![notes] }), Box::new(row)));
+                }
+            }
+        }
+        let v = self.dot_get(base, name)?;
+        self.idx_get(&v, i)
+    }
+
     /// `x[i]`: the element at a position of a list or of a group's rows (positions start at 1).
     pub(crate) fn idx_get(&mut self, base: &Value, i: &Value) -> R<Value> {
         let pos = self.to_i(i)?;
+        // a group read with its notes: the row at a position keeps the notes of its own row
+        let (base, notes) = match base {
+            Value::Noted(n, inner) if !n.one => (&**inner, Some(n.clone())),
+            Value::Noted(_, inner) => (&**inner, None),
+            other => (other, None),
+        };
         match base {
             Value::Tag(TagKind::Json, s) => {
                 let j = json::parse(s).map_err(|e| Raise::new("sys.json.invalid", format!("not valid JSON: {}", e)))?;
@@ -419,7 +540,11 @@ impl Vm {
                         if pos < 1 || pos as usize > v.len() {
                             return Err(Raise::new("collection.no_element", format!("there is no element {} in the list (it has {}; positions start at 1)", pos, v.len())));
                         }
-                        Ok(crate::enhance::from_json(&v.swap_remove(pos as usize - 1)))
+                        let one = crate::enhance::from_json(&v.swap_remove(pos as usize - 1));
+                        Ok(match &notes {
+                            Some(n) => self.element_of(n, pos as usize - 1, one),
+                            None => one,
+                        })
                     }
                     _ => Err(Raise::new("value.wrong_kind", "[n] takes a position in a list; a collection is read by its names: c.name")),
                 }
@@ -566,6 +691,7 @@ impl Vm {
                                 computed: Vec::new(),
                                 folds: idx.iter().map(|i| info.fold(*i)).collect(),
                                 money: Vec::new(),
+                                encrypted: idx.iter().map(|i| info.is_encrypted(*i)).collect(),
                             };
                             return Ok(Value::File(Arc::new(FileVar { name: gi.name.clone(), ks: gi.keyspace, info: Some(gi) })));
                         }
@@ -660,6 +786,13 @@ impl Vm {
             "add_days" => self.func("date.add", vec![a[0].clone(), a[1].clone()]),
             "days_between" => self.func("date.diff", vec![a[0].clone(), a[1].clone()]),
             "$idx" => self.idx_get(&a[0], &a[1]),
+            "$dot.idx" => match sv(&a[1]) {
+                Ok(n) => {
+                    let n = n.to_string();
+                    self.dot_idx(&a[0], &n, &a[2])
+                }
+                Err(e) => Err(e),
+            },
             "$idx.set" => self.idx_set(&a[0], &a[1], &a[2]),
             "$idx.remove" => self.idx_remove(&a[0], &a[1]),
             _ => return self.func_b2a(name, a),

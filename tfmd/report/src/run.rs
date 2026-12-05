@@ -78,14 +78,24 @@ pub fn run_locale(r: &Report, opts: &RunOpts) -> bf::Locale {
 
 /// The fields a run needs beside the query's columns: the currency field of each money column the data returns, and the currency
 /// field an element names (R4), when the query does not return them.  Names the file has; the run adds them as columns.
-fn missing_currency_fields(r: &Report, b: &Bound) -> Vec<String> {
+fn missing_currency_fields(r: &Report, b: &Bound) -> Vec<Vec<String>> {
     let mut want: Vec<String> = b.cols.iter().filter_map(|c| c.currency_field.clone()).collect();
     want.extend(r.elements().into_iter().filter_map(|(_, e)| e.opts.currency_field.clone()));
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<Vec<String>> = Vec::new();
     for n in want {
         let there = b.col(&n).is_some() || b.cols.iter().any(|c| c.field.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&n)));
-        if !there && b.file_fields.iter().any(|(f, _, _)| f.eq_ignore_ascii_case(&n)) && !out.iter().any(|o| o.eq_ignore_ascii_case(&n)) {
-            out.push(n);
+        if there {
+            continue;
+        }
+        // a column of a group is written GROUP.FIELD (a money column of the group names a column of the same group row)
+        if let Some((f, _, g)) = b.file_fields.iter().find(|(f, _, _)| f.eq_ignore_ascii_case(&n)) {
+            let path: Vec<String> = match g {
+                Some(g) => vec![g.clone(), f.clone()],
+                None => vec![f.clone()],
+            };
+            if !out.contains(&path) {
+                out.push(path);
+            }
         }
     }
     out
@@ -719,8 +729,8 @@ pub fn run(env: &RunEnv, r: &Report, saved: Option<&SavedQuery>, params: &Params
     if !extra.is_empty() {
         if let Json::Obj(members) = &mut tree {
             if let Some((_, Json::Arr(cols))) = members.iter_mut().find(|(k, _)| k == "columns") {
-                for n in &extra {
-                    cols.push(Json::Obj(vec![("expr".into(), Json::Obj(vec![("path".into(), Json::Arr(vec![Json::Str(n.clone())]))]))]));
+                for path in &extra {
+                    cols.push(Json::Obj(vec![("expr".into(), Json::Obj(vec![("path".into(), Json::Arr(path.iter().map(|s| Json::Str(s.clone())).collect()))]))]));
                 }
                 bound = bind(env.st, env.host, params, &tree).map_err(qerr)?;
             }

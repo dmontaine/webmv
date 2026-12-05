@@ -254,7 +254,18 @@ export async function formEditPage(main, db, app, formName, id) {
       const ro = !canSave || members.every((m) => !isEditable(m));
       mount(holder, h('table', {}, h('thead', {}, h('tr', {}, members.map((m) => h('th', {}, m.label || m.name)), ro ? null : h('th', {}, h('span', { class: 'sr' }, t('frm.group.remove'))))),
         h('tbody', {}, lines.map((line, i) => h('tr', {},
-          members.map((m) => h('td', {}, h('input', { type: 'text', value: line[m.key], disabled: ro || !isEditable(m), 'aria-label': t('frm.group.line_aria', { field: m.label || m.name, n: i + 1 }), oninput: (e) => { line[m.key] = e.target.value; setGroupLines(form, item.name, values, lines); changed(); } }))),
+          members.map((m) => {
+            // a money column of the group (names table M11): each row's amount in its own row's currency, or the record's
+            const money = isMoney(m) && controlKind(m) === 'number';
+            const cur = () => resolveCurrency(m, form, values, masked, line);
+            const inp = h('input', { type: 'text', value: line[m.key], disabled: ro || !isEditable(m), 'aria-label': t('frm.group.line_aria', { field: m.label || m.name, n: i + 1 }), oninput: (e) => { line[m.key] = money ? (parseMoney(e.target.value, pageLocale(), cur()) ?? e.target.value) : e.target.value; setGroupLines(form, item.name, values, lines); changed(); } });
+            if (money) {
+              const shown = () => moneyText(line[m.key], scaleOf(m), cur(), pageLocale()) ?? line[m.key];
+              inp.value = shown();
+              inp.addEventListener('blur', () => { inp.value = shown(); });
+            }
+            return h('td', {}, inp);
+          }),
           ro ? null : h('td', {}, button(t('pg.edit.sub_remove'), () => { lines.splice(i, 1); setGroupLines(form, item.name, values, lines); draw(); changed(); }, { class: 'small', 'aria-label': t('frm.group.remove_aria', { n: i + 1, group: item.name }) })))))),
       ro ? null : button(t('frm.group.add'), () => { lines.push({}); setGroupLines(form, item.name, values, lines); draw(); changed(); }, { class: 'small group-add', 'aria-label': t('frm.group.add_aria', { group: item.name }) }));
     };

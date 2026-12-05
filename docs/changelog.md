@@ -6,6 +6,26 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Locales and world currencies, part 3 (5 Dec 2026)
+
+**Fixed (security):** command-line BASIC (`wmv basic run`) wrote an encrypted field without its seal and read a sealed one as its raw `e2:`
+token - old: `e.ECUR = 'ZZZ'; write e` stored `ZZZ`; new: the field reads as `***` and a write that sets or changes it is refused
+(`record.encrypted`, naming the field, nothing written); a record written back as it was read keeps its seal. `wmv catalog check` counts a
+value stored unsealed by an earlier build as `unsealed` (never showing it); the catalog change `encrypt_fields` seals it.
+**Fixed:** a report over a query that names a group's money column but not its currency column (`LIST ENCO ELINES.ELAMT`) failed with
+`report.invalid` - it now reads `ELINES.ELCUR` beside it, each row in its own currency. **Fixed:** a mixed-currency total is one line per
+code in code order, then the plain line, then each non-code text - on a line of its own in the text, HTML and PDF forms too (old: the text
+form ran them together, `EUR 1,200.00 USD 300.00`). **Added:** `format.currency` is in `GET /api/v1/problems`. **Fixed:** a group's
+encrypted member sealed by the API as one token reads as `***` for every row on the command line (old: one `***` and empty rows), and a
+group money member with an encrypted currency is the grouped plain number there. **Faster:** `order.lines[i]` reads one row, not the
+whole group (4200 reads of a 4200-row group: about 22 s before, well under a second now). **Fixed:** BASIC's `format` of a group's money values gave plain numbers - old:
+`10.00`; new: `€10.00` in the row's currency; the studio's group rows and the record table follow. **Fixed:** the command line's money field
+whose currency field is encrypted formatted as `1234.50` - new: `1,234.50`. **Fixed:** `session.locale` in a job or a scheduled run is the
+run-as person's locale (it was always the system's). **Changed:** a report run's well-formed `locale` with no table - old: `422
+report.invalid`; new: `422 locale.unknown`. **Fixed:** `GET /api/v1/problems` lists `locale.unknown`. **Fixed:** `report check` refused
+nothing for a misspelt member (`currency_dispaly`); it now answers `format.unknown_key` naming it. **New:** the warning `pattern.am` in
+`report check` and `wmv project check` for a pattern that holds `am` (the warning of `wmv basic check`, for reports).
+
 ## Locales and world currencies, part 2 (4 Dec 2026)
 
 **New:** a number field can carry a currency (`wmv catalog currency FILE FIELD USD`, or `--field CUR` for the code each record holds; the

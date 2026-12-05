@@ -190,6 +190,7 @@ pub fn sv(v: &Value) -> R<&str> {
         Value::Str(s) | Value::Tag(_, s) | Value::Rec(s, _) | Value::Invalid(s) | Value::Record(_, s) => Ok(s),
         // a ref shows as the id it holds
         Value::Ref(_, id) => Ok(id),
+        Value::Noted(_, v) => sv(v),
         Value::Unassigned => Err(Raise::unassigned("")),
         _ => Err(Raise::data_type()),
     }
@@ -370,7 +371,7 @@ impl Vm {
     /// Remembers the main program's parameters (OUT values) as the program ends.
     fn capture_main(&mut self) {
         if let Some(f) = self.frames.first() {
-            self.main_out = f.prog.params.iter().map(|p| f.vars[p.slot as usize].clone()).collect();
+            self.main_out = f.prog.params.iter().map(|p| f.vars[p.slot as usize].clone().strip()).collect();
         }
     }
 
@@ -391,7 +392,12 @@ impl Vm {
     pub(crate) fn push(&mut self, v: Value) {
         self.fr().stack.push(v);
     }
+    /// The top of the stack as the plain value every operation sees (a group's read-time notes are dropped here).
     pub(crate) fn pop(&mut self) -> R<Value> {
+        self.pop_keep().map(Value::strip)
+    }
+    /// The top of the stack with its notes, for the few operations that read a member, an element or a loop of a group.
+    pub(crate) fn pop_keep(&mut self) -> R<Value> {
         self.fr().stack.pop().ok_or_else(|| internal("operand stack empty"))
     }
     pub(crate) fn pop_s(&mut self) -> R<String> {
@@ -908,7 +914,8 @@ impl Vm {
                 self.push(v);
             }
             Instr::Store(l) => {
-                let v = self.pop()?;
+                // a copy of a group or of a row (`r = order.lines[1]`) is the same read, so it keeps its notes
+                let v = self.pop_keep()?;
                 self.set_loc(*l, v)?;
             }
             Instr::LoadAt(c) => {
@@ -967,10 +974,15 @@ impl Vm {
             Instr::Func(n, argc) => {
                 let mut args = Vec::with_capacity(*argc as usize);
                 for _ in 0..*argc {
-                    args.push(self.pop()?);
+                    args.push(self.pop_keep()?);
                 }
                 args.reverse();
-                let r = self.func(&prog.consts[*n as usize], args)?;
+                // only the read of a member, an element or a loop of a group sees a value's notes; every other word gets it plain
+                let fname = &prog.consts[*n as usize];
+                if !matches!(fname.as_str(), "$dot" | "$dot.w" | "$idx" | "$dot.idx") {
+                    args = args.into_iter().map(Value::strip).collect();
+                }
+                let r = self.func(fname, args)?;
                 self.push(r);
             }
             Instr::Extract(n) => self.op_extract(*n as usize)?,
@@ -1157,7 +1169,12 @@ impl Vm {
             }
             Instr::ForEachInit(tmp) => {
                 let delim = self.pop_s()?;
-                let sval = self.pop()?;
+                let kept = self.pop_keep()?;
+                // a group read with its notes: each row of the loop keeps the notes of its own row
+                let (sval, notes) = match kept {
+                    Value::Noted(n, inner) if !n.one => (*inner, Some(n)),
+                    other => (other.strip(), None),
+                };
                 // a list value (`[a, b]`, `list(...)`): each element in turn, not the whole list once
                 if let Value::Tag(TagKind::Json, t) = &sval {
                     if let Ok(text::json::Json::Arr(_)) = text::json::parse(t) {
@@ -1165,7 +1182,11 @@ impl Vm {
                         // pairs_of gives position, element, position, element ...: keep the elements, marked so the
                         // loop turns each back into a value (a nested list stays a list)
                         let items: Vec<String> = all.into_iter().skip(1).step_by(2).map(|e| format!("\u{0}{}", e)).collect();
-                        self.set_loc(*tmp, Value::List(SelList::from_ids(items)))?;
+                        let list = Value::List(SelList::from_ids(items));
+                        self.set_loc(*tmp, match notes {
+                            Some(n) => Value::Noted(n, Box::new(list)),
+                            None => list,
+                        })?;
                         return Ok(Flow::Next);
                     }
                 }
@@ -1181,14 +1202,31 @@ impl Vm {
             }
             Instr::ForEachNext { var, tmp, end } => {
                 let mut l = self.get_loc(*tmp, true)?;
+                let mut row_note: Option<(Arc<Notes>, usize)> = None;
                 let next = match &mut l {
                     Value::List(sl) => sl.next_id(),
+                    Value::Noted(n, inner) => match &mut **inner {
+                        Value::List(sl) => {
+                            let at = sl.pos;
+                            let x = sl.next_id();
+                            row_note = Some((n.clone(), at));
+                            x
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 };
                 self.set_loc(*tmp, l)?;
                 match next {
                     Some(x) => match x.strip_prefix('\u{0}') {
-                        Some(enc) => self.set_loc(*var, Vm::pair_value(enc))?,
+                        Some(enc) => {
+                            let v = Vm::pair_value(enc);
+                            let v = match row_note {
+                                Some((n, at)) => self.element_of(&n, at, v),
+                                None => v,
+                            };
+                            self.set_loc(*var, v)?
+                        }
                         None => self.set_loc(*var, Value::Str(x))?,
                     },
                     None => self.fr().pc = *end as usize,

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TagKind {
     Date,
     Time,
@@ -18,8 +18,9 @@ pub enum TagKind {
     /// A decimal with a fixed scale.
     Dec(u8),
     /// A decimal read from a field the catalog shows as money (names table M10): its scale and the currency it resolved to for THIS
-    /// record (an index into [`cur_get`]'s table).  It is a `Dec` in every other respect; `format(x)` with no format named writes it as money.
-    Money(u8, u16),
+    /// record or row, held IN the value (no table, no limit).  It is a `Dec` in every other respect; `format(x)` with no format named
+    /// writes it as money.
+    Money(u8, Arc<crate::format::MoneyCur>),
     /// JSON text: a collection (`COLLECTION {...}`), a list (`LIST(...)`, `[...]`) or a parsed document.
     Json,
     /// The boolean constants `true` and `false` (text `1` / `0`; a collection holds them as JSON true / false).
@@ -32,7 +33,7 @@ pub enum TagKind {
 }
 
 impl TagKind {
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             TagKind::Fold(_) => "text",
             TagKind::Bool => "boolean",
@@ -43,40 +44,6 @@ impl TagKind {
             TagKind::Dec(_) | TagKind::Money(..) => "decimal",
             TagKind::Json => "json",
         }
-    }
-}
-
-/// The currencies a [`TagKind::Money`] value can carry: a code (`C` + the code) or the text of a field that is not a code (`T` + the
-/// text, which shows after the number).  A small table, interned once for the process, never more than [`CUR_TABLE_MAX`] entries: past
-/// that a value is a plain number (display only, never a stored value).
-static CUR_TABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-pub const CUR_TABLE_MAX: usize = 4096;
-
-/// The id of `cur` in the table (None for a plain number, or when the table is full).
-pub fn cur_intern(cur: &crate::format::MoneyCur) -> Option<u16> {
-    let key = match cur {
-        crate::format::MoneyCur::Plain => "P".to_string(),
-        crate::format::MoneyCur::Code(c) => format!("C{}", c),
-        crate::format::MoneyCur::Text(t) => format!("T{}", t),
-    };
-    let mut t = CUR_TABLE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(i) = t.iter().position(|x| *x == key) {
-        return Some(i as u16);
-    }
-    if t.len() >= CUR_TABLE_MAX {
-        return None;
-    }
-    t.push(key);
-    Some((t.len() - 1) as u16)
-}
-
-/// The currency an id of [`cur_intern`] stands for.
-pub fn cur_get(id: u16) -> crate::format::MoneyCur {
-    let t = CUR_TABLE.lock().unwrap_or_else(|e| e.into_inner());
-    match t.get(id as usize) {
-        Some(k) if k.starts_with('C') => crate::format::MoneyCur::Code(k[1..].to_string()),
-        Some(k) if k.starts_with('T') => crate::format::MoneyCur::Text(k[1..].to_string()),
-        _ => crate::format::MoneyCur::Plain,
     }
 }
 
@@ -131,6 +98,34 @@ pub enum Value {
     /// field.  It keeps its original text (`original(x)`), propagates through every operator and function, and
     /// matches no comparison.
     Invalid(String),
+    /// A group (or one row of it) with what its read decided besides its text: the currency each money member was read with.  It
+    /// lives only in a variable and between the few operations that read a member, an element or a loop of it; every other
+    /// operation sees the plain value (`Vm::pop` strips it), so it is never printed, joined, compared, walked or written.
+    Noted(Arc<Notes>, Box<Value>),
+}
+
+/// The currencies a group read decided, apart from the text of its rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notes {
+    /// True for one row, false for a group (its rows in order) or for a column.
+    pub one: bool,
+    /// True for a group's column read as a list: `rows[i]` is the note of element i (one member).
+    pub col: bool,
+    /// For each row (or element, or loop row): its money members.
+    pub rows: Vec<RowNotes>,
+}
+
+/// One row's notes: each money member's name (the catalog's spelling), its places and the currency THIS row was read with.
+pub type RowNotes = Vec<(String, u8, Arc<crate::format::MoneyCur>)>;
+
+impl Value {
+    /// The value without its notes.
+    pub fn strip(self) -> Value {
+        match self {
+            Value::Noted(_, v) => v.strip(),
+            other => other,
+        }
+    }
 }
 
 /// What a record value knows besides its text.
@@ -159,6 +154,7 @@ impl Value {
             Value::Str(s) | Value::Tag(_, s) | Value::Rec(s, _) | Value::Invalid(s) | Value::Record(_, s) => s.len() + 24,
             Value::Ref(f, i) => f.len() + i.len() + 24,
             Value::List(l) => 24 + l.ids.iter().map(|i| i.len() + 24).sum::<usize>(),
+            Value::Noted(n, v) => v.size() + n.rows.iter().map(|r| 24 + r.iter().map(|(a, _, _)| a.len() + 64).sum::<usize>()).sum::<usize>(),
             _ => 16,
         }
     }
@@ -168,6 +164,7 @@ impl Value {
             Value::Str(_) | Value::Tag(..) | Value::Rec(..) | Value::Record(..) | Value::Ref(..) | Value::Invalid(_) => 5,
             Value::File(_) | Value::Seq(..) => 6,
             Value::List(_) => 11,
+            Value::Noted(_, v) => v.type_code(),
         }
     }
 }
@@ -210,7 +207,13 @@ pub struct FileInfo {
     pub folds: Vec<u8>,
     /// How each number field the catalog shows as money is shown, by position (shorter than `fields` means "not money").
     pub money: Vec<Option<MoneySpec>>,
+    /// Which fields are encrypted, by position (shorter than `fields` means "not encrypted").  A run that holds no field key (the command
+    /// line) reads them as the mask and cannot set or change them (DF-4).
+    pub encrypted: Vec<bool>,
 }
+
+/// What an encrypted field reads as where no field key is held: the mask the API shows a reader without the decrypt right.
+pub const MASK: &str = "***";
 
 /// The currency a catalog field carries (names table M10, M11): a fixed code, or the position of the single-valued text field of the
 /// same record that holds it.
@@ -219,6 +222,9 @@ pub struct MoneySpec {
     pub code: Option<String>,
     /// The 0-based position of the currency field.
     pub from: Option<usize>,
+    /// For a column of a group: the 0-based position of the currency field when it is a column of the SAME group (each row follows
+    /// its own currency); `from` then names a single-valued field of the record, which every row follows.
+    pub row_from: Option<usize>,
 }
 
 /// How a field is laid out beyond its type.
@@ -243,6 +249,106 @@ impl FileInfo {
     /// The money a field shows as, when the catalog says so.
     pub fn money_of(&self, i: usize) -> Option<&MoneySpec> {
         self.money.get(i).and_then(|m| m.as_ref())
+    }
+    /// Is field `i` encrypted?
+    pub fn is_encrypted(&self, i: usize) -> bool {
+        self.encrypted.get(i).copied().unwrap_or(false)
+    }
+    /// Does the file have an encrypted field?
+    pub fn has_encrypted(&self) -> bool {
+        self.encrypted.iter().any(|e| *e)
+    }
+    /// What a field's stored text reads as with no key: each value that is there becomes the mask, each empty one stays empty.
+    pub fn masked_field(stored: &str) -> String {
+        stored.split('\u{1e}').map(|v| if v.is_empty() { "" } else { MASK }).collect::<Vec<_>>().join("\u{1e}")
+    }
+    /// What encrypted field `i` of the stored record `rec` reads as with no key: every value is the mask.  A member of a GROUP reads as
+    /// one mask for EACH ROW of its group (clarification 22) - the API seals a multi-valued field as one token, so the row count is the
+    /// group's other members' (the largest), never the token's.
+    pub fn masked_member(&self, rec: &str, i: usize) -> String {
+        let raw = text::darray::extract(rec, i as i64 + 1, 0, 0);
+        if raw.is_empty() {
+            return String::new();
+        }
+        let own = raw.split('\u{1e}').count();
+        let rows = match self.shape(i).group {
+            Some(g) => (0..self.fields.len())
+                .filter(|j| *j != i && !self.is_encrypted(*j) && self.shape(*j).group.is_some_and(|h| h.eq_ignore_ascii_case(&g)))
+                .map(|j| {
+                    let t = text::darray::extract(rec, j as i64 + 1, 0, 0);
+                    if t.is_empty() { 0 } else { t.split('\u{1e}').count() }
+                })
+                .max()
+                .unwrap_or(0)
+                .max(own),
+            None => own,
+        };
+        // (separate tokens that are already masks, or empty rows, keep their own count and their empty rows)
+        if own == rows || own > 1 {
+            return Self::masked_field(raw);
+        }
+        vec![MASK; rows].join("\u{1e}")
+    }
+    /// A record's stored text as a run without the field key sees it: every encrypted field is the mask (DF-4).
+    pub fn shield(&self, rec: &str) -> String {
+        if !self.has_encrypted() {
+            return rec.to_string();
+        }
+        let mut out = rec.to_string();
+        for (i, e) in self.encrypted.iter().enumerate() {
+            if !*e {
+                continue;
+            }
+            let x = text::darray::extract(&out, i as i64 + 1, 0, 0).to_string();
+            if x.is_empty() {
+                continue;
+            }
+            if let Ok(t) = text::darray::replace(&out, i as i64 + 1, 0, 0, &self.masked_member(&out, i)) {
+                out = t;
+            }
+        }
+        out
+    }
+    /// The encrypted fields of a record text a program wants to store: each one's new text, with the field emptied in `rec` so the
+    /// type checks of the other fields never meet the mask.
+    pub fn take_sealed(&self, rec: &mut String) -> Vec<(usize, String)> {
+        let mut held = Vec::new();
+        for (i, e) in self.encrypted.iter().enumerate() {
+            if !*e {
+                continue;
+            }
+            let x = text::darray::extract(rec, i as i64 + 1, 0, 0).to_string();
+            if x.is_empty() {
+                continue;
+            }
+            if let Ok(t) = text::darray::replace(rec, i as i64 + 1, 0, 0, "") {
+                *rec = t;
+            }
+            held.push((i, x));
+        }
+        held
+    }
+    /// The encrypted fields, held against the stored record `cur` (None: the record is new): a field left as it was read (the mask, or
+    /// the stored text itself) keeps its stored seal; one that is set or changed is refused naming it.  Returns the stored text of each
+    /// field to put back.
+    pub fn check_sealed(&self, held: &[(usize, String)], cur: Option<&str>) -> Result<Vec<(usize, String)>, String> {
+        let mut back = Vec::new();
+        for (i, e) in self.encrypted.iter().enumerate() {
+            if !*e {
+                continue;
+            }
+            let now = held.iter().find(|(h, _)| *h == i).map(|(_, x)| x.as_str()).unwrap_or("");
+            let was = cur.map(|c| text::darray::extract(c, i as i64 + 1, 0, 0).to_string()).unwrap_or_default();
+            if now == was || (!was.is_empty() && cur.is_some_and(|c| now == self.masked_member(c, i))) {
+                if !was.is_empty() {
+                    back.push((i, was));
+                }
+                continue;
+            }
+            let name = self.fields.get(i).map_or_else(|| format!("field {}", i + 1), |f| f.name.clone());
+            return Err(format!("{} of {} is an encrypted field and this run holds no key for it: command-line BASIC reads it as {} and cannot set or change it, so nothing was written (change it through the API as a person who may decrypt it)", name, self.name, MASK));
+        }
+        Ok(back)
     }
 }
 
@@ -290,7 +396,7 @@ pub struct SimpleCatalog {
 impl SimpleCatalog {
     pub fn add(&mut self, name: &str, fields: Vec<FieldInfo>) -> u32 {
         let ks = limits::FIRST_FILE_NUMBER + self.files.len() as u32;
-        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes: Vec::new(), computed: Vec::new(), folds: Vec::new(), money: Vec::new() });
+        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes: Vec::new(), computed: Vec::new(), folds: Vec::new(), money: Vec::new(), encrypted: Vec::new() });
         ks
     }
 }
@@ -299,7 +405,7 @@ impl SimpleCatalog {
     /// A file whose fields also have shapes (lists, groups, refs): `shapes` by field position.
     pub fn add_shaped(&mut self, name: &str, fields: Vec<FieldInfo>, shapes: Vec<FieldShape>) -> u32 {
         let ks = limits::FIRST_FILE_NUMBER + self.files.len() as u32;
-        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes, computed: Vec::new(), folds: Vec::new(), money: Vec::new() });
+        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes, computed: Vec::new(), folds: Vec::new(), money: Vec::new(), encrypted: Vec::new() });
         ks
     }
 }

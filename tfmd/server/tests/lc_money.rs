@@ -168,12 +168,22 @@ fn a_report_follows_the_runs_locale_the_definitions_and_a_cookie_sessions_never_
     for body in [
         format!(r#"{{"locale":"{}"}}"#, "a".repeat(36)),
         r#"{"locale":"en_US"}"#.to_string(),
-        r#"{"locale":"en-US-u-nu-thai"}"#.to_string(),
-        r#"{"locale":"xx-QQ"}"#.to_string(),
+        r#"{"locale":"en US"}"#.to_string(),
         r#"{"locale":""}"#.to_string(),
     ] {
         let r = fx.dev.post(&rp, &body);
         assert_eq!((r.status, r.code().as_str()), (422, "report.invalid"), "{} -> {}", body, r.text());
+    }
+    // a well-formed tag WebMV has no table for is `locale.unknown`, naming the tag and the nearest tags (LC-C 3)
+    for tag in ["xx-QQ", "en-US-u-nu-thai"] {
+        let r = fx.dev.post(&rp, &format!(r#"{{"locale":"{}"}}"#, tag));
+        assert_eq!((r.status, r.code().as_str()), (422, "locale.unknown"), "{}", r.text());
+        assert!(r.text().contains(tag) && r.text().contains("nearest"), "{}", r.text());
+    }
+    // the registry lists it (LC-C 1), with the catalog's code
+    let codes = fx.env.client().get("/api/v1/problems").text();
+    for c in ["locale.unknown", "catalog.currency_field"] {
+        assert!(codes.contains(&format!("\"{}\"", c)), "{} is not in the registry", c);
     }
     assert_eq!(fx.dev.post(&rp, r#"{"locale":5}"#).status, 400);
     // clarification 1: a person's cookie session follows their own locale; a token of the same person does not
