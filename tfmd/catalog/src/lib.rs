@@ -105,6 +105,8 @@ pub struct Catalog {
     /// it commits, after the live deployment's guard has had its say.
     pub(crate) sk_breaks: std::sync::Mutex<Vec<text::json::Json>>,
     pub(crate) sk_rule: std::sync::Mutex<Option<String>>,
+    /// Bumped by every installed state (DF-8, V2): a run's cached view of a file is as current as the generation it was taken at.
+    pub(crate) generation: std::sync::atomic::AtomicU64,
 }
 
 static NEXT_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -131,6 +133,7 @@ impl Catalog {
             same_key_max: std::sync::atomic::AtomicU64::new(limits::SAME_KEY_MEMBERS),
             sk_breaks: std::sync::Mutex::new(Vec::new()),
             sk_rule: std::sync::Mutex::new(None),
+            generation: std::sync::atomic::AtomicU64::new(1),
         });
         computed::register_scope(c.scope, db);
         c.install(st);
@@ -215,6 +218,12 @@ impl Catalog {
         Ok(self.state())
     }
 
+    /// The number of states installed so far in this process (DF-8, V2): it moves with every installed state, a change's included
+    /// (a change installs its state before its commit lands).  One process owns a database, so every change is seen by it.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn state(&self) -> Arc<State> {
         self.cell.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -253,6 +262,9 @@ impl Catalog {
             }
             std::mem::replace(&mut *cell, st.clone())
         };
+        // bumped AFTER the state is in place, and a reader takes the generation BEFORE the state it caches: a view can be tagged
+        // too old (dropped at the next check), never too new
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // Files that lost their definition (or went away) lose their hooks.
         for (name, m) in &old.files {
             if !st.files.contains_key(name) {
@@ -286,6 +298,10 @@ impl Catalog {
 /// True when changes to the file must be checked at commit.
 fn needs_trigger(st: &State, name: &str) -> bool {
     let Some(m) = st.files.get(name) else { return false };
+    // a file with an encrypted position: storage refuses plain text there (DF-8, B4)
+    if !m.row.encrypted.is_empty() {
+        return true;
+    }
     if m.def.as_ref().is_some_and(|d| d.fields.iter().any(|f| f.checked || f.is_stored_computed())) {
         return true;
     }
@@ -299,6 +315,48 @@ fn needs_trigger(st: &State, name: &str) -> bool {
         return true;
     }
     st.reverse_of(name).iter().any(|r| st.field_of(&r.file, r.field_id).is_some_and(|f| f.checked))
+}
+
+/// The storage backstop (DF-8, B1, B2, B5): the text a commit will store at each encrypted position of a record must be what is
+/// stored now (byte for byte), empty, or a seal that opens for this file, position and record - else the whole transaction is
+/// refused, whatever view the writer had.  Judged after the trigger's own rewrites (the text the commit stores), once the record's
+/// lock is won (the live text is read, never the transaction's snapshot).
+fn judge_encrypted(st: &State, s: &mut Session, meta: &FileMeta, ch: &Change) -> txn::Result<()> {
+    // the text the commit will store: the transaction's pending value after the rewrites above
+    let Some(fin) = s.read(ch.ks, &ch.id)? else { return Ok(()) };
+    let live = s.read_committed(ch.ks, &ch.id)?;
+    let first = s.read_first(ch.ks, &ch.id)?;
+    let candidates = txn::id_candidates(ch.ks, &ch.id);
+    for pos in meta.row.encrypted.iter().copied() {
+        let now = rec::field_slice(&fin, pos);
+        let stored_now = live.as_deref().map_or(&[][..], |l| rec::field_slice(l, pos));
+        // B2: the value this transaction read first is not what is stored now (an encryption or a re-seal came in between)
+        let was = first.as_deref().map_or(&[][..], |f| rec::field_slice(f, pos));
+        if was != stored_now {
+            return Err(TxnError::Conflict { file: meta.row.name.clone(), id: String::from_utf8_lossy(&ch.id).into_owned() });
+        }
+        // B1: as stored, empty, or a seal that opens
+        if now == stored_now {
+            continue;
+        }
+        let refused = || TxnError::Encrypted { file: meta.row.name.clone(), pos };
+        // a keyless process (the in-memory harness) passes only what is byte-identical
+        let Some(keys) = st.keys.0.as_ref() else { return Err(refused()) };
+        if now.is_empty() {
+            continue;
+        }
+        // B5: a prefix, no mark inside (a seal is one token), and it OPENS (the shape of e1, a short body, a bad e3 all fail there)
+        if !record::enc::is_encrypted(now) || record::enc::is_v1(now) || now.iter().any(|b| matches!(*b, record::VALUE_MARK | record::SUBVALUE_MARK)) {
+            return Err(refused());
+        }
+        let kfid = meta.row.key_fid(pos);
+        let ring = keys(&meta.row.id, kfid);
+        let bound = record::enc::Bound { file_id: &meta.row.id, fid: kfid };
+        if !candidates.iter().any(|c| record::enc::open_value(&ring, bound, c, now).is_ok()) {
+            return Err(refused());
+        }
+    }
+    Ok(())
 }
 
 fn run_trigger(st: &State, s: &mut Session, ch: &Change) -> txn::Result<()> {
@@ -332,6 +390,9 @@ fn run_trigger(st: &State, s: &mut Session, ch: &Change) -> txn::Result<()> {
             }
             Ok(None) => {}
             Err(e) => return Err(TxnError::Trigger(e)),
+        }
+        if !meta.row.encrypted.is_empty() {
+            judge_encrypted(st, s, meta, ch)?;
         }
         let mut l = rules::SessionLookup(s);
         problems.extend(rules::check_record(st, meta, &ch.id, &data, &mut l, true).into_iter().map(|v| v.message));

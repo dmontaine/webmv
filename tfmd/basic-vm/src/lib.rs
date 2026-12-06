@@ -148,6 +148,10 @@ pub trait Access: Send + Sync {
     fn allow_id(&self, file: &str, need: Need, _id: &str) -> Result<(), String> {
         self.allow(file, need)
     }
+    /// Told by the VM WHERE it raises a refusal to the program (never where `allow` is asked as a test): the file, what was wanted, the
+    /// record's id (empty when none), and the code the program was given - `sys.permission.denied` (fatal) or `permission.denied`
+    /// (`catalog{}`'s catchable grant gap).  The server notes it in the audit trail (DF-8, J2).
+    fn refused(&self, _file: &str, _need: Need, _id: &str, _code: &str) {}
 }
 
 /// Why a program may not use the operating system.

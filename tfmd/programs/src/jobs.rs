@@ -509,6 +509,8 @@ pub struct Exec<'a> {
     pub trigger: &'a str,
     /// The run-as person's own locale, for `session.locale` (L6, clarification 16).
     pub user_locale: Option<String>,
+    /// Where a failure to write an audit entry of a refused access is logged (once per run).
+    pub log: Option<runner::LogHook>,
 }
 
 /// Runs the job once and records the run.  `next` is the job's next scheduled time afterwards.
@@ -539,6 +541,7 @@ pub fn execute(job: &Job, x: Exec, next: Option<u64>) -> Result<JobRun, String> 
         cancel: x.cancel,
         why: &format!("job {}", job.id),
         user_locale: x.user_locale,
+        log: x.log,
     }) {
         Ok(r) => ("ok", r.output, None),
         Err(RunFailure::Vm(e)) => (if e.code == TIME_LIMIT_CODE { "timeout" } else { "error" }, String::new(), Some(e.to_json())),

@@ -157,7 +157,9 @@ fn conflicts(held: Mode, held_target: &Target, wanted: Mode) -> bool {
 }
 
 impl Vm {
-    fn file_of(&self, v: &Value) -> R<Arc<FileVar>> {
+    /// The file an operation works on, as the catalog has it NOW (DF-8, V1, V2, V2a): a file value taken before the catalog changed is
+    /// looked up again by its name here, before every use.
+    fn file_of(&mut self, v: &Value) -> R<Arc<FileVar>> {
         match v {
             // a group's file value (`f{'g'}`) is for `..fields` only: it has the parent's keyspace and a renumbered field list, so it is
             // refused in every record operation - first as the parent file is (the grants and the files a program may never open), then
@@ -165,11 +167,14 @@ impl Vm {
             Value::File(f) if f.name.contains('.') => {
                 let base = f.name.split('.').next().unwrap_or_default();
                 if let Some(a) = self.access_now() {
-                    a.allow_id(base, crate::Need::Read, "").map_err(|why| Raise::fatal("sys.permission.denied", format!("File {}: {}", base, why)))?;
+                    a.allow_id(base, crate::Need::Read, "").map_err(|why| {
+                        a.refused(base, crate::Need::Read, "", "sys.permission.denied");
+                        Raise::fatal("sys.permission.denied", format!("File {}: {}", base, why))
+                    })?;
                 }
                 Err(Raise::new("value.wrong_kind", format!("{} is a group of {}: its members are listed by `..fields`, and it is no file to read, write or clear (use {})", f.name, base, base)))
             }
-            Value::File(f) => Ok(f.clone()),
+            Value::File(f) => self.fresh_file_var(f),
             Value::Unassigned => Err(Raise::unassigned("file variable")),
             _ => Err(Raise::new("sys.program.datatype.not_file", "A file variable was expected: the value is not an open file")),
         }
@@ -183,7 +188,10 @@ impl Vm {
     /// As `need`, for the record `id` (a refused write is audited under that file and record).
     pub(crate) fn need_id(&self, f: &FileVar, n: crate::Need, id: &str) -> R<()> {
         if let Some(a) = self.access_now() {
-            a.allow_id(&f.name, n, id).map_err(|why| Raise::fatal("sys.permission.denied", format!("File {}: {}", f.name, why)))?;
+            a.allow_id(&f.name, n, id).map_err(|why| {
+                a.refused(&f.name, n, id, "sys.permission.denied");
+                Raise::fatal("sys.permission.denied", format!("File {}: {}", f.name, why))
+            })?;
         }
         Ok(())
     }
@@ -239,6 +247,9 @@ impl Vm {
                 Some(field) => Err(Raise::new("record.invalid", format!("A trigger refused the change: {}", m)).with_field(&field)),
                 None => Err(Raise::new("sys.trigger.refused", format!("A trigger refused the change: {}", m))),
             },
+            // storage refused plain text at an encrypted position, or a record changed under the transaction (DF-8 B1, B2, B8)
+            e @ TxnError::Encrypted { .. } => Err(Raise::new("record.encrypted", e.to_string())),
+            e @ TxnError::Conflict { .. } => Err(Raise::new("record.conflict", e.to_string())),
             other => {
                 if cl.error {
                     self.flag = 3;
@@ -290,9 +301,11 @@ impl Vm {
         let mut pending: Option<(Vec<(usize, String)>, Option<String>)> = None;
         if let Some(info) = f.info.as_ref().filter(|i| i.has_encrypted()) {
             let held = info.take_sealed(&mut rec);
+            // the stored text now, never the transaction's snapshot (V4)
             let cur = {
                 let d = self.db.as_mut().ok_or_else(no_db)?;
-                match d.session.read(f.ks, id.as_bytes()) {
+                let rid = d.session.resolve_id(f.ks, id.as_bytes()).unwrap_or_else(|_| id.as_bytes().to_vec());
+                match d.session.read_committed(f.ks, &rid) {
                     Ok(Some(b)) => Some(Vm::bytes_to_text(b)?),
                     Ok(None) => None,
                     Err(e) => return self.failed(e, cl).map(|_| None),
@@ -381,16 +394,17 @@ impl Vm {
         match op {
             FileOp::Open => {
                 let name = self.pop_s()?;
+                self.sync_views();
                 let d = self.db.as_ref().ok_or_else(no_db)?;
                 match d.catalog.file(&name) {
                     Some(info) => {
                         // a file with encrypted fields the grants keep a program from (a run by the server) is refused at once, as every later
                         // use of it would be (clarification 21)
                         if info.has_encrypted() {
-                            self.need(&FileVar { name: info.name.clone(), ks: info.keyspace, info: None }, crate::Need::Read)?;
+                            self.need(&FileVar { name: info.name.clone(), ks: info.keyspace, info: None, gen: self.view_gen }, crate::Need::Read)?;
                         }
                         self.status = 0;
-                        let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some(info) };
+                        let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some(info), gen: self.view_gen };
                         self.push(Value::File(Arc::new(fv)));
                     }
                     None => {
@@ -417,7 +431,7 @@ impl Vm {
                 let id = self.pop_s()?;
                 let fv = self.pop()?;
                 let f = self.file_of(&fv)?;
-                self.need(&f, crate::Need::Read)?;
+                self.need_id(&f, crate::Need::Read, &id)?;
                 if *lock > 0 {
                     self.need_id(&f, crate::Need::Write, &id)?;
                 }
@@ -479,9 +493,10 @@ impl Vm {
                 }
             }
             FileOp::Write { keep, field } => {
-                let fld = if *field { Some(self.pop_i()?) } else { None };
-                let id = self.pop_s()?;
+                // the stack (the compiler's order, DF-8 clarification 12): value, [field], id, file
                 let fv = self.pop()?;
+                let id = self.pop_s()?;
+                let fld = if *field { Some(self.pop_i()?) } else { None };
                 let val = self.pop()?;
                 let f = self.file_of(&fv)?;
                 self.need_id(&f, crate::Need::Write, &id)?;
@@ -767,7 +782,7 @@ impl Vm {
                 let id = self.pop_s()?;
                 let fname = self.pop_s()?;
                 let (info, fv) = self.file_named(&fname)?;
-                self.need(&fv, crate::Need::Read)?;
+                self.need_id(&fv, crate::Need::Read, &id)?;
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 let read = d.session.read(info.keyspace, id.as_bytes());
                 let rv = match read {
@@ -776,9 +791,9 @@ impl Vm {
                         let t = Vm::bytes_to_text(b)?;
                         let etag = crate::records::etag_of(&t);
                         let shown = info.shield(&t);
-                        Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(etag) }), shown)
+                        Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(etag), gen: self.view_gen }), shown)
                     }
-                    Ok(None) if *or_new => Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: None }), String::new()),
+                    Ok(None) if *or_new => Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: None, gen: self.view_gen }), String::new()),
                     Ok(None) => return Err(Raise::new("record.missing", format!("{} has no record {} (has({}, id) asks first; read_or_new(...) makes an empty one)", info.name, id, info.name))),
                 };
                 let sz = rv.size();
@@ -791,7 +806,7 @@ impl Vm {
                 let id = self.pop_s()?;
                 let fname = self.pop_s()?;
                 let (info, fv) = self.file_named(&fname)?;
-                self.need(&fv, crate::Need::Read)?;
+                self.need_id(&fv, crate::Need::Read, &id)?;
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.read(info.keyspace, id.as_bytes()) {
                     Err(e) => return self.failed(e, Clauses::default()),
@@ -811,7 +826,7 @@ impl Vm {
                     None => return Err(Raise::new("field.unknown", format!("{} has no same-key member {}", meta.info.name, member))),
                 };
                 let info = Arc::new(pr.file.clone());
-                let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some((*info).clone()) };
+                let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some((*info).clone()), gen: self.view_gen };
                 self.need(&fv, crate::Need::Read)?;
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 let pid: Option<String> = match (&pr.index, pr.key.is_empty()) {
@@ -834,10 +849,10 @@ impl Vm {
                         let text = Vm::bytes_to_text(b)?;
                         let etag = crate::records::etag_of(&text);
                         let shown = info.shield(&text);
-                        Value::Record(Arc::new(RecMeta { info, id: pid, etag: Some(etag) }), shown)
+                        Value::Record(Arc::new(RecMeta { info, id: pid, etag: Some(etag), gen: self.view_gen }), shown)
                     }
                     // no partner: an empty record (it exists only once written; a member joined by id has its id ready)
-                    (None, _) => Value::Record(Arc::new(RecMeta { info, id: if pr.by_id && !pr.key.is_empty() { Some(pr.key.clone()) } else { None }, etag: None }), String::new()),
+                    (None, _) => Value::Record(Arc::new(RecMeta { info, id: if pr.by_id && !pr.key.is_empty() { Some(pr.key.clone()) } else { None }, etag: None, gen: self.view_gen }), String::new()),
                 };
                 let sz = rv.size();
                 self.account(0, sz)?;
@@ -851,7 +866,7 @@ impl Vm {
                 // naming a file by `new(F)` needs the same right as `catalog{}` and `read` (delta review 3, T4): a file with encrypted
                 // fields, or one the grant leaves out, is refused as they are
                 self.need(&fv, crate::Need::Read)?;
-                self.push(Value::Record(Arc::new(RecMeta { info, id: None, etag: None }), String::new()));
+                self.push(Value::Record(Arc::new(RecMeta { info, id: None, etag: None, gen: self.view_gen }), String::new()));
             }
             FileOp::PutRec { to } => {
                 let to_id = if *to { Some(self.pop_s()?) } else { None };
@@ -859,8 +874,9 @@ impl Vm {
                 let Value::Record(meta, t) = rv else {
                     return Err(Raise::new("value.wrong_kind", "write takes a record value (from read(...), read_or_new(...) or new(...))"));
                 };
-                let info = meta.info.clone();
-                let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some((*info).clone()) };
+                // a record value read before the catalog changed is written by the file as it is now (V1, V2a)
+                let info = self.fresh_info(&meta.info, meta.gen)?;
+                let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some((*info).clone()), gen: self.view_gen };
                 self.need_id(&fv, crate::Need::Write, to_id.as_deref().or(meta.id.as_deref()).unwrap_or(""))?;
                 let (id, creating) = match (&to_id, &meta.id) {
                     (Some(i), _) => (i.clone(), true),
@@ -910,7 +926,20 @@ impl Vm {
                     return Err(r);
                 }
                 if info.has_encrypted() {
-                    let cur_text = cur.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+                    // the stored text now, never the transaction's snapshot (V4: a seal made since the snapshot is judged as it is)
+                    let live = {
+                        let d = self.db.as_mut().ok_or_else(no_db)?;
+                        let rid = d.session.resolve_id(info.keyspace, id.as_bytes()).unwrap_or_else(|_| id.as_bytes().to_vec());
+                        d.session.read_committed(info.keyspace, &rid)
+                    };
+                    let live = match live {
+                        Ok(l) => l,
+                        Err(e) => {
+                            self.release_taken(info.keyspace, &id, took);
+                            return self.failed(e, Clauses::default());
+                        }
+                    };
+                    let cur_text = live.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
                     let plain = cur_text.as_deref().map(|c| plain_view(&info, c));
                     match info.check_sealed(&held, cur_text.as_deref(), plain.as_deref(), &stored) {
                         Ok(back) => {
@@ -939,7 +968,7 @@ impl Vm {
                 }
                 let tag = crate::records::etag_of(&stored);
                 let shown = info.shield(&stored);
-                self.push(Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(tag) }), shown));
+                self.push(Value::Record(Arc::new(RecMeta { info, id: Some(id), etag: Some(tag), gen: self.view_gen }), shown));
             }
             FileOp::DelRec => {
                 let id = self.pop_s()?;

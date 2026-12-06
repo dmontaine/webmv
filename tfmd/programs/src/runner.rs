@@ -14,7 +14,15 @@ use basic_compile::{Kind, Program};
 use basic_vm::{Access, CancelToken, Config, DbContext, Limits, Need, Outcome, OsDenied, OsPermit, OsSession, RunError, SharedBuffer, TagKind, Trust, Value, Vm};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// Where the runner says a thing worth a line in the server's log: `(level, message)`.  A failure to write an audit entry is told this
+/// way, once per run (DF-8, A5).
+pub type LogHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// The most `read.refused` entries one run writes; past it the run counts, and writes one entry with the count when it ends (A4).
+pub const MAX_READ_REFUSED: usize = 100;
 
 /// What the process around the run knows: where the helper program is and where the data lives.
 #[derive(Clone, Default)]
@@ -29,40 +37,107 @@ pub struct Env {
 /// masking, and they never decrypt).
 struct PrincipalAccess {
     p: Principal,
-    denied: HashSet<String>,
+    denied: Arc<Denied>,
     refusals: Arc<Refusals>,
 }
 
-/// Where a refused WRITE or DELETE of a run is noted: one entry in the database's audit trail for each attempt (who, which door - a
-/// call, a job -, which program and file, the refusal's code; never a value).
+/// The files a program may not touch because they have encrypted fields (clarification 21): the files that had one when the run began
+/// and every file that has gained one since (DF-8, V3).  Shared by the run's principal access and the definer copies; it follows the
+/// catalog's generation itself, so no signal from the VM is needed: when the generation has moved it is made again from the loaded
+/// state UNION the live catalog rows (a change installs its state before it commits, and a state is only ever loaded from rows).
+struct Denied {
+    set: RwLock<HashSet<String>>,
+    seen: AtomicU64,
+    catalog: Arc<catalog::Catalog>,
+    store: Arc<store::ReadOnly>,
+}
+
+impl Denied {
+    fn new(initial: HashSet<String>, catalog: Arc<catalog::Catalog>, store: Arc<store::ReadOnly>) -> Arc<Denied> {
+        let d = Arc::new(Denied { set: RwLock::new(initial), seen: AtomicU64::new(0), catalog, store });
+        d.refresh();
+        d
+    }
+
+    /// Looks again when the catalog has been installed again since the last look.  The generation is read BEFORE the rows, so a change
+    /// that lands in between is seen at the next use.
+    fn refresh(&self) {
+        let g = self.catalog.generation();
+        if g == self.seen.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut now: Vec<String> = self.catalog.state().files.values().filter(|m| !m.row.encrypted.is_empty()).map(|m| m.row.name.clone()).collect();
+        if let Ok(rows) = catalog::filerec::list(self.store.as_ref()) {
+            now.extend(rows.into_iter().filter(|(r, _)| !r.encrypted.is_empty()).map(|(r, _)| r.name));
+        }
+        self.set.write().unwrap_or_else(|e| e.into_inner()).extend(now);
+        self.seen.store(g, Ordering::SeqCst);
+    }
+
+    fn contains(&self, file: &str) -> bool {
+        self.refresh();
+        self.set.read().unwrap_or_else(|e| e.into_inner()).contains(file)
+    }
+}
+
+/// What one run's refusals share: which `read.refused` entries were written (one per program, file and refusal), how many past the cap
+/// were only counted, the log hook and whether it has spoken (once per run).
+struct RunAudit {
+    seen: Mutex<AuditState>,
+    warned: AtomicBool,
+    log: Option<LogHook>,
+}
+
+#[derive(Default)]
+struct AuditState {
+    keys: HashSet<(String, String, String)>,
+    written: usize,
+    over: u64,
+}
+
+/// Where a refused access of a run is noted: one entry in the database's audit trail (who, which door - a call, a form, a job -, which
+/// program and file, what was wanted, the refusal's code; never a value).  A WRITE or DELETE: one entry for each attempt
+/// (`write.refused`).  A READ: one for each program, file and refusal, at most `MAX_READ_REFUSED` in a run, then the count in one entry
+/// when the run ends (`read.refused`).  A failure to write an entry never changes the program's refusal; it is logged once per run.
 struct Refusals {
     journals: Arc<journal::Journals>,
     catalog: Arc<catalog::Catalog>,
     database: String,
-    actor: String,
+    /// The person (or token) the run is for, and the run's `why`: the actor of an entry names a program beside them (A3).
+    who: String,
+    why: String,
     client: String,
     program: String,
-    /// The door: the first word of the run's `why` ("call", "job").
+    /// The door: the first word of the run's `why` ("call", "form", "job").
     door: String,
+    audit: Arc<RunAudit>,
 }
 
 impl Refusals {
-    fn note(&self, file: &str, need: Need, id: &str) {
-        if need == Need::Read {
-            return;
+    /// The same run's refusals as a program of its own: a definer-rights subroutine's refusal is recorded under ITS name (A3).
+    fn for_program(&self, program: &str) -> Refusals {
+        Refusals {
+            journals: self.journals.clone(),
+            catalog: self.catalog.clone(),
+            database: self.database.clone(),
+            who: self.who.clone(),
+            why: self.why.clone(),
+            client: self.client.clone(),
+            program: program.to_string(),
+            door: self.door.clone(),
+            audit: self.audit.clone(),
         }
-        let ks = self.catalog.state().file(file).ok().flatten().map_or(0, |m| m.row.ks);
-        let (action, word) = if need == Need::Delete { (journal::audit::Action::Delete, "delete") } else { (journal::audit::Action::Write, "write") };
-        let note = auth::Note::new("write.refused", format!("a {} of {} by program {} was refused: permission.denied", word, file, self.program))
-            .s("door", &self.door)
-            .s("file", file)
-            .s("program", &self.program)
-            .s("refusal", "permission.denied")
-            .n("status", 403);
+    }
+
+    fn actor(&self) -> String {
+        format!("{} (program {}, {})", self.who, self.program, self.why)
+    }
+
+    fn append(&self, ks: u32, id: &str, action: journal::audit::Action, note: auth::Note) {
         let entry = journal::audit::Entry {
             time_ms: journal::audit::now_ms(),
             session: 0,
-            actor: self.actor.clone(),
+            actor: self.actor(),
             client: self.client.clone(),
             database: self.database.clone(),
             file: ks,
@@ -73,7 +148,79 @@ impl Refusals {
             before: None,
             after: Some(note.to_json().to_text().into_bytes()),
         };
-        let _ = self.journals.record(entry);
+        if let Err(e) = self.journals.record(entry) {
+            // best effort: the refusal stands whether or not it could be written down; the log hears of it once per run (A5)
+            if !self.audit.warned.swap(true, Ordering::SeqCst) {
+                if let Some(l) = &self.audit.log {
+                    l("warn", &format!("an audit entry for a refused access could not be written (database {}, program {}): {}", self.database, self.program, e));
+                }
+            }
+        }
+    }
+
+    /// `code` is what the VM gave the program: `sys.permission.denied` or `permission.denied`.
+    fn note(&self, file: &str, need: Need, id: &str, code: &str) {
+        let ks = self.catalog.state().file(file).ok().flatten().map_or(0, |m| m.row.ks);
+        match need {
+            Need::Read => {
+                {
+                    let mut st = self.audit.seen.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.keys.contains(&(self.program.clone(), file.to_string(), code.to_string())) {
+                        return;
+                    }
+                    if st.written >= MAX_READ_REFUSED {
+                        st.over += 1;
+                        return;
+                    }
+                    st.keys.insert((self.program.clone(), file.to_string(), code.to_string()));
+                    st.written += 1;
+                }
+                let note = auth::Note::new("read.refused", format!("a read of {} by program {} was refused: {}", file, self.program, code))
+                    .s("door", &self.door)
+                    .s("file", file)
+                    .s("program", &self.program)
+                    .s("refusal", code)
+                    .n("status", 403)
+                    .s("access", "read");
+                self.append(ks, id, journal::audit::Action::Read, note);
+            }
+            Need::Write | Need::Delete => {
+                let (action, word) = if need == Need::Delete { (journal::audit::Action::Delete, "delete") } else { (journal::audit::Action::Write, "write") };
+                let note = auth::Note::new("write.refused", format!("a {} of {} by program {} was refused: {}", word, file, self.program, code))
+                    .s("door", &self.door)
+                    .s("file", file)
+                    .s("program", &self.program)
+                    .s("refusal", code)
+                    .n("status", 403)
+                    .s("access", word);
+                self.append(ks, id, action, note);
+            }
+        }
+    }
+
+    /// When the run ends: the one entry that says how many reads refused past the cap were not each audited (A4).
+    fn finish(&self) {
+        let n = self.audit.seen.lock().unwrap_or_else(|e| e.into_inner()).over;
+        if n == 0 {
+            return;
+        }
+        let note = auth::Note::new("read.refused", format!("{} further reads refused to program {} in this run were not each audited", n, self.program))
+            .s("door", &self.door)
+            .s("file", "*")
+            .s("program", &self.program)
+            .n("count", n)
+            .n("status", 403)
+            .s("access", "read");
+        self.append(0, "", journal::audit::Action::Read, note);
+    }
+}
+
+/// Ends the run's audit on every way out of `run_inner`.
+struct EndAudit(Arc<Refusals>);
+
+impl Drop for EndAudit {
+    fn drop(&mut self) {
+        self.0.finish();
     }
 }
 
@@ -86,9 +233,12 @@ impl Access for PrincipalAccess {
         self.allow_id(file, need, "")
     }
 
-    fn allow_id(&self, file: &str, need: Need, id: &str) -> Result<(), String> {
+    fn refused(&self, file: &str, need: Need, id: &str, code: &str) {
+        self.refusals.note(file, need, id, code);
+    }
+
+    fn allow_id(&self, file: &str, need: Need, _id: &str) -> Result<(), String> {
         if self.denied.contains(file) {
-            self.refusals.note(file, need, id);
             return Err(refuse_encrypted(file));
         }
         let (right, word) = match need {
@@ -101,7 +251,6 @@ impl Access for PrincipalAccess {
         if rights.has(right) || (need == Need::Write && rights.has(Right::Create)) {
             Ok(())
         } else {
-            self.refusals.note(file, need, id);
             Err(format!("{} may not {} it", self.p.actor(), word))
         }
     }
@@ -110,7 +259,7 @@ impl Access for PrincipalAccess {
 /// Definer rights: the rights of the role the subroutine declared.
 struct RoleAccess {
     level: Level,
-    denied: HashSet<String>,
+    denied: Arc<Denied>,
     refusals: Arc<Refusals>,
 }
 
@@ -119,9 +268,12 @@ impl Access for RoleAccess {
         self.allow_id(file, need, "")
     }
 
-    fn allow_id(&self, file: &str, need: Need, id: &str) -> Result<(), String> {
+    fn refused(&self, file: &str, need: Need, id: &str, code: &str) {
+        self.refusals.note(file, need, id, code);
+    }
+
+    fn allow_id(&self, file: &str, need: Need, _id: &str) -> Result<(), String> {
         if self.denied.contains(file) {
-            self.refusals.note(file, need, id);
             return Err(refuse_encrypted(file));
         }
         let right = match need {
@@ -132,7 +284,6 @@ impl Access for RoleAccess {
         if Rights::of_level(self.level).has(right) {
             Ok(())
         } else {
-            self.refusals.note(file, need, id);
             Err(format!("the definer's role {} may not {}", self.level.name(), match need {
                 Need::Read => "read it",
                 Need::Write => "write it",
@@ -147,7 +298,7 @@ struct DbTrust {
     os_grant: bool,
     allow_os: bool,
     env: Env,
-    denied: HashSet<String>,
+    denied: Arc<Denied>,
     refusals: Arc<Refusals>,
 }
 
@@ -165,7 +316,9 @@ impl Trust for DbTrust {
             return None;
         }
         let level = Level::parse_role(prog.runs_as.as_deref()?)?;
-        Some(Arc::new(RoleAccess { level, denied: self.denied.clone(), refusals: self.refusals.clone() }))
+        // a refusal in a definer's subroutine is recorded under the subroutine's own name (A3)
+        let name = if prog.name.is_empty() { self.refusals.program.clone() } else { prog.name.clone() };
+        Some(Arc::new(RoleAccess { level, denied: self.denied.clone(), refusals: Arc::new(self.refusals.for_program(&name)) }))
     }
 
     fn os_permit(&self, prog: &Program) -> Result<OsPermit, OsDenied> {
@@ -216,6 +369,8 @@ pub struct RunRequest<'a> {
     /// The run-as person's own locale, for `session.locale` only (informative: a program formats in `formats.locale` unless it passes
     /// this on purpose - L5, L6).
     pub user_locale: Option<String>,
+    /// Where the runner logs a failure to write an audit entry of a refused access (once per run); None logs nowhere.
+    pub log: Option<LogHook>,
 }
 
 pub struct RunResult {
@@ -254,17 +409,22 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
     if !matches!(prog.kind, Kind::Program | Kind::Subroutine) {
         return Err(RunFailure::Start(format!("{} is a function: call it from a program", req.program)));
     }
-    let denied: HashSet<String> = req.denied_files.iter().cloned().collect();
+    // (V3) the files with encrypted fields: those the caller named, and every file that gains one while the run goes on
+    let denied = Denied::new(req.denied_files.iter().cloned().collect(), req.db.catalog().clone(), req.db.store().clone());
     let approvals = approve::list(req.db.store().as_ref()).map_err(RunFailure::Start)?;
     let refusals = Arc::new(Refusals {
         journals: req.db.journals().clone(),
         catalog: req.db.catalog().clone(),
         database: req.db.name().to_string(),
-        actor: format!("{} (program {}, {})", req.principal.actor(), req.program, req.why),
+        who: req.principal.actor(),
+        why: req.why.to_string(),
         client: req.client.to_string(),
         program: req.program.clone(),
         door: req.why.split_whitespace().next().unwrap_or("program").to_string(),
+        audit: Arc::new(RunAudit { seen: Mutex::new(AuditState::default()), warned: AtomicBool::new(false), log: req.log.clone() }),
     });
+    // the count of reads refused past the cap is written when the run ends, whichever way it ends (A4)
+    let _end = EndAudit(refusals.clone());
     let trust = Arc::new(DbTrust { approvals, os_grant: req.principal.os, allow_os: req.allow_os, env: req.env.clone(), denied: denied.clone(), refusals: refusals.clone() });
     let cfg = Config {
         limits: req.limits.clone(),

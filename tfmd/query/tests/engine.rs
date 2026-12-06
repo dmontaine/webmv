@@ -294,8 +294,8 @@ fn permissions_and_masking_apply_at_name_resolution() {
     e.op(r#"{"op":"define_field","file":"PEOPLE","name":"NAME","pos":1,"type":"text"}"#);
     e.op(r#"{"op":"define_field","file":"PEOPLE","name":"SSN","pos":2,"type":"text","encrypted":true}"#);
     e.op(r#"{"op":"define_field","file":"PEOPLE","name":"AGE","pos":3,"type":"integer"}"#);
-    e.one("PEOPLE", "p1", &["Ann", "111-22-3333", "40"]);
-    e.one("PEOPLE", "p2", &["Bob", "444-55-6666", "30"]);
+    e.one_stored("PEOPLE", "p1", &["Ann", "111-22-3333", "40"]);
+    e.one_stored("PEOPLE", "p2", &["Bob", "444-55-6666", "30"]);
     let st = e.cat.state();
     let run = |host: &dyn Host, s: &str| {
         let snap = e.db.store().snapshot().unwrap();

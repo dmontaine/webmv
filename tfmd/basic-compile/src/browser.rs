@@ -44,7 +44,7 @@ pub fn host_call(name: &str) -> Option<&'static HostCall> {
 }
 
 /// Functions of the language that reach the catalog or the deployment.
-const REFUSED_FUNCS: &[&str] = &["recordlocked", "$catalog.file", "$catalog.name", "catalogued"];
+const REFUSED_FUNCS: &[&str] = &["recordlocked", "$catalog.file", "$catalog.name", "$catalog.name.w", "catalogued"];
 
 fn span_of_line(src: &str, line: u32) -> Span {
     let mut start = 0usize;

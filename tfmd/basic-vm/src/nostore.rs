@@ -27,7 +27,7 @@ impl Session {
     pub fn in_transaction(&self) -> bool {
         false
     }
-    pub fn commit(&mut self) -> Result<(), String> {
+    pub fn commit(&mut self) -> Result<(), txn::TxnError> {
         Ok(())
     }
     pub fn range(&mut self, _ks: u32, _from: Option<&[u8]>, _to: Option<&[u8]>, _dir: Direction, _limit: Option<usize>) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
@@ -41,6 +41,20 @@ impl Session {
 /// The module names the loop uses (`txn::Database`, `txn::Session`).
 pub mod txn {
     pub use super::{Database, Session};
+
+    /// `txn::TxnError` of the browser build: the two storage refusals the loop's commit names (never made).
+    #[derive(Debug)]
+    pub enum TxnError {
+        Encrypted,
+        Conflict,
+        Other,
+    }
+
+    impl std::fmt::Display for TxnError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("no database")
+        }
+    }
 }
 
 // ---- the methods of `files.rs` that the rest of the VM calls -------------------------------------------------------------
@@ -65,6 +79,9 @@ impl Vm {
             a.allow(&f.name, n).map_err(|why| Raise::fatal("sys.permission.denied", format!("File {}: {}", f.name, why)))?;
         }
         Ok(())
+    }
+    pub(crate) fn need_id(&self, f: &FileVar, n: crate::Need, _id: &str) -> R<()> {
+        self.need(f, n)
     }
     pub(crate) fn bytes_to_text(b: Vec<u8>) -> R<String> {
         String::from_utf8(b).map_err(|e| Raise::fatal("sys.file.invalid_utf8", format!("The stored record is not valid UTF-8 (byte {})", e.utf8_error().valid_up_to())))

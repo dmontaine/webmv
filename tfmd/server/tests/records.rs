@@ -588,7 +588,10 @@ fn encrypted_fields_are_stored_encrypted_and_masked_for_those_without_decrypt() 
     // A value in the encrypted field that does not open (plaintext put there around the API) is never shown as
     // stored, even to the clinician who may decrypt: it is masked, and listed as masked.
     let mut s = dbh.db.session();
-    s.write(ks, b"p9", b"Jones\x1dplanted in the clear").unwrap();
+    // (around the trigger: storage refuses this write since DF-8, so it is seeded as data an earlier build stored)
+    s.begin();
+    s.put_raw(ks, b"p9", Some(b"Jones\x1dplanted in the clear")).unwrap();
+    s.commit().unwrap();
     let g = clin.get(&format!("{}/pat/records/p9", FILES));
     assert!(!g.text().contains("planted") && g.text().contains("***") && g.text().contains("\"masked\":[\"DX\"]"), "{}", g.text());
 }

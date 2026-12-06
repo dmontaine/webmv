@@ -579,3 +579,17 @@ fn a_large_saved_list_round_trips() {
     assert_eq!(l.ids[2499], b"k02499");
     assert_eq!(l.file, "BIG");
 }
+
+/// DF-8 B7: the position of a stored computed field cannot be encrypted (the commit rewrites it with the plain formula answer): the
+/// change is refused, nothing sealed, the catalog version not moved.
+#[test]
+fn encrypt_fields_refuses_the_position_of_a_stored_computed_field() {
+    let e = Env::items();
+    e.op(r#"{"op":"define_field","file":"ITEMS","name":"STOT","pos":4,"type":"number(2)","computed":{"expr":"QTY * PRICE","mode":"stored"}}"#);
+    let version = e.db.catalog().state().version;
+    let err = e.try_op(r#"{"op":"encrypt_fields","file":"ITEMS","positions":[4]}"#).unwrap_err().to_string();
+    assert!(err.contains("cannot be encrypted while it is unique, a ref or computed"), "{}", err);
+    assert_eq!(e.db.catalog().state().version, version);
+    assert!(e.db.catalog().state().files["ITEMS"].row.encrypted.is_empty());
+    assert!(e.raw("ITEMS", "i01").split('\u{1d}').nth(3).is_some_and(|v| v == "6.50"), "nothing was sealed");
+}

@@ -238,6 +238,8 @@ pub struct State {
     pub files_digest: [u8; 32],
     /// The same-key sets (`samekey`), by name.
     pub same_key: BTreeMap<String, crate::samekey::SkSet>,
+    /// Keyspace -> file name, made on first use by `file_by_ks`.
+    by_ks: std::sync::OnceLock<BTreeMap<Keyspace, String>>,
 }
 
 /// The index of a field: where it lives, what it indexes and how.
@@ -333,8 +335,11 @@ impl State {
         }
     }
 
+    /// The file whose records live in keyspace `k`: a map lookup (the map is made on the first call; a state is not changed once it
+    /// is installed - the commit trigger asks for every record it judges).
     pub fn file_by_ks(&self, k: Keyspace) -> Option<&FileMeta> {
-        self.files.values().find(|m| m.row.ks == k)
+        let map = self.by_ks.get_or_init(|| self.files.iter().map(|(n, m)| (m.row.ks, n.clone())).collect());
+        self.files.get(map.get(&k)?)
     }
 
     pub fn reverse_of(&self, file: &str) -> &[Rev] {

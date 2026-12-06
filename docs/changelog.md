@@ -6,6 +6,25 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A running program follows an encryption, storage refuses plain text, refused program reads are audited (DF-8 and J2, 6 Dec 2026)
+
+**Fixed (security):** a call, a form handler or a job that had looked a file up before an administrator's `encrypt_fields` kept its old
+view - old: it read the new seal in clear and a record it had read before could be written back as plain text into the encrypted
+position; new: the program's view of its files follows the catalog, the file is refused at the program's next use as one encrypted before
+the run (`sys.permission.denied`, fatal), and a write judged by the old view is refused `record.encrypted`.
+**Fixed (security):** nothing in storage checked what an encrypted position held - old: any writer could store plain text there; new: a
+write is refused whole (`422 record.encrypted`, `field N of FILE is encrypted and the value written is not sealed: nothing was written`)
+unless the position is byte for byte as stored, empty, or a seal that opens for that file, field and record; a transaction that read the
+record before an encryption or re-seal is refused `409 record.conflict`. A VM `commit` gives those two codes, not
+`sys.txn.commit_failed`. `encrypt_fields` refuses a stored computed field's position and a ref's.
+**Fixed:** `encrypt_fields` took no lock, so a write committed while it ran could be overwritten and a record inserted meanwhile stayed
+plain - old: no lock; new: it takes the file's lock first (a write of the file meanwhile waits for the lock, then `423 lock.timeout`;
+a program's write ends `sys.lock.timeout`; `encrypt_fields` waits for record locks, then `423 lock.timeout`, nothing sealed).
+**Changed (audit):** a refused program read is audited - old: only a refused write or delete left an entry, always saying
+`refusal: permission.denied`; new: `read.refused` entries (door `call`, `form` or `job`; one per program, file and refusal, at most 100
+per run and one closing entry with the count), and `write.refused` gains `access` and the code the program was given
+(`sys.permission.denied` for most refusals). `new(F)` needs the right to read F (documented).
+
 ## A running server no longer removes a restore being made (DF-10, 5 Dec 2026)
 
 **Fixed:** the server's ten-second tidy removed the half-made copy of a restore in progress (`i/o error: disk I/O error`) - old: any

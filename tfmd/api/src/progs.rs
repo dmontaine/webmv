@@ -32,6 +32,16 @@ fn env_of(api: &Api) -> Env {
     Env { helper_exe: api.cfg.os_helper.clone(), data_dir: api.dir.clone() }
 }
 
+/// Where a run says it could not write the audit entry of a refused access: the server's log, as a `warn` (DF-8, A5).
+fn log_hook(api: &Api, database: &str) -> Option<runner::LogHook> {
+    let f = api.cfg.log.clone()?;
+    let database = database.to_string();
+    Some(Arc::new(move |level: &str, msg: &str| {
+        let items = vec![("ts", jx::s(&http::timefmt::iso8601(Api::now()))), ("level", jx::s(level)), ("msg", jx::s(msg)), ("database", jx::s(&database))];
+        f(&jx::obj(items).to_text());
+    }))
+}
+
 fn denied_files(dbh: &DbHandle) -> ApiResult<Vec<String>> {
     Ok(dbh.files()?.into_iter().filter(|f| !f.encrypted.is_empty()).map(|f| f.name).collect())
 }
@@ -790,6 +800,7 @@ pub(crate) fn run_form_handler(ctx: &Ctx, dbh: &DbHandle, p: &Principal, loaded:
         cancel: None,
         why: "form handler",
         user_locale: ctx.ident()?.user.locale.clone(),
+        log: log_hook(ctx.api, &dbh.name),
     };
     let res = match within {
         // inside the form write's transaction: what the handler writes is rolled back with it
@@ -919,6 +930,7 @@ pub fn call(ctx: &mut Ctx) -> ApiResult<Response> {
         cancel: None,
         why: "call",
         user_locale: ctx.ident()?.user.locale.clone(),
+        log: log_hook(ctx.api, &dbh.name),
     });
     // The programs that could do more than their caller may (definer rights, `os`) are always on the audit trail.
     if info.runs_as.is_some() || p.os {
@@ -1075,7 +1087,7 @@ pub fn run_job_now(api: &Api, dbh: &Arc<DbHandle>, job: &Job, trigger: &str) -> 
     let user_locale = api.sys.user(&job.owner).ok().flatten().and_then(|u| u.locale.clone());
     let r = jobs::execute(
         job,
-        jobs::Exec { db: &dbh.db, registry: &dbh.programs, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: offset(&st), client: "job", cancel: Some(cancel), trigger, user_locale },
+        jobs::Exec { db: &dbh.db, registry: &dbh.programs, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: offset(&st), client: "job", cancel: Some(cancel), trigger, user_locale, log: log_hook(api, &dbh.name) },
         next,
     );
     dbh.running.end(&job.id);

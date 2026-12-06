@@ -44,7 +44,7 @@ pub const BUILTINS: &[(&str, u8, u8)] = &[
     // batch 2a: one name for each thing, and the tests behind BETWEEN and IN
     ("add_days", 2, 2), ("days_between", 2, 2), ("read_or_new", 2, 2), ("new", 1, 1), ("read", 2, 2), ("partner", 2, 2),
     // names stage 5: the fields of a file, and what `catalog{name}` and `form{name}` lower to
-    ("fields", 1, 1), ("$catalog.file", 1, 1), ("$catalog.name", 1, 1), ("$form.control", 1, 1), ("$sentence.name", 2, 2),
+    ("fields", 1, 1), ("$catalog.file", 1, 1), ("$catalog.name", 1, 1), ("$catalog.name.w", 1, 1), ("$form.control", 1, 1), ("$sentence.name", 2, 2),
     ("left", 2, 2), ("mid", 2, 3), ("find", 2, 3), ("insert.sorted", 2, 3), ("insert.at", 3, 4), ("sort", 1, 2), ("replace.at", 5, 5), ("env", 1, 1), ("$between", 3, 3), ("$in", 2, 255),
 ];
 
@@ -2338,11 +2338,19 @@ impl Gen {
                 } else {
                     self.expr(v);
                 }
-                for (k, a) in to.args.iter().enumerate() {
-                    if k == 0 {
+                // the record id (and the field number) come BEFORE the file operand: the file's lookup is the last step before the
+                // statement, with the id on the stack (DF-8, clarification 12).  The stack: value, [field], id, file.
+                if to.args.len() >= 2 {
+                    if field {
+                        if let Some(fld) = to.args.get(2) {
+                            self.expr(fld);
+                        }
+                    }
+                    self.expr(to.args[1]);
+                    self.file_operand_as(to.args[0], "$catalog.name.w");
+                } else {
+                    for a in to.args.iter() {
                         self.file_operand(a);
-                    } else {
-                        self.expr(a);
                     }
                 }
                 self.emit(Instr::File(FileOp::Write { keep, field }, cl));
@@ -2969,11 +2977,18 @@ impl Gen {
     /// file, or - the form `open` left behind - a bare name the program never gives a value, the catalog file of that name (an unknown
     /// one is `file.unknown` naming the nearest).
     fn file_operand(&mut self, e: &Expr) {
+        self.file_operand_as(e, "$catalog.name");
+    }
+
+    /// As `file_operand`; `func` is the lookup's word.  `$catalog.name.w` is the lookup of an old-form WRITE, whose record id (and field
+    /// number) were compiled BEFORE the file operand: the id is on the stack when the lookup runs, so a refusal there is raised at once
+    /// and audited with that id and the statement's access (DF-8, clarification 12).
+    fn file_operand_as(&mut self, e: &Expr, func: &str) {
         match self.file_ref(e) {
             Some(fr) => {
-                self.push_file_ref(&fr);
+                self.push_file_ref_as(&fr, func);
                 if matches!(fr, FileRef::Name(_)) {
-                    let f = self.konst("$catalog.name");
+                    let f = self.konst(func);
                     self.emit(Instr::Func(f, 1));
                 }
                 self.emit(Instr::File(FileOp::Open, Clauses::default()));
@@ -2983,12 +2998,16 @@ impl Gen {
     }
 
     fn push_file_ref(&mut self, r: &FileRef) {
+        self.push_file_ref_as(r, "$catalog.name");
+    }
+
+    fn push_file_ref_as(&mut self, r: &FileRef, func: &str) {
         match r {
             FileRef::Name(n) => self.push_str(n),
             // the name is a computed one: it is checked, and the file looked up and allowed, when this runs (names stage 5)
             FileRef::Dynamic(e) => {
                 self.expr(e);
-                let f = self.konst("$catalog.name");
+                let f = self.konst(func);
                 self.emit(Instr::Func(f, 1));
             }
         }

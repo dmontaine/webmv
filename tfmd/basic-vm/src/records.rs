@@ -108,6 +108,22 @@ fn members(info: &FileInfo, group: &str) -> Vec<usize> {
     (0..info.fields.len()).filter(|i| info.shape(*i).group.is_some_and(|g| g.eq_ignore_ascii_case(group))).collect()
 }
 
+/// The description of the group `g` of `info` as a file value of its own (`f{'g'}`): the parent's keyspace and the members renumbered.
+fn group_info(info: &FileInfo, g: &str) -> FileInfo {
+    let idx = members(info, g);
+    FileInfo {
+        name: format!("{}.{}", info.name, g),
+        keyspace: info.keyspace,
+        fields: idx.iter().map(|i| info.fields[*i].clone()).collect(),
+        shapes: idx.iter().map(|i| info.shape(*i)).collect(),
+        computed: Vec::new(),
+        folds: idx.iter().map(|i| info.fold(*i)).collect(),
+        money: Vec::new(),
+        encrypted: idx.iter().map(|i| info.is_encrypted(*i)).collect(),
+        file_id: info.file_id.clone(),
+    }
+}
+
 fn field_text(text_: &str, i: usize) -> &str {
     text::darray::extract(text_, i as i64 + 1, 0, 0)
 }
@@ -229,12 +245,12 @@ impl Vm {
                 let (info, fv) = self.file_named(file)?;
                 // following a ref reads the target file: the grants in force must allow it, and a file with encrypted fields is closed to a
                 // program run by the server, as reading it directly is (DF-6)
-                self.need(&fv, crate::Need::Read)?;
+                self.need_id(&fv, crate::Need::Read, id)?;
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.read(info.keyspace, id.as_bytes()) {
                     Ok(Some(b)) => {
                         let t = Vm::bytes_to_text(b)?;
-                        let meta = Arc::new(RecMeta { info, id: Some(id.clone()), etag: Some(etag_of(&t)) });
+                        let meta = Arc::new(RecMeta { info, id: Some(id.clone()), etag: Some(etag_of(&t)), gen: self.view_gen });
                         let shown = meta.info.shield(&t);
                         self.rec_get(&meta, &shown, name)
                     }
@@ -391,6 +407,7 @@ impl Vm {
         // run's person may not read is not theirs to see - the named exception, never the value
         if let Some(a) = self.access_now() {
             if let Some((target, step)) = d.catalog.computed_unreadable(&meta.info.name, name, &|n| a.allow(n, crate::Need::Read).is_ok()) {
+                a.refused(&target, crate::Need::Read, "", "sys.permission.denied");
                 return Err(Raise::fatal("sys.permission.denied", format!("The computed field {} of {} reads the file {} through {}, which you may not read: ask an administrator for the read right on it", name, meta.info.name, target, step)));
             }
         }
@@ -641,11 +658,71 @@ impl Vm {
         }
     }
 
+    /// (DF-8, V2) Before a statement or function that uses a file view: when the catalog's generation moved since the views were
+    /// taken (a change was made - an administrator encrypted a field, a file was dropped), every cached view is dropped and each file is
+    /// looked up again at its next use.  `row_shapes` stays (values already held depend on it).  A run with no database, or with no
+    /// change, makes no catalog read.
+    pub(crate) fn sync_views(&mut self) {
+        let Some(d) = self.db.as_ref() else { return };
+        let g = d.catalog.generation();
+        if g != self.view_gen {
+            self.file_infos.clear();
+            self.view_gen = g;
+        }
+    }
+
+    /// (V2a) A view looked up again must describe the file it was taken of: a file dropped and made again under the name has another id.
+    fn same_file(old: &FileInfo, new: &FileInfo) -> R<()> {
+        // (clarification 14) the same file only when both ids are present and equal, or both empty (a file older than the key stage)
+        if old.file_id != new.file_id {
+            return Err(Raise::new("file.unknown", format!("the file {} is not the file this value was taken of: it was dropped, or made again under the name", old.name)));
+        }
+        Ok(())
+    }
+
+    /// (V1, V2a) The view `info`, taken at generation `gen`, as it is now: the same when the catalog has not moved, else the file looked
+    /// up again (`file.unknown` when it is gone or is another file).
+    #[cfg(feature = "store")]
+    pub(crate) fn fresh_info(&mut self, info: &Arc<FileInfo>, gen: u64) -> R<Arc<FileInfo>> {
+        self.sync_views();
+        if gen == self.view_gen {
+            return Ok(info.clone());
+        }
+        let (new, _) = self.file_named(&info.name)?;
+        Vm::same_file(info, &new)?;
+        Ok(new)
+    }
+
+    /// (V1, V2a) An open file (a `FileVar`) as it is now: itself when the catalog has not moved since it was taken, else the file looked
+    /// up again by its name.
+    pub(crate) fn fresh_file_var(&mut self, f: &Arc<FileVar>) -> R<Arc<FileVar>> {
+        self.sync_views();
+        let Some(info) = &f.info else { return Ok(f.clone()) };
+        if f.gen == self.view_gen {
+            return Ok(f.clone());
+        }
+        let (base, group) = match f.name.split_once('.') {
+            Some((b, g)) => (b.to_string(), Some(g.to_string())),
+            None => (f.name.clone(), None),
+        };
+        let (new, fv) = self.file_named(&base)?;
+        Vm::same_file(info, &new)?;
+        match group {
+            None => Ok(Arc::new(fv)),
+            Some(g) => {
+                let gi = group_info(&new, &g);
+                Ok(Arc::new(FileVar { name: gi.name.clone(), ks: gi.keyspace, info: Some(gi), gen: self.view_gen }))
+            }
+        }
+    }
+
     /// The description of a file by catalog name (ignoring case), cached for the run.
     pub(crate) fn file_named(&mut self, name: &str) -> R<(Arc<FileInfo>, FileVar)> {
+        // (V2) the generation first, then the view: a view can be tagged too old, never too new
+        self.sync_views();
         let key = name.to_ascii_lowercase();
         if let Some(i) = self.file_infos.get(&key) {
-            let fv = FileVar { name: i.name.clone(), ks: i.keyspace, info: Some((**i).clone()) };
+            let fv = FileVar { name: i.name.clone(), ks: i.keyspace, info: Some((**i).clone()), gen: self.view_gen };
             return Ok((i.clone(), fv));
         }
         let d = self.db.as_ref().ok_or_else(no_db)?;
@@ -653,7 +730,7 @@ impl Vm {
             Some(info) => {
                 let a = Arc::new(info);
                 self.file_infos.insert(key, a.clone());
-                let fv = FileVar { name: a.name.clone(), ks: a.keyspace, info: Some((*a).clone()) };
+                let fv = FileVar { name: a.name.clone(), ks: a.keyspace, info: Some((*a).clone()), gen: self.view_gen };
                 Ok((a, fv))
             }
             None => {
@@ -680,23 +757,26 @@ impl Vm {
     }
 
     /// The grants in force must let the run read `info` (a narrowing grant refuses a file outside it).
-    fn grant_to_open(&self, info: &FileInfo) -> R<()> {
-        if let Some(a) = self.access_now() {
-            if let Err(why) = a.allow(&info.name, crate::Need::Read) {
-                // a file with encrypted fields is refused for that, whatever the program's `try`: the fatal form, never an `ok` run (clarification 21)
-                if info.has_encrypted() {
-                    return Err(Raise::fatal("sys.permission.denied", format!("File {}: {}", info.name, why)));
-                }
-                let mut r = Raise::new("permission.denied", format!("catalog{{...}} may not open {}: {} (reason: grant)", info.name, why));
-                r.data = "{\"reason\":\"grant\"}".to_string();
-                return Err(r);
-            }
+    /// `need` and `id` are the statement's own access and record (`catalog{}` names none: read, no id): a refusal is raised AT ONCE
+    /// and audited once - a file refused for being encrypted under the statement's access, a grant gap as the lookup's `read.refused`
+    /// (clarifications 10, 11, 12).
+    fn grant_to_open(&self, info: &FileInfo, need: crate::Need, id: &str) -> R<()> {
+        let Some(a) = self.access_now() else { return Ok(()) };
+        let Err(why) = a.allow(&info.name, crate::Need::Read) else { return Ok(()) };
+        // a file with encrypted fields is refused for that, whatever the program's `try`: the fatal form, never an `ok` run (clarification 21)
+        if info.has_encrypted() {
+            a.refused(&info.name, need, id, "sys.permission.denied");
+            return Err(Raise::fatal("sys.permission.denied", format!("File {}: {}", info.name, why)));
         }
-        Ok(())
+        // the statement's own access where the lookup knows the statement (an old-form write); `catalog{}` and `$catalog.name` ask to read
+        a.refused(&info.name, need, id, "permission.denied");
+        let mut r = Raise::new("permission.denied", format!("catalog{{...}} may not open {}: {} (reason: grant)", info.name, why));
+        r.data = "{\"reason\":\"grant\"}".to_string();
+        Err(r)
     }
 
     /// `catalog{name}`: the file the value names (a name; the catalog's spelling is used from here on).
-    fn catalog_file(&mut self, v: &Value) -> R<(Arc<FileInfo>, FileVar)> {
+    fn catalog_file(&mut self, v: &Value, need: crate::Need, id: &str) -> R<(Arc<FileInfo>, FileVar)> {
         let name = match v {
             Value::File(f) if !f.name.contains('.') => f.name.clone(),
             // an internal file (`$savedlists`) keeps its `$`: `open '$savedlists'` of an old program is `catalog{'$savedlists'}` now
@@ -704,7 +784,14 @@ impl Vm {
             other => self.member_name(other, "a file")?,
         };
         let (info, fv) = self.file_named(&name)?;
-        self.grant_to_open(&info)?;
+        // (V2a) a file value kept from before the catalog changed names the file it was taken of: a file made again under the name is
+        // another file
+        if let Value::File(old) = v {
+            if let Some(oi) = &old.info {
+                Vm::same_file(oi, &info)?;
+            }
+        }
+        self.grant_to_open(&info, need, id)?;
         Ok((info, fv))
     }
 
@@ -720,18 +807,8 @@ impl Vm {
                 for i in 0..info.fields.len() {
                     if let Some(g) = info.shape(i).group {
                         if g.eq_ignore_ascii_case(&name) {
-                            let idx = members(info, &g);
-                            let gi = FileInfo {
-                                name: format!("{}.{}", info.name, g),
-                                keyspace: info.keyspace,
-                                fields: idx.iter().map(|i| info.fields[*i].clone()).collect(),
-                                shapes: idx.iter().map(|i| info.shape(*i)).collect(),
-                                computed: Vec::new(),
-                                folds: idx.iter().map(|i| info.fold(*i)).collect(),
-                                money: Vec::new(),
-                                encrypted: idx.iter().map(|i| info.is_encrypted(*i)).collect(),
-                            };
-                            return Ok(Value::File(Arc::new(FileVar { name: gi.name.clone(), ks: gi.keyspace, info: Some(gi) })));
+                            let gi = group_info(info, &g);
+                            return Ok(Value::File(Arc::new(FileVar { name: gi.name.clone(), ks: gi.keyspace, info: Some(gi), gen: fv.gen })));
                         }
                     }
                 }
@@ -750,16 +827,25 @@ impl Vm {
     }
 
     /// `x..fields`: the names of the file's own fields and groups in catalog order (a group once); of a group, its members.
-    fn fields_of(&self, v: &Value) -> R<Value> {
-        let (info, group_of): (&FileInfo, bool) = match v {
-            Value::File(f) => match f.info.as_ref() {
+    fn fields_of(&mut self, v: &Value) -> R<Value> {
+        // a file value taken before the catalog changed lists the fields it has now (V1, V2a)
+        let fresh: Option<Arc<FileVar>> = match v {
+            Value::File(f) => Some(self.fresh_file_var(f)?),
+            _ => None,
+        };
+        let (info, group_of): (&FileInfo, bool) = match (v, fresh.as_ref()) {
+            (Value::File(_), Some(f)) => match f.info.as_ref() {
                 Some(i) => (i, f.name.contains('.')),
                 None => return Err(Raise::new("field.unknown", format!("{} has no described fields", f.name))),
             },
-            Value::Record(m, _) => (&m.info, false),
-            Value::Unassigned => return Err(Raise::unassigned("")),
-            _ => return Err(Raise::new("value.wrong_kind", "`..fields` lists the fields of a file (catalog{name}) or of a record: this value is neither")),
+            (Value::Record(m, _), _) => (&m.info, false),
+            (Value::Unassigned, _) => return Err(Raise::unassigned("")),
+            (_, _) => return Err(Raise::new("value.wrong_kind", "`..fields` lists the fields of a file (catalog{name}) or of a record: this value is neither")),
         };
+        self.fields_listing(info, group_of)
+    }
+
+    fn fields_listing(&self, info: &FileInfo, group_of: bool) -> R<Value> {
         let mut out: Vec<Json> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
         for i in 0..info.fields.len() {
@@ -779,13 +865,22 @@ impl Vm {
     pub(crate) fn func_records(&mut self, name: &str, a: &[Value]) -> Option<R<Value>> {
         let r = match name {
             // `catalog{name}` as a value, and as the file of `read` / `for each` (the name checked, the file known, the grant allowing it)
-            "$catalog.file" => self.catalog_file(&a[0]).map(|(_, fv)| Value::File(Arc::new(fv))),
-            "$catalog.name" => self.catalog_file(&a[0]).map(|(info, _)| Value::Str(info.name.clone())),
+            "$catalog.file" => self.catalog_file(&a[0], crate::Need::Read, "").map(|(_, fv)| Value::File(Arc::new(fv))),
+            "$catalog.name" => self.catalog_file(&a[0], crate::Need::Read, "").map(|(info, _)| Value::Str(info.name.clone())),
+            // the file operand of an old-form `write x to f, id`: the id was compiled before it and is the top of the stack now, so a
+            // refusal of the lookup is raised at once and audited with the id and the write (clarification 12)
+            "$catalog.name.w" => {
+                let id = match self.fr().stack.last() {
+                    Some(v) => sv(v).map(|s| s.to_string()).unwrap_or_default(),
+                    None => String::new(),
+                };
+                self.catalog_file(&a[0], crate::Need::Write, &id).map(|(info, _)| Value::Str(info.name.clone()))
+            }
             "fields" => self.fields_of(&a[0]),
             // a `{...}` of a sentence in `execute $'...'`: a name (the file one is looked up and allowed), never code
             "$sentence.name" => (|| -> R<Value> {
                 if sv(&a[1])? == "file" {
-                    let (info, _) = self.catalog_file(&a[0])?;
+                    let (info, _) = self.catalog_file(&a[0], crate::Need::Read, "")?;
                     return Ok(Value::Str(info.name.clone()));
                 }
                 Ok(Value::Str(self.member_name(&a[0], "a name in the sentence")?))
@@ -836,5 +931,25 @@ impl Vm {
             _ => return self.func_b2a(name, a),
         };
         Some(r)
+    }
+}
+
+#[cfg(all(test, feature = "store"))]
+mod same_file_tests {
+    use super::*;
+
+    fn info(id: &str) -> FileInfo {
+        FileInfo { name: "orders".into(), keyspace: 1, fields: Vec::new(), shapes: Vec::new(), computed: Vec::new(), folds: Vec::new(), money: Vec::new(), encrypted: Vec::new(), file_id: id.into() }
+    }
+
+    /// Clarification 14: an empty file id on exactly ONE side is another file; both empty (older than the key stage) or equal is the same.
+    #[test]
+    fn an_empty_file_id_on_exactly_one_side_is_another_file() {
+        assert!(Vm::same_file(&info("a1"), &info("a1")).is_ok());
+        assert!(Vm::same_file(&info(""), &info("")).is_ok());
+        for (old, new) in [("", "a1"), ("a1", ""), ("a1", "b2")] {
+            let e = Vm::same_file(&info(old), &info(new)).unwrap_err();
+            assert_eq!(e.code, "file.unknown", "{:?} then {:?}", old, new);
+        }
     }
 }

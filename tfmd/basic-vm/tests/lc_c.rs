@@ -707,7 +707,11 @@ fn db_loose() -> MemDb {
     c.apply("test", "local", &obj(vec![("op", st("set_checked")), ("file", st("loose")), ("field", st("note"))])).expect("checked");
     let d = MemDb { db, catalog: c };
     let ks = d.catalog.file("loose").unwrap().keyspace;
-    d.session().write(ks, b"X", format!("one{FM}{SEAL}{FM}memo").as_bytes()).unwrap();
+    // seeded as data an earlier build stored: the storage backstop (DF-8) refuses a keyless process's write of a new seal
+    let mut s = d.session();
+    s.begin();
+    s.put_raw(ks, b"X", Some(format!("one{FM}{SEAL}{FM}memo").as_bytes())).unwrap();
+    s.commit().unwrap();
     d
 }
 

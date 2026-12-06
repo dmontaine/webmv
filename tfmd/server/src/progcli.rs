@@ -958,7 +958,7 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
             let denied = encrypted_files(&d);
             let r = jobs::execute(
                 &job,
-                jobs::Exec { db: &d, registry: &reg, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: st.tz.offset_at((now / 1000) as i64), client: "local", cancel: None, trigger: "manual (command line)", user_locale },
+                jobs::Exec { db: &d, registry: &reg, catalog_version: st.version, principal: &p, env: &env, denied_files: denied, utc_offset: st.tz.offset_at((now / 1000) as i64), client: "local", cancel: None, trigger: "manual (command line)", user_locale, log: Some(std::sync::Arc::new(|level: &str, msg: &str| oslayer::errln!("wmv: {}: {}", level, msg))) },
                 job.next,
             );
             match r {

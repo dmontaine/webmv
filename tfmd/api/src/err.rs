@@ -219,6 +219,9 @@ impl From<txn::TxnError> for ApiError {
             txn::TxnError::Lock(LockError::Busy) => ApiError::new(409, "lock.busy", "The session already waits for a lock. Wait for it to be granted first."),
             // A rule of the catalog (a checked field) refused the commit: nothing was written.
             txn::TxnError::Trigger(m) => ApiError::new(409, "integrity.violation", m),
+            // storage refused plain text at an encrypted position (DF-8 B1), or a record changed under the transaction (B2)
+            e @ txn::TxnError::Encrypted { .. } => ApiError::new(422, "record.encrypted", e.to_string()),
+            e @ txn::TxnError::Conflict { .. } => ApiError::new(409, "record.conflict", e.to_string()),
             other => ApiError::internal(other),
         }
     }

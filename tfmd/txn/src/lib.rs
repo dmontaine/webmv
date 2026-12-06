@@ -32,11 +32,17 @@ pub enum TxnError {
     BadSequence,
     /// The audit journal or the transaction archive could not be written: nothing was committed.
     Journal(String),
+    /// A write would store text that is not sealed at an encrypted position (DF-8, B1): `record.encrypted`.
+    Encrypted { file: String, pos: u32 },
+    /// The record changed (an encryption, a re-seal) since this transaction first read it (DF-8, B2): `record.conflict`.
+    Conflict { file: String, id: String },
 }
 
 impl fmt::Display for TxnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            TxnError::Encrypted { file, pos } => write!(f, "field {} of {} is encrypted and the value written is not sealed: nothing was written", pos, file),
+            TxnError::Conflict { file, id } => write!(f, "the record {} of {} changed while this transaction was open: read it again and retry", id, file),
             TxnError::Store(e) => write!(f, "{}", e),
             TxnError::Lock(e) => write!(f, "{}", e),
             TxnError::Trigger(m) => write!(f, "trigger refused: {}", m),
@@ -541,6 +547,23 @@ impl Session {
             }
         }
         Ok(cands[0].clone())
+    }
+
+    /// The latest COMMITTED text of a record, outside this transaction's snapshot and its own pending writes (DF-8: the commit
+    /// trigger compares a write with what is stored now, after the record's lock is won).  `id` is used as given.
+    pub fn read_committed(&mut self, ks: Keyspace, id: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(self.db.store.get(ks, id)?)
+    }
+
+    /// The text of a record as this transaction FIRST saw it (its snapshot, or the committed state when it has none yet), ignoring
+    /// its own pending writes: B2 compares it with `read_committed`.  `id` is used as given.
+    pub fn read_first(&mut self, ks: Keyspace, id: &[u8]) -> Result<Option<Vec<u8>>> {
+        if self.txn.is_some() {
+            self.ensure_snapshot()?;
+            let t = self.txn.as_ref().expect("in transaction");
+            return Ok(t.snapshot.as_ref().expect("opened").get(ks, id)?);
+        }
+        Ok(self.db.store.get(ks, id)?)
     }
 
     fn read_exact(&mut self, ks: Keyspace, id: &[u8]) -> Result<Option<Vec<u8>>> {

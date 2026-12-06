@@ -22,3 +22,7 @@ catalog = { path = "../catalog" }
 auth = { path = "../auth" }
 text = { path = "../text" }
 oslayer = { path = "../oslayer" }
+
+[dev-dependencies]
+# DF-8: a test holds a record lock to pause a run while a catalog change is made
+locks = { path = "../locks" }

@@ -129,6 +129,9 @@ pub struct Vm {
     pub(crate) invalid: InvalidCounts,
     /// The described files this run has used, by lower-case name (record values share them).
     pub(crate) file_infos: HashMap<String, Arc<FileInfo>>,
+    /// The catalog generation `file_infos` (and every view taken since) was read at (DF-8, V1, V2): when the catalog's moves, the
+    /// cached views are dropped and each file is looked up again at its next use.
+    pub(crate) view_gen: u64,
     /// The shapes of the group rows this run has read (members in the catalog's spelling, the file a ref member points at): a
     /// collection with exactly those keys is a row of its group.
     pub(crate) row_shapes: Vec<Vec<(String, Option<String>)>>,
@@ -246,6 +249,7 @@ impl Vm {
             last_raise: None,
             invalid: InvalidCounts::default(),
             file_infos: HashMap::new(),
+            view_gen: 0,
             row_shapes: Vec::new(),
         };
         let mut f = Vm::new_frame(prog, None);
@@ -1484,6 +1488,9 @@ impl Vm {
                             self.txn_aborted = false;
                         } else if d.session.in_transaction() {
                             if let Err(e) = d.session.commit() {
+                                if let txn::TxnError::Encrypted { .. } = &e {
+                                    return Err(Raise::new("record.encrypted", e.to_string()));
+                                }
                                 return Err(Raise::new("record.conflict", format!("the transaction could not commit and was undone: {}", e)));
                             }
                         }
@@ -1507,6 +1514,12 @@ impl Vm {
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 if let Err(e) = d.session.commit() {
                     self.status = 1021;
+                    // storage's own refusals keep their codes (DF-8 B8), not `sys.txn.commit_failed`
+                    match &e {
+                        txn::TxnError::Encrypted { .. } => return Err(Raise::new("record.encrypted", e.to_string())),
+                        txn::TxnError::Conflict { .. } => return Err(Raise::new("record.conflict", e.to_string())),
+                        _ => {}
+                    }
                     return Err(Raise::fatal("sys.txn.commit_failed", format!("COMMIT failed: {}", e)));
                 }
                 self.status = 0;

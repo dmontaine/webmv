@@ -87,7 +87,7 @@ print 'amount : ':rec<3>
 print 'status : ':rec<4>
 newrec = rec
 newrec<4> = 'PAID'
-write newrec to f, 'O1'
+write newrec to orders, 'O1'
 print 'status now ':newrec<4>
 ```
 
@@ -160,7 +160,8 @@ write order
   (`'date.short'`) and error codes (`'record.invalid'`) keep their dots: they are values.
 - **`read_or_new(orders, id)`** is the record, or an empty one with that id that does not exist until it is written; **`has(orders,
   id)`** is `1` or `0`; **`new(orders)`** is an empty record with no id. **`write order`** writes it to its own file and id (it is
-  `record.conflict` when the stored record changed after it was read, and `record.no_id` for a `new(...)` record); **`write order to
+  `record.conflict` when the stored record changed after it was read, and `record.no_id` for a `new(...)` record); **`new(orders)`
+  needs the right to read `orders`**, as `catalog{'orders'}` and `read` do (a run refused that file is refused at `new` too); **`write order to
   'O9'`** creates it (`record.duplicate` when it exists) and afterwards `order` is that new record. **`delete orders, id`** removes
   one. **`add order.lines, { product: 'pen', qty: 2 }`** appends a row (the keys are the group's field names), **`remove
   order.lines[2]`** takes one out, `order.lines[2].qty = 9` changes a cell; `row = order.lines[2]` is a copy.
@@ -323,7 +324,7 @@ Money is never rounded for you. Writing more decimals than the field's scale is 
 
 ```
 r<3> = 19.999
-write r to f, 'O1'
+write r to orders, 'O1'
 ```
 
 ```
@@ -822,8 +823,15 @@ itself, so there is no limit on how many different ones a run reads.
 **Encrypted fields.** A program run by the server never reads a file that has an encrypted field (`403 permission.denied`, "use the API"),
 whoever runs it - however the file is reached: by its name, by `catalog{...}`, by following a ref (`o.customer.name`, which also needs
 the right to read the target file, as `partner()` and a formula do), or by a group's file value. This refusal is never caught: a `try` /
-`catch` (or `on error`) does not see it, the call answers `403`, and a job or a scheduled run ends in error carrying `permission.denied`
-with nothing of the value in its output. (A plain file the grant leaves out, named by `catalog{...}`, is the ordinary catchable
+`catch` (or `on error`) does not see it, the call answers `403` (its code `permission.denied`, the program's own code in `basic_code`:
+`sys.permission.denied`), and a job or a scheduled run ends in error carrying `sys.permission.denied` (the code the program was given)
+with nothing of the value in its output. The list of such files follows the catalog while a run goes on: a file an administrator
+encrypts DURING a call or a job is refused at that run's next use of it, exactly as a file encrypted before the run began (a
+file value, a record read before the change and written after it, a loop over the file, a definer subroutine - each meets the file as
+it is now, and a write of a record read before is refused). Every refusal a program is given for a file - a read, a write, a
+delete, `catalog{...}`, a ref followed, `partner()` - is audited (`read.refused` or `write.refused`: the file, the program, the door
+`call`, `form` or `job`, what was wanted and the code the program was given; never a value): see
+[security.md](security.md#2-encryption-per-field-a-field-marked-encrypted). (A plain file the grant leaves out, named by `catalog{...}`, is the ordinary catchable
 `permission.denied`.) `wmv basic run` holds no field key: an encrypted field reads as `***`, and a write that sets or changes one is the error
 `record.encrypted` naming the field, with nothing written; a record written back as it was read keeps the sealed value. A group with an encrypted member is closed whole to `wmv basic run`: a write of the record is
 `record.encrypted` (naming the encrypted member, nothing written) unless every member of that group - plain ones too, every row - is

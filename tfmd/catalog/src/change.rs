@@ -65,7 +65,10 @@ impl Catalog {
         self.backfill.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.sk_breaks.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.sk_rule.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let res = self.apply_in(&mut s, name, op);
+        let res = match self.lock_first(&mut s, name, op) {
+            Ok(()) => self.apply_in(&mut s, name, op),
+            Err(e) => Err(e),
+        };
         match res {
             Ok((report, write)) => {
                 if write {
@@ -134,6 +137,34 @@ impl Catalog {
                 Err(e)
             }
         }
+    }
+
+    /// A change that seals what a file stores (`encrypt_fields`; the adoption of a file that holds data, with `encrypted`;
+    /// `define_field` / `alter_field` with `encrypted: true`) takes the
+    /// file's exclusive lock as the FIRST step of its transaction, before any read: the snapshot its reads fix is then taken under the
+    /// lock, and no write lands between it and the commit (DF-8, B3).  An op that names no such file is left to `apply_in` to refuse.
+    fn lock_first(&self, s: &mut Session, name: &str, op: &Json) -> Result<()> {
+        let ks = match name {
+            "encrypt_fields" => self.file_of(op).ok().map(|(m, _)| m.row.ks),
+            // a field made encrypted seals what is stored at its position, as `encrypt_fields` does (F1)
+            "define_field" | "alter_field" if op.boolean("encrypted") == Some(true) => self.file_of(op).ok().map(|(m, _)| m.row.ks),
+            "create_file" => {
+                let adopted = op.str("file").and_then(|n| self.state().files.get(n).filter(|m| m.def.is_none()).map(|m| m.row.ks));
+                match Self::positions(op, "encrypted") {
+                    Ok(p) if !p.is_empty() => adopted,
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(ks) = ks {
+            // (F7) a database whose values are being sealed again after a rekey refuses a sealing change BEFORE it waits for a lock
+            if self.encryption_frozen.load(Ordering::SeqCst) {
+                return Err(Error::Invalid("backup.busy: the database's encrypted values are being sealed again after a rekey: a change that adds or removes encryption, or changes an encrypted field's key id, waits until that has finished".into()));
+            }
+            s.lock_file(ks)?;
+        }
+        Ok(())
     }
 
     fn file_of(&self, op: &Json) -> Result<(FileMeta, FileDef)> {
@@ -1053,6 +1084,12 @@ impl Catalog {
                 (false, None) => def.field_at(*pos).filter(|f| f.computed.is_none()).map_or(state::LOOSE_KEY_FID + pos, |f| f.id),
             };
             if !row.encrypted.contains(pos) {
+                // B7: a position the commit trigger rewrites (a stored computed field) or that is a ref cannot be kept sealed
+                if let Some(f) = def.field_at(*pos).or_else(|| stored_def.as_ref().and_then(|d| d.field_at(*pos))) {
+                    if f.is_ref() || f.computed.as_ref().is_some_and(|c| c.stored) {
+                        return bad(format!("{} cannot be encrypted while it is unique, a ref or computed", f.name));
+                    }
+                }
                 if let Some(f) = stored_def.as_ref().and_then(|d| d.field_at(*pos)) {
                     if stored_def.as_ref().is_some_and(|d| d.indexes.contains_key(&f.id)) {
                         return bad(format!("{} holds an index of its plain values: drop the index, encrypt the field, then index it again (a blind index)", f.name));

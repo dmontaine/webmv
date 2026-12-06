@@ -335,7 +335,8 @@ fn a_call_that_writes_a_file_it_may_not_leaves_one_entry_of_its_own() {
     let r = u.post("/api/v1/dbs/main/call/poke", r#"{"args":{"ID":"c9"}}"#);
     assert_denied(&r, "grant", "a call that writes a file the person may only read");
     let got = refusals(&admin, "CUSTOMERS");
-    assert_eq!(got, vec![("permission.denied".to_string(), "call".to_string())], "{}", admin.get("/api/v1/dbs/main/audit?page_size=500").text());
+    // (DF-8 / J2: the entry says the code the program was given - `sys.permission.denied` - not always `permission.denied`)
+    assert_eq!(got, vec![("sys.permission.denied".to_string(), "call".to_string())], "{}", admin.get("/api/v1/dbs/main/audit?page_size=500").text());
     assert!(!admin.get("/api/v1/dbs/main/audit?page_size=500").text().contains("secret-value"));
     // read back by the file and the record the program tried to write: exactly one entry, door call, the program named
     let r = admin.get("/api/v1/dbs/main/audit?file=CUSTOMERS&id=c9");

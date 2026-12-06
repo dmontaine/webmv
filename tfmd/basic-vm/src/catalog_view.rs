@@ -92,7 +92,11 @@ impl CatalogView for catalog::Catalog {
         for p in m.row.encrypted.iter().filter(|p| **p >= 1 && (**p as usize) <= nfields) {
             encrypted[*p as usize - 1] = true;
         }
-        Some(FileInfo { name: m.row.name.clone(), keyspace: m.row.ks, fields, shapes, computed, folds, money, encrypted })
+        Some(FileInfo { name: m.row.name.clone(), keyspace: m.row.ks, fields, shapes, computed, folds, money, encrypted, file_id: m.row.id.clone() })
+    }
+
+    fn generation(&self) -> u64 {
+        catalog::Catalog::generation(self)
     }
 
     fn partner_ref(&self, file: &str, name: &str, id: &str, record: &str) -> Option<Result<PartnerRef, String>> {

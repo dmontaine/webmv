@@ -59,6 +59,15 @@ impl Env {
         s.commit().unwrap_or_else(|e| panic!("commit {}: {}", file, e));
     }
 
+    /// Test data at an ENCRYPTED position: plain text stored as it is (these tests model encryption as stored text masked by the
+    /// host's `present`).  The storage backstop (DF-8 B1) refuses plain text through a session, so this commits the batch below the
+    /// transaction layer; for files with no index.
+    pub fn one_stored(&self, file: &str, id: &str, fields: &[&str]) {
+        let mut b = store::Batch::new();
+        b.put(self.ks(file), id.as_bytes(), &rec(fields));
+        self.db.commit(b, &[]).unwrap_or_else(|e| panic!("commit {}: {}", file, e));
+    }
+
     pub fn one(&self, file: &str, id: &str, fields: &[&str]) {
         self.put(file, &[(id.to_string(), rec(fields))]);
     }

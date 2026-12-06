@@ -27,7 +27,7 @@ fn inv(cur_encrypted: bool, amt_extra: &str) -> Env {
     e.op(r#"{"op":"define_field","file":"INV","name":"LC","pos":4,"type":"text","shape":"multi","group":"LINES"}"#);
     e.op(&format!(r#"{{"op":"set_currency","file":"INV","field":"AMT",{}}}"#, amt_extra));
     e.op(r#"{"op":"set_currency","file":"INV","field":"LP","currency_field":"LC"}"#);
-    e.put(
+    e.put_stored(
         "INV",
         &[
             ("i1", rec(&["1200.00", "EUR", &vm(&["1.5000", "2.2500"]), &vm(&["EUR", "USD"])])),
@@ -139,7 +139,7 @@ fn a_reader_who_may_not_read_the_currency_field_sees_no_symbol_no_code_no_text_a
     assert!(d.last().unwrap().contains("EUR") && d.last().unwrap().contains("USD"), "{:?}", d);
     // the places are the FIELD's: a currency with no places, or three, never shows through
     let e = inv(true, r#""currency_field":"CUR""#);
-    e.put("INV", &[("i5", rec(&["1500.00", "JPY", "", ""])), ("i6", rec(&["1.500", "BHD", "", ""]))]);
+    e.put_stored("INV", &[("i5", rec(&["1500.00", "JPY", "", ""])), ("i6", rec(&["1.500", "BHD", "", ""]))]);
     let d = lines(&e.run_with(&r, None, &[], &masked).unwrap());
     assert!(d.contains(&"detail | i5 | 1,500.00".to_string()) && d.contains(&"detail | i6 | 1.50".to_string()), "{:?}", d);
 }
@@ -153,7 +153,7 @@ fn enco(cur_encrypted: bool) -> Env {
     e.op(r#"{"op":"define_field","file":"ENCO","name":"ELAMT","pos":2,"type":"number(2)","shape":"multi","group":"ELINES"}"#);
     e.op(&format!(r#"{{"op":"define_field","file":"ENCO","name":"ELCUR","pos":3,"type":"text","shape":"multi","group":"ELINES"{}}}"#, if cur_encrypted { r#","encrypted":true"# } else { "" }));
     e.op(r#"{"op":"set_currency","file":"ENCO","field":"ELAMT","currency_field":"ELCUR"}"#);
-    e.put(
+    e.put_stored(
         "ENCO",
         &[
             ("o1", rec(&["c", &vm(&["10.00", "20.00"]), &vm(&["EUR", "USD"])])),

@@ -76,6 +76,8 @@ pub struct FileVar {
     pub name: String,
     pub ks: u32,
     pub info: Option<FileInfo>,
+    /// The catalog generation this description was taken at (DF-8, V1): at a later generation it is looked up again before use.
+    pub gen: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +138,8 @@ pub struct RecMeta {
     pub id: Option<String>,
     /// A hash of the stored text the record was read with; None while it does not exist in the file (`new`, `read_or_new` of an absent id).
     pub etag: Option<u64>,
+    /// The catalog generation `info` was taken at (DF-8, V1).
+    pub gen: u64,
 }
 
 impl Value {
@@ -210,6 +214,8 @@ pub struct FileInfo {
     /// Which fields are encrypted, by position (shorter than `fields` means "not encrypted").  A run that holds no field key (the command
     /// line) reads them as the mask and cannot set or change them (DF-4).
     pub encrypted: Vec<bool>,
+    /// The file's id (`row.id`, empty for a file made before ids): a file dropped and made again under the name has another (DF-8, V2a).
+    pub file_id: String,
 }
 
 /// What an encrypted field reads as where no field key is held: the mask the API shows a reader without the decrypt right.
@@ -385,6 +391,11 @@ pub trait CatalogView: Send + Sync {
     fn names(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The catalog's generation: it moves whenever the catalog is installed again (a change was made); a run's cached views of files
+    /// are as current as the generation they were taken at (DF-8, V2).  A catalog that never changes answers 0.
+    fn generation(&self) -> u64 {
+        0
+    }
     /// The answer of a computed member of a record of `file` (its id, its stored text): the text and whether it is an Invalid value.
     /// None when this catalog has no such member.
     fn computed_member(&self, _file: &str, _id: &str, _record: &str, _name: &str) -> Option<Result<(String, bool), String>> {
@@ -423,7 +434,7 @@ pub struct SimpleCatalog {
 impl SimpleCatalog {
     pub fn add(&mut self, name: &str, fields: Vec<FieldInfo>) -> u32 {
         let ks = limits::FIRST_FILE_NUMBER + self.files.len() as u32;
-        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes: Vec::new(), computed: Vec::new(), folds: Vec::new(), money: Vec::new(), encrypted: Vec::new() });
+        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes: Vec::new(), computed: Vec::new(), folds: Vec::new(), money: Vec::new(), encrypted: Vec::new(), file_id: String::new() });
         ks
     }
 }
@@ -432,7 +443,7 @@ impl SimpleCatalog {
     /// A file whose fields also have shapes (lists, groups, refs): `shapes` by field position.
     pub fn add_shaped(&mut self, name: &str, fields: Vec<FieldInfo>, shapes: Vec<FieldShape>) -> u32 {
         let ks = limits::FIRST_FILE_NUMBER + self.files.len() as u32;
-        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes, computed: Vec::new(), folds: Vec::new(), money: Vec::new(), encrypted: Vec::new() });
+        self.files.push(FileInfo { name: name.to_ascii_lowercase(), keyspace: ks, fields, shapes, computed: Vec::new(), folds: Vec::new(), money: Vec::new(), encrypted: Vec::new(), file_id: String::new() });
         ks
     }
 }

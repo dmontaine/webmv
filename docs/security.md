@@ -156,7 +156,38 @@ with `PATIENTS` field 2 (`SSN`):
   answer or in the job's output or error. This holds for a file whose only encrypted field is a money field's currency field, and for
   every way of reaching the file - its name, `catalog{...}`, a ref followed (`o.customer.name`: following a ref also needs the right to
   read the target file, as `partner()` and a formula do), a group's file value. The program's `try` / `catch` does not see this refusal:
-  a call answers `403`, a job or a scheduled run ends in error carrying `permission.denied` - never `ok`.
+  a call answers `403`, a job or a scheduled run ends in error carrying `sys.permission.denied` (the code the program was given) - never `ok`.
+- **a running program meets a newly encrypted file at its next use** (6 Dec 2026). A call, a form handler or a job that began before an
+  administrator encrypted a field of a file it uses is refused at its next use of that file, fatally, exactly as if the file had been
+  encrypted before it began: it cannot read the new seal in clear, and a record it read before the change cannot be written back as
+  plain text. (The program's view of its files is looked up again whenever the catalog changed; a file dropped and made again
+  under the same name answers `file.unknown`, never the new file's records.)
+- **storage refuses plain text at an encrypted position**, whoever the writer is and whatever it believes: a write (API, program,
+  command line) that would store, at an encrypted position of a record, anything but what is stored there now (byte for byte), nothing,
+  or a seal that opens for that file, field and record, is refused whole - `422 record.encrypted` (`field N of FILE is encrypted and the
+  value written is not sealed: nothing was written`) - and a transaction that read the record before an encryption or a re-seal
+  and writes it after is refused `409 record.conflict` (`the record ID of FILE changed while this transaction was open: read it again and
+  retry`). A process that holds no field keys (the in-memory test harness) passes only a value that is byte for byte what is stored.
+  A position held by a stored computed field or a ref cannot be encrypted (the change is refused, nothing sealed). Data an earlier
+  build stored in plain text at an encrypted position stays until it is sealed again (`wmv catalog check` counts it as `unsealed`).
+- **while a file is being encrypted its writers wait or are refused**: `encrypt_fields`, the adoption of a file that holds data
+  with `encrypted` positions, and `define_field` / `alter_field` with `encrypted: true` all take the file's lock first, before they
+  read anything, and seal every record under it (a database whose values are being sealed again after a rekey refuses them before
+  they wait). An API write of
+  the file in that time waits for the lock as the API does and then answers `423 lock.timeout`; a program's write in a transaction
+  waits for the lock: if the change lets go first (it commits, or gives up at its own timeout) the write goes on, otherwise it ends
+  `sys.lock.timeout` (no number of seconds is promised); the change itself waits for every record lock in the file and then answers
+  `423 lock.timeout` with nothing sealed and the catalog unchanged.
+- **a refused access of a program is audited.** Every refusal the VM gives a program for a file - `open`, `catalog{...}`, `new()`,
+  `read`, `each`, `select`, `has()`, a ref followed, `partner()`, a formula's lookup, a write, a delete - leaves an entry in the
+  database's audit trail: `read.refused` for a read (`a read of FILE by program PROG was refused: CODE`), `write.refused` for a write
+  or delete, with the door (`call`, `form` or `job`), the file, the program (a definer-rights subroutine under its own name), what was
+  wanted (`access`), and the code the program was given - `sys.permission.denied` (fatal: encrypted files, grant gaps at `read`,
+  a write or delete the grant does not allow, a delete of a file not granted) or `permission.denied` (a grant gap at `catalog{...}` or at the file of a `write ... to FILE, id`, which a `try` can
+  catch). Never a value, never a record's text. A
+  run writes one `read.refused` entry for each program, file and refusal, at most 100, and when it ends one more (file `*`) saying
+  how many further refused reads were not each audited; `write.refused` is one for each record refused. A failure to write an entry
+  never changes the refusal; the server logs it once per run.
 - **the command line holds no field key.** `wmv basic run` reads an encrypted field as the mask `***` - never the sealed `e2:` token and never
   plain text - and refuses a write that sets or changes one (`record.encrypted`, naming the field; nothing is written; a program that
   clears one is refused too). A record written back as it was read, with the mask unchanged, keeps its sealed value, as the API does.

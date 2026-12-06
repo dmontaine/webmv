@@ -135,10 +135,17 @@ impl Vm {
             _ => return Err(internal("a walk over a file lost the file's name")),
         };
         let key = fname.to_ascii_lowercase();
+        // (V2) each row of the walk is read by the file as it is now: a file encrypted since the walk began is refused as one that was
+        // encrypted before
+        self.sync_views();
         let info: Arc<FileInfo> = match self.file_infos.get(&key) {
             Some(i) => i.clone(),
             None => self.file_named(&fname)?.0,
         };
+        if info.has_encrypted() {
+            let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: None, gen: self.view_gen };
+            self.need(&fv, crate::Need::Read)?;
+        }
         loop {
             let next = match list_slot(self, tmp) {
                 Some(Value::List(sl)) => sl.next_id(),
@@ -157,7 +164,7 @@ impl Vm {
                 Ok(Some(b)) => {
                     let t = Vm::bytes_to_text(b)?;
                     let etag = crate::records::etag_of(&t);
-                    let rv = Value::Record(Arc::new(RecMeta { info: info.clone(), id: Some(id), etag: Some(etag) }), info.shield(&t));
+                    let rv = Value::Record(Arc::new(RecMeta { info: info.clone(), id: Some(id), etag: Some(etag), gen: self.view_gen }), info.shield(&t));
                     self.set_loc(var, rv)?;
                     return Ok(true);
                 }

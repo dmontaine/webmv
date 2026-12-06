@@ -44,6 +44,16 @@ impl Env {
         self.db.session().write(ks, id.as_bytes(), &parts.join(&FIELD_MARK)).unwrap();
     }
 
+    /// As `put`, without the commit trigger: data an earlier build stored (plain text at an encrypted position).
+    fn put_raw(&self, file: &str, id: &str, fields: &[&str]) {
+        let ks = self.db.catalog().state().files[file].row.ks;
+        let parts: Vec<&[u8]> = fields.iter().map(|f| f.as_bytes()).collect();
+        let mut s = self.db.session();
+        s.begin();
+        s.put_raw(ks, id.as_bytes(), Some(&parts.join(&FIELD_MARK))).unwrap();
+        s.commit().unwrap();
+    }
+
     fn stored(&self, file: &str, id: &str) -> Vec<Vec<u8>> {
         let ks = self.db.catalog().state().files[file].row.ks;
         let data = store::Reader::get(self.db.store().as_ref(), ks, id.as_bytes()).unwrap().expect("the record");
@@ -107,7 +117,7 @@ fn encrypt_fields_seals_the_values_already_stored_in_one_audited_transaction() {
     // doing it again seals nothing more
     assert_eq!(num(&e.ok(r#"{"op":"encrypt_fields","file":"NOTES","positions":[1]}"#), "sealed"), 0);
     // a value written in the clear into the encrypted field since (another process, a hand-made record) is sealed by the next one
-    e.put("NOTES", "N4", &["written later in the clear"]);
+    e.put_raw("NOTES", "N4", &["written later in the clear"]);
     assert_eq!(num(&e.ok(r#"{"op":"encrypt_fields","file":"NOTES","positions":[1]}"#), "sealed"), 1);
     assert_eq!(e.opened("NOTES", "N4", 1), b"written later in the clear");
 }
@@ -165,7 +175,7 @@ fn the_position_of_a_dropped_encrypted_field_is_never_given_again_so_its_old_val
     let e = Env::new();
     e.ok(r#"{"op":"create_file","file":"P"}"#);
     e.ok(r#"{"op":"define_field","file":"P","name":"SSN","pos":2,"type":"text","encrypted":true}"#);
-    e.put("P", "a", &["x", "123-45-6789"]);
+    e.put_raw("P", "a", &["x", "123-45-6789"]);
     e.ok(r#"{"op":"encrypt_fields","file":"P","positions":[2]}"#);
     e.ok(r#"{"op":"drop_field","file":"P","name":"SSN"}"#);
     // naming the dropped position is refused, with a message that does not invite it
@@ -195,7 +205,7 @@ fn a_file_record_without_a_valid_id_is_not_read() {
 fn a_position_encrypted_before_a_field_is_defined_there_keeps_its_loose_key_id() {
     let e = Env::new();
     e.ok(r#"{"op":"create_file","file":"L","encrypted":[2]}"#);
-    e.put("L", "r1", &["x", "in the clear"]);
+    e.put_raw("L", "r1", &["x", "in the clear"]);
     // sealed against the key id of the position (no field described it), whichever field is defined there later
     assert_eq!(num(&e.ok(r#"{"op":"encrypt_fields","file":"L","positions":[2]}"#), "sealed"), 1);
     assert_eq!(e.opened("L", "r1", 2), b"in the clear");
@@ -222,7 +232,7 @@ fn catalog_check_finds_an_unsealed_value_in_an_encrypted_field_and_encrypt_field
     let clean = e.db.catalog().check_file("INV").unwrap();
     assert_eq!(clean.total, 0, "{}", clean.text());
     // a value written without the seal, as command-line BASIC did before DF-4
-    e.put("INV", "bad", &["x", "ZZZ-SECRET"]);
+    e.put_raw("INV", "bad", &["x", "ZZZ-SECRET"]);
     let r = e.db.catalog().check_file("INV").unwrap();
     assert_eq!(r.total, 1, "{}", r.text());
     assert_eq!(r.fields.iter().find(|f| f.field == "CUR").and_then(|f| f.counts.get("unsealed")), Some(&1), "{}", r.text());
@@ -231,4 +241,135 @@ fn catalog_check_finds_an_unsealed_value_in_an_encrypted_field_and_encrypt_field
     assert_eq!(num(&e.ok(r#"{"op":"encrypt_fields","file":"INV","positions":[2]}"#), "sealed"), 1);
     assert_eq!(e.db.catalog().check_file("INV").unwrap().total, 0);
     assert_eq!(e.opened("INV", "bad", 2), b"ZZZ-SECRET");
+}
+
+/// DF-8 B3: `encrypt_fields` holds the file from its first step: a record lock another session holds makes it wait, then refuse on
+/// timeout - nothing sealed, the catalog version not moved - and once the lock is released it succeeds.
+#[test]
+fn encrypt_fields_waits_for_a_held_record_then_refuses_and_seals_nothing() {
+    let e = Env::new();
+    e.ok(r#"{"op":"create_file","file":"ORDERS"}"#);
+    e.ok(r#"{"op":"define_field","file":"ORDERS","name":"AMOUNT","pos":1,"type":"text"}"#);
+    e.put("ORDERS", "O1", &["19.99"]);
+    e.put("ORDERS", "O2", &["5.00"]);
+    let ks = e.db.catalog().state().files["ORDERS"].row.ks;
+    e.db.txn().set_lock_timeout(std::time::Duration::from_millis(300));
+    let version = e.db.catalog().state().version;
+    let mut holder = e.db.session();
+    holder.lock_record(ks, b"O1", locks::Mode::Update).unwrap();
+    let err = e.op(r#"{"op":"encrypt_fields","file":"ORDERS","positions":[1]}"#).unwrap_err();
+    assert!(err.to_lowercase().contains("lock") || err.to_lowercase().contains("timeout"), "{}", err);
+    assert_eq!(e.stored("ORDERS", "O1")[0], b"19.99", "nothing was sealed");
+    assert_eq!(e.stored("ORDERS", "O2")[0], b"5.00");
+    assert_eq!(e.db.catalog().state().version, version, "the version did not move");
+    assert!(e.db.catalog().state().files["ORDERS"].row.encrypted.is_empty());
+    drop(holder);
+    assert_eq!(num(&e.ok(r#"{"op":"encrypt_fields","file":"ORDERS","positions":[1]}"#), "sealed"), 2);
+    assert!(is_v2(&e.stored("ORDERS", "O1")[0]) && is_v2(&e.stored("ORDERS", "O2")[0]));
+}
+
+fn two_field_file(e: &Env) {
+    e.ok(r#"{"op":"create_file","file":"ORDERS"}"#);
+    e.ok(r#"{"op":"define_field","file":"ORDERS","name":"AMOUNT","pos":1,"type":"text"}"#);
+    e.put("ORDERS", "O1", &["19.99", "secret one"]);
+    e.put("ORDERS", "O2", &["5.00", "secret two"]);
+}
+
+/// DF-8 B3 widened (F1): `define_field` with `encrypted: true` takes the file lock first, as `encrypt_fields` does: a held record lock
+/// makes it wait, then refuse on timeout - nothing sealed, no field defined, the version not moved.
+#[test]
+fn define_field_encrypted_waits_for_a_held_record_then_refuses_and_seals_nothing() {
+    let e = Env::new();
+    two_field_file(&e);
+    let ks = e.db.catalog().state().files["ORDERS"].row.ks;
+    e.db.txn().set_lock_timeout(std::time::Duration::from_millis(300));
+    let version = e.db.catalog().state().version;
+    let mut holder = e.db.session();
+    holder.lock_record(ks, b"O1", locks::Mode::Update).unwrap();
+    let err = e.op(r#"{"op":"define_field","file":"ORDERS","name":"NOTE","pos":2,"type":"text","encrypted":true}"#).unwrap_err();
+    assert!(err.to_lowercase().contains("lock") || err.to_lowercase().contains("timeout"), "{}", err);
+    assert_eq!(e.stored("ORDERS", "O1")[1], b"secret one", "nothing was sealed");
+    assert_eq!(e.db.catalog().state().version, version, "the version did not move");
+    assert!(e.db.catalog().state().files["ORDERS"].row.encrypted.is_empty());
+    drop(holder);
+    e.ok(r#"{"op":"define_field","file":"ORDERS","name":"NOTE","pos":2,"type":"text","encrypted":true}"#);
+    assert!(is_v2(&e.stored("ORDERS", "O1")[1]) && is_v2(&e.stored("ORDERS", "O2")[1]));
+}
+
+/// The same for `alter_field` with `encrypted: true`.
+#[test]
+fn alter_field_encrypted_waits_for_a_held_record_then_refuses_and_seals_nothing() {
+    let e = Env::new();
+    two_field_file(&e);
+    e.ok(r#"{"op":"define_field","file":"ORDERS","name":"NOTE","pos":2,"type":"text"}"#);
+    let ks = e.db.catalog().state().files["ORDERS"].row.ks;
+    e.db.txn().set_lock_timeout(std::time::Duration::from_millis(300));
+    let version = e.db.catalog().state().version;
+    let mut holder = e.db.session();
+    holder.lock_record(ks, b"O1", locks::Mode::Update).unwrap();
+    let err = e.op(r#"{"op":"alter_field","file":"ORDERS","name":"NOTE","encrypted":true}"#).unwrap_err();
+    assert!(err.to_lowercase().contains("lock") || err.to_lowercase().contains("timeout"), "{}", err);
+    assert_eq!(e.stored("ORDERS", "O1")[1], b"secret one", "nothing was sealed");
+    assert_eq!(e.db.catalog().state().version, version, "the version did not move");
+    assert!(e.db.catalog().state().files["ORDERS"].row.encrypted.is_empty());
+    drop(holder);
+    e.ok(r#"{"op":"alter_field","file":"ORDERS","name":"NOTE","encrypted":true}"#);
+    assert!(is_v2(&e.stored("ORDERS", "O1")[1]));
+}
+
+/// F7: a sealing change on a database whose values are being sealed again after a rekey is refused BEFORE it waits for a lock (a held
+/// record answers `backup.busy` at once, not a lock timeout).
+#[test]
+fn a_frozen_database_refuses_a_sealing_change_before_waiting_for_a_lock() {
+    let e = Env::new();
+    two_field_file(&e);
+    let ks = e.db.catalog().state().files["ORDERS"].row.ks;
+    e.db.txn().set_lock_timeout(std::time::Duration::from_secs(20));
+    e.db.catalog().set_encryption_frozen(true);
+    let mut holder = e.db.session();
+    holder.lock_record(ks, b"O1", locks::Mode::Update).unwrap();
+    let start = std::time::Instant::now();
+    for op in [
+        r#"{"op":"encrypt_fields","file":"ORDERS","positions":[1]}"#,
+        r#"{"op":"define_field","file":"ORDERS","name":"NOTE","pos":2,"type":"text","encrypted":true}"#,
+    ] {
+        let err = e.op(op).unwrap_err();
+        assert!(err.contains("backup.busy"), "{}", err);
+    }
+    assert!(start.elapsed().as_secs() < 5, "refused without waiting for the held record");
+    drop(holder);
+    assert_eq!(e.stored("ORDERS", "O1")[1], b"secret one");
+}
+
+/// DF-8 B3: while the change holds the file, a write of the file is refused at once (the lock's answer) - here the change is a
+/// transaction of the same shape: the file lock taken as the first step of `apply_guarded` is the one `lock_file` takes.
+#[test]
+fn a_write_while_the_file_is_held_exclusively_is_refused() {
+    let e = Env::new();
+    e.ok(r#"{"op":"create_file","file":"ORDERS"}"#);
+    e.ok(r#"{"op":"define_field","file":"ORDERS","name":"AMOUNT","pos":1,"type":"text"}"#);
+    e.put("ORDERS", "O1", &["19.99"]);
+    let ks = e.db.catalog().state().files["ORDERS"].row.ks;
+    let mut holder = e.db.session();
+    holder.begin();
+    holder.lock_file(ks).unwrap();
+    let mut w = e.db.session();
+    let err = w.write(ks, b"O2", b"1.00").unwrap_err().to_string();
+    assert!(err.to_lowercase().contains("lock") || err.to_lowercase().contains("held"), "{}", err);
+    holder.rollback();
+    w.write(ks, b"O2", b"1.00").unwrap();
+}
+
+/// DF-8 B7: a ref's position cannot be encrypted: nothing sealed, the version not moved.
+#[test]
+fn encrypt_fields_refuses_a_ref_and_seals_nothing() {
+    let e = Env::new();
+    e.ok(r#"{"op":"create_file","file":"CUSTOMERS"}"#);
+    e.ok(r#"{"op":"create_file","file":"ORDERS"}"#);
+    e.ok(r#"{"op":"define_field","file":"ORDERS","name":"CUSTOMER","pos":1,"type":"ref","ref":{"file":"CUSTOMERS","reverse":"ORDERS_PLACED"}}"#);
+    let version = e.db.catalog().state().version;
+    let err = e.op(r#"{"op":"encrypt_fields","file":"ORDERS","positions":[1]}"#).unwrap_err();
+    assert!(err.contains("cannot be encrypted while it is unique, a ref or computed"), "{}", err);
+    assert_eq!(e.db.catalog().state().version, version);
+    assert!(e.db.catalog().state().files["ORDERS"].row.encrypted.is_empty());
 }

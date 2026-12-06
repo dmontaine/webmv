@@ -134,8 +134,20 @@ impl Env {
         self.op(r#"{"op":"define_field","file":"PEOPLE","name":"SSN","pos":2,"type":"text","encrypted":true}"#);
         self.op(r#"{"op":"define_field","file":"PEOPLE","name":"SALARY","pos":3,"type":"number(2)","encrypted":true}"#);
         self.op(r#"{"op":"define_field","file":"PEOPLE","name":"AGE","pos":4,"type":"integer"}"#);
-        self.put("PEOPLE", &[("p1", rec(&["Ann", "111-22-3333", "1000.00", "40"])), ("p2", rec(&["Bob", "444-55-6666", "2500.50", "30"]))]);
+        self.put_stored("PEOPLE", &[("p1", rec(&["Ann", "111-22-3333", "1000.00", "40"])), ("p2", rec(&["Bob", "444-55-6666", "2500.50", "30"]))]);
         self
+    }
+
+    /// Test data at ENCRYPTED positions: plain text stored as it is (these tests model encryption as stored text masked by the
+    /// host's `present`).  The storage backstop (DF-8 B1) refuses plain text through a session, so this commits the batch below the
+    /// transaction layer; for files with no index.
+    pub fn put_stored(&self, file: &str, recs: &[(&str, Vec<u8>)]) {
+        let ks = self.cat.state().files[file].row.ks;
+        let mut b = store::Batch::new();
+        for (id, data) in recs {
+            b.put(ks, id.as_bytes(), data);
+        }
+        self.db.commit(b, &[]).unwrap_or_else(|e| panic!("commit {}: {}", file, e));
     }
 
     pub fn run_with(&self, report: &str, saved: Option<&str>, given: &[(&str, &str)], host: &dyn Host) -> Result<Doc, ReportError> {
