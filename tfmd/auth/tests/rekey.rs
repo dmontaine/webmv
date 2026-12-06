@@ -252,7 +252,7 @@ fn a_copy_left_half_keyed_by_a_crash_is_never_visible_to_a_swap_and_a_start_remo
     }
     assert!(db::backup::restore::prepared_of(&dir, "main").is_none());
     // a start removes the partial folder (a rekey of the prepared copy is not resumable: it is made again from the backup)
-    db::backup::restore::tidy(&dir, 0);
+    db::backup::restore::tidy(&dir, &sys.backups_root(), 0);
     assert!(!partial.exists());
     // and a new prepare of the same backup goes through
     let req = auth::restores::RestoreRequest { db: "main", target: auth::restores::TargetText::Backup(before.stamp.clone()), as_name: None, from: None };

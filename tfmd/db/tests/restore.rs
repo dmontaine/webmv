@@ -426,7 +426,7 @@ fn a_prepared_copy_expires_after_24_hours_and_a_swap_of_it_is_refused() {
     let expires = r.expires_ms.unwrap();
     assert_eq!(expires - restore::prepared_of(&d.0, "crm").unwrap().created_ms, restore::EXPIRES_AFTER_MS);
     // not yet: nothing is removed
-    assert!(restore::tidy(&d.0, expires - 1000).is_empty());
+    assert!(restore::tidy(&d.0, d.backups(), expires - 1000).is_empty());
     assert!(d.0.join("crm.prepared").exists());
     // a swap after the expiry is refused and removes the copy
     let mut req = swap_request(&d, &d.backups(), "crm", &id, &db, &m);
@@ -436,7 +436,7 @@ fn a_prepared_copy_expires_after_24_hours_and_a_swap_of_it_is_refused() {
     // a start removes an expired copy and one that was being made
     let r = restore::prepare(&request(&d, &d.backups(), "crm", Target::Latest, Some(&db), &m)).unwrap();
     std::fs::create_dir_all(d.0.join("crm.prepared.partial")).unwrap();
-    let gone = restore::tidy(&d.0, r.expires_ms.unwrap() + 1);
+    let gone = restore::tidy(&d.0, d.backups(), r.expires_ms.unwrap() + 1);
     assert_eq!(gone, vec![("crm".to_string(), r.restore_id.unwrap())]);
     assert!(!d.0.join("crm.prepared").exists() && !d.0.join("crm.prepared.partial").exists());
 }

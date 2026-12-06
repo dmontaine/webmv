@@ -364,10 +364,17 @@ impl System {
             Ok(i) => i,
             Err(RestoreError::Backup(e)) => {
                 if e.kind == Kind::RestoreExpired {
-                    // an expired copy is removed, and the audit remembers its id
+                    // an expired copy is removed, and the audit remembers its id - under the database's backup lock (tried, never
+                    // waited for: held means something is at work on the name, and nothing is removed), and only when it is
+                    // still that copy and still expired once the lock is held
                     if restore::prepared_of(&self.dir, db).is_some_and(|p| p.restore_id == id) {
-                        let _ = restore::discard(&self.dir, db);
-                        self.audit_backup(actor, client, true, db, "backup.restore_expired", format!("the prepared copy {} of {} expired and was removed", id, db), |n| n.s("restore_id", id));
+                        if let Ok(_held) = db::backup::lock(&self.backups_root(), db) {
+                            let now = names::ms_now();
+                            if restore::prepared_of(&self.dir, db).is_some_and(|p| p.restore_id == id && p.expires_ms <= now) {
+                                let _ = restore::discard(&self.dir, db);
+                                self.audit_backup(actor, client, true, db, "backup.restore_expired", format!("the prepared copy {} of {} expired and was removed", id, db), |n| n.s("restore_id", id));
+                            }
+                        }
                     }
                 }
                 return Err(self.refused(actor, client, db, e));
@@ -583,7 +590,7 @@ impl System {
     /// The prepared copies past 24 hours are removed (each is one audit entry); and the swaps an open found interrupted
     /// are put in the audit.  Run at a start and about every ten seconds by the server's backup thread.
     pub fn restore_tidy(&self, actor: &str, client: &str) {
-        for (db, id) in restore::tidy(&self.dir, names::ms_now()) {
+        for (db, id) in restore::tidy(&self.dir, &self.backups_root(), names::ms_now()) {
             self.audit_backup(actor, client, true, &db, "backup.restore_expired", format!("the prepared copy {} of {} expired and was removed", id, db), |n| n.s("restore_id", &id));
         }
         self.audit_recovered_swaps(actor, client);

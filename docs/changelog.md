@@ -6,6 +6,14 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A running server no longer removes a restore being made (DF-10, 5 Dec 2026)
+
+**Fixed:** the server's ten-second tidy removed the half-made copy of a restore in progress (`i/o error: disk I/O error`) - old: any
+`backup restore ... --as NAME` or API restore could lose its copy to a tick; new: the maker holds NAME's backup lock until the copy is
+in place, the tidy (and a swap's discard of an expired copy) removes a copy only when it can take that lock, and a copy left by a
+process that ended is still removed at the next tick. A second restore into a name being made answers `backup.busy` (`409`; the
+command line, exit 1): `a restore, backup, verification or prune of NAME is running now: try again when it has ended`.
+
 ## Locales and world currencies, part 3 (5 Dec 2026)
 
 **Fixed (security):** command-line BASIC (`wmv basic run`) wrote an encrypted field without its seal and read a sealed one as its raw `e2:`

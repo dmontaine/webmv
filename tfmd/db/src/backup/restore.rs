@@ -636,15 +636,20 @@ pub fn kept_of(data_dir: &Path, name: &str) -> Vec<Kept> {
 }
 
 /// What a start does about the prepared copies: the ones past 24 hours are removed (each is returned: database and
-/// restore id, for the audit), and a copy that was being made when the process stopped is removed.
-pub fn tidy(data_dir: &Path, now_ms: u64) -> Vec<(String, String)> {
+/// restore id, for the audit), and a copy that was being made when the process stopped is removed.  A folder is looked at
+/// without a lock; only to REMOVE one is the database's backup lock tried (`lock_root` is where `.locks` is; never waited
+/// for): a held lock means a restore, backup or swap is at work on that name, and the folder is left for a later tick.
+pub fn tidy(data_dir: &Path, lock_root: &Path, now_ms: u64) -> Vec<(String, String)> {
     let mut expired = Vec::new();
     let Ok(rd) = std::fs::read_dir(data_dir) else { return expired };
     for e in rd.flatten() {
         let f = e.file_name().to_string_lossy().into_owned();
         if let Some(name) = f.strip_suffix(PARTIAL_SUFFIX) {
             if names::valid_db_name(name) && e.path().is_dir() {
-                let _ = super::make::remove_tree(&e.path());
+                let Ok(_held) = super::lock(lock_root, name) else { continue };
+                if e.path().is_dir() {
+                    let _ = super::make::remove_tree(&e.path());
+                }
             }
         } else if let Some(name) = f.strip_suffix(PREPARED_SUFFIX) {
             if !(names::valid_db_name(name) && e.path().is_dir()) {
@@ -654,6 +659,19 @@ pub fn tidy(data_dir: &Path, now_ms: u64) -> Vec<(String, String)> {
             if super::swap::intent_path(data_dir, name).exists() {
                 continue;
             }
+            let would_remove = match prepared_of(data_dir, name) {
+                Some(p) => p.expires_ms <= now_ms,
+                // a folder with no readable record is not a prepared copy: it cannot be swapped, so it is removed
+                None => true,
+            };
+            if !would_remove {
+                continue;
+            }
+            let Ok(_held) = super::lock(lock_root, name) else { continue };
+            // look again, now that nothing else can be changing it
+            if !e.path().is_dir() || super::swap::intent_path(data_dir, name).exists() {
+                continue;
+            }
             match prepared_of(data_dir, name) {
                 Some(p) if p.expires_ms <= now_ms => {
                     if super::make::remove_tree(&e.path()).is_ok() {
@@ -661,7 +679,6 @@ pub fn tidy(data_dir: &Path, now_ms: u64) -> Vec<(String, String)> {
                     }
                 }
                 Some(_) => {}
-                // a folder with no readable record is not a prepared copy: it cannot be swapped, so it is removed
                 None => {
                     let _ = super::make::remove_tree(&e.path());
                 }
@@ -671,28 +688,66 @@ pub fn tidy(data_dir: &Path, now_ms: u64) -> Vec<(String, String)> {
     expired
 }
 
+/// Test hook (not in a release build): `prepare --as` waits here, holding its locks, after it made its partial folder.
+#[cfg(test)]
+pub(crate) static PAUSE_AFTER_PARTIAL: std::sync::Mutex<Option<(String, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn pause_point(target: &str) {
+    let hook = {
+        let mut g = PAUSE_AFTER_PARTIAL.lock().unwrap();
+        if g.as_ref().is_some_and(|h| h.0 == target) { g.take() } else { None }
+    };
+    if let Some((_, reached, go)) = hook {
+        let _ = reached.send(());
+        let _ = go.recv();
+    }
+}
+
 /// Prepares a restore (or, with `as_name`, makes the copy a database of its own).
 pub fn prepare(req: &Request<'_>) -> Result<Prepared, BackupError> {
     if !names::valid_db_name(req.name) {
         return Err(BackupError::new(Kind::NotFound, format!("{} is not a database name", req.name)));
     }
     let target = req.as_name.unwrap_or(req.name);
-    if let Some(a) = req.as_name {
-        if !names::valid_new_db_name(a) {
-            return Err(BackupError::new(Kind::Refused, format!("{:?} is not a name for a new database: 1 to 64 characters, lower-case letters, digits, '_', '-' and '.', not `system`, not ending in .prepared and without .before-restore-", a)));
-        }
+    let exists_refusal = |a: &str| -> Result<(), BackupError> {
         let p = crate::Paths::of(&req.data_dir.join(a));
         if p.any_exists() || !p.move_leftovers().is_empty() || prepared_dir(req.data_dir, a).exists() {
             return Err(BackupError::new(Kind::Exists, format!("there is a database {} already: restore under another name, or swap the restore into {} itself with `wmv backup swap`", a, a)));
         }
+        Ok(())
+    };
+    if let Some(a) = req.as_name {
+        if !names::valid_new_db_name(a) {
+            return Err(BackupError::new(Kind::Refused, format!("{:?} is not a name for a new database: 1 to 64 characters, lower-case letters, digits, '_', '-' and '.', not `system`, not ending in .prepared and without .before-restore-", a)));
+        }
+        exists_refusal(a)?;
     }
     let _lock = lock(req.lock_root, req.name)?;
+    // the target's own lock too (a second one, tried, never waited for), held until the copy is in place or removed
+    let _target_lock = match req.as_name {
+        Some(a) if a != req.name => {
+            let l = lock(req.lock_root, a).map_err(|e| {
+                if e.kind == Kind::Busy {
+                    BackupError::new(Kind::Busy, format!("a restore, backup, verification or prune of {} is running now: try again when it has ended", a))
+                } else {
+                    e
+                }
+            })?;
+            // the check again, now that no other maker can be at work on the name
+            exists_refusal(a)?;
+            Some(l)
+        }
+        _ => None,
+    };
     // a backup of a retired database key is prepared too (a copy for a swap): it ends brought to the keys in use
     let ch = choose_with(req, req.as_name.is_none())?;
     let partial = partial_dir(req.data_dir, target);
     let _ = super::make::remove_tree(&partial);
     std::fs::create_dir(&partial).map_err(|e| BackupError::failed(format!("{}: {}", partial.display(), crate::master::reason(&e))))?;
     std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o700))?;
+    #[cfg(test)]
+    pause_point(target);
     let result = (|| -> Result<Prepared, BackupError> {
         let built = build(req, &ch, target, &partial, true)?;
         let (rekeyed, archive_position, bytes) = match (ch.retired, req.live) {
@@ -883,6 +938,97 @@ mod tests {
         let Json::Obj(o) = json::parse(&t).unwrap() else { panic!() };
         assert_eq!(o.len(), 3);
         assert_eq!(jstr(&o, "code").as_deref(), Some("backup.restore_origin"));
+    }
+
+    #[test]
+    fn a_restore_being_made_is_not_tidied_away_and_a_second_into_the_same_name_is_busy() {
+        let dir = std::env::temp_dir().join(format!("wmv-df10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let backups = dir.join("backups");
+        let m = SecretKey::from_bytes(&[22; 32]);
+        let src = crate::Database::create(&dir.join("crm"), &m).unwrap();
+        {
+            let mut s = src.session();
+            s.write(40, b"a", b"1").unwrap();
+        }
+        super::super::make::backup_now(&backups, &src, &m, &super::super::make::Options::default()).unwrap();
+        let mk = |as_name: &'static str| {
+            let (dir, backups, m) = (dir.clone(), backups.clone(), m.clone());
+            std::thread::spawn(move || {
+                let req = Request { data_dir: &dir, root: &backups, lock_root: &backups, name: "crm", target: Target::Latest, as_name: Some(as_name), master: &m, master_gen: 1, live: None, now_ms: names::ms_now() };
+                prepare(&req).map(|_| ()).map_err(|e| (e.kind, e.message))
+            })
+        };
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        *PAUSE_AFTER_PARTIAL.lock().unwrap() = Some(("rold".to_string(), reached_tx, go_rx));
+        let first = mk("rold");
+        reached_rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+        let partial = dir.join("rold.prepared.partial");
+        assert!(partial.is_dir());
+        // a tidy leaves the folder being made, and takes no lock of its own on it
+        assert!(tidy(&dir, &backups, names::ms_now() + 1).is_empty());
+        assert!(partial.is_dir());
+        // a second restore into the same name is busy, with the sentence, and does not touch the first one's folder
+        // (from another source database: the same source would meet the first one's source lock instead)
+        let other = crate::Database::create(&dir.join("other"), &m).unwrap();
+        super::super::make::backup_now(&backups, &other, &m, &super::super::make::Options::default()).unwrap();
+        let second = {
+            let (dir, backups, m) = (dir.clone(), backups.clone(), m.clone());
+            std::thread::spawn(move || {
+                let req = Request { data_dir: &dir, root: &backups, lock_root: &backups, name: "other", target: Target::Latest, as_name: Some("rold"), master: &m, master_gen: 1, live: None, now_ms: names::ms_now() };
+                prepare(&req).map(|_| ()).map_err(|e| (e.kind, e.message))
+            })
+        };
+        let e = second.join().unwrap().unwrap_err();
+        assert_eq!(e.0, Kind::Busy);
+        assert_eq!(e.1, "a restore, backup, verification or prune of rold is running now: try again when it has ended");
+        assert!(partial.is_dir());
+        go_tx.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        // done: the partial folder is gone, and the lock is free
+        assert!(!partial.exists());
+        assert!(super::super::lock(&backups, "rold").is_ok());
+        drop(src);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tidy_skips_a_held_name_removes_a_free_one_and_locks_nothing_it_keeps() {
+        let dir = std::env::temp_dir().join(format!("wmv-df10t-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backups = dir.join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        let record = |db: &str, id: &str, expires: u64| {
+            let d = prepared_dir(&dir, db);
+            std::fs::create_dir_all(&d).unwrap();
+            let text = format!("{{\"restore_id\":\"{}\",\"db\":\"{}\",\"backup\":\"b\",\"last_transaction\":1,\"line\":1,\"instant_ms\":1,\"expires_ms\":{}}}\n", id, db, expires);
+            std::fs::write(d.join(RECORD_FILE), text).unwrap();
+        };
+        let id_a = "a".repeat(32);
+        let id_b = "b".repeat(32);
+        let id_k = "c".repeat(32);
+        record("held", &id_a, 100);
+        record("free", &id_b, 100);
+        record("fresh", &id_k, u64::MAX / 2);
+        std::fs::create_dir_all(dir.join("held2.prepared.partial")).unwrap();
+        std::fs::create_dir_all(dir.join("free2.prepared.partial")).unwrap();
+        let h1 = super::super::lock(&backups, "held").unwrap();
+        let h2 = super::super::lock(&backups, "held2").unwrap();
+        let gone = tidy(&dir, &backups, 1000);
+        assert_eq!(gone, vec![("free".to_string(), id_b.clone())]);
+        assert!(prepared_dir(&dir, "held").is_dir() && !prepared_dir(&dir, "free").exists());
+        assert!(dir.join("held2.prepared.partial").is_dir() && !dir.join("free2.prepared.partial").exists());
+        // the one it kept (not expired) was never locked: a lock of that name succeeds
+        assert!(super::super::lock(&backups, "fresh").is_ok());
+        drop((h1, h2));
+        // released: the held ones go, the expired one is returned once
+        let gone = tidy(&dir, &backups, 1000);
+        assert_eq!(gone, vec![("held".to_string(), id_a)]);
+        assert!(!dir.join("held2.prepared.partial").exists());
+        assert!(tidy(&dir, &backups, 1000).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

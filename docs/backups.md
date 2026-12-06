@@ -145,7 +145,9 @@ opens the restored database.
 **A copy of its own**: `--as NAME` makes an ordinary database NAME from the same work (never expires, same `db_id`, a new key file for
 the same database key, a **new audit journal** whose first entry names the source, its first backup, a quiet start). `--from DIR`
 (command line only) takes the backups from another folder (`DIR/NAME/STAMP/`) and needs `--as`: an **open** backup restores on any
-machine; a sealed one is refused, naming its master key's id.
+machine; a sealed one is refused, naming its master key's id. A restore into a name that another restore, backup, verification or
+prune is working on answers busy (`backup.busy`, `409`) and makes nothing; and the server removes a half-made or expired copy only
+when no restore holds that name.
 
 **The API** (an administrator in admin mode; never a token, never an agent): `POST /api/v1/system/restores` with `{"db": "main"}` and
 one of `"to"`, `"before"`, `"latest": true`, `"backup"` (and `"as"`) answers `201`; `POST /api/v1/system/restores/{id}/swap` with
