@@ -6,6 +6,12 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A server that cannot start leaves nothing behind (DF-18, 6 Dec 2026)
+
+**Fixed:** old: `wmv serve` on a port another process held, or with an unknown `--socket-group`, left its Unix socket file behind, and a
+client found a socket that refused instead of none; new: the port binds first, the group is checked before the socket is made, and any
+start that fails removes the files it made and everything it registered; the messages are unchanged.
+
 ## A `wmv` built with test hooks says so (DF-17, 6 Dec 2026)
 
 **Changed (internal):** old: a `wmv` built in a workspace test run could carry the test seams and print only `wmv X.Y.Z`; new: such a

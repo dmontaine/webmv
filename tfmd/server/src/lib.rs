@@ -91,6 +91,14 @@ fn bind_unix(path: &Path, group: Option<&str>) -> Result<UnixListener, String> {
 
 fn bind_unix_mode(path: &Path, group: Option<&str>, mode: u32) -> Result<UnixListener, String> {
     let err = |what: &str, e: std::io::Error| format!("{}: {}: {}", path.display(), what, db::master::reason(&e));
+    // DF-18 S1a: the group is resolved before anything is made, so an unknown one leaves no file.
+    let gid = match group {
+        Some(g) => match oslayer::group_id(g) {
+            Some(gid) => Some(gid),
+            None => return Err(format!("the group {} does not exist (needed for {})", g, path.display())),
+        },
+        None => None,
+    };
     if let Ok(md) = std::fs::symlink_metadata(path) {
         use std::os::unix::fs::FileTypeExt;
         if !md.file_type().is_socket() {
@@ -104,14 +112,71 @@ fn bind_unix_mode(path: &Path, group: Option<&str>, mode: u32) -> Result<UnixLis
     let l = UnixListener::bind(path).map_err(|e| err("cannot listen", e))?;
     // Only the owner and the group may connect (0660; the administration socket 0600); the bind
     // itself used the process's umask.
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| err("cannot set the mode", e))?;
-    if let Some(g) = group {
-        match oslayer::group_id(g) {
-            Some(gid) => oslayer::set_group(path, gid).map_err(|e| err("cannot give the socket to its group", e))?,
-            None => return Err(format!("the group {} does not exist (needed for {})", g, path.display())),
+    // A failure from here on removes the file just made, while the listener `l` is still held (DF-18 S1a).
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+        let _ = std::fs::remove_file(path);
+        return Err(err("cannot set the mode", e));
+    }
+    if let Some(gid) = gid {
+        if let Err(e) = oslayer::set_group(path, gid) {
+            let _ = std::fs::remove_file(path);
+            return Err(err("cannot give the socket to its group", e));
         }
     }
     Ok(l)
+}
+
+/// A file's (device, inode), to recognise the socket this call made (DF-18 S2a).
+fn file_ident(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// What a failed `Server::start` undoes (DF-18 S2): armed right after `local::set_context`, disarmed at `Ok`.
+struct StartUndo {
+    dir: PathBuf,
+    /// The context a server already running in this process on this directory had at entry (DF-18 F3).
+    previous: Option<(Arc<System>, SecretKey)>,
+    /// The socket files this call bound, each with its (device, inode) at bind time.
+    sockets: Vec<(PathBuf, Option<(u64, u64)>)>,
+    discovery: bool,
+    armed: bool,
+}
+
+impl StartUndo {
+    fn bound(&mut self, p: &Path) {
+        self.sockets.push((p.to_path_buf(), file_ident(p)));
+    }
+
+    /// Removes the socket files this call made - only a path that still holds the file it bound.
+    fn unlink_sockets(&mut self) {
+        for (p, id) in self.sockets.drain(..) {
+            if id.is_some() && file_ident(&p) == id {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+impl Drop for StartUndo {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.unlink_sockets();
+        match self.previous.take() {
+            // another server in this process owns the directory: its context stays (it is put back), its files and databases are not ours
+            Some((sys, key)) => local::set_context(&self.dir, sys, key),
+            None => {
+                if self.discovery {
+                    local::remove_discovery(&self.dir);
+                }
+                local::clear_context(&self.dir);
+                // declared before `api` in `Server::start`, so the API is already dropped here
+                db::share::forget_dir(&self.dir);
+            }
+        }
+    }
 }
 
 impl Server {
@@ -120,7 +185,10 @@ impl Server {
         // From here on this process is the one owner of every database: what it has open is shared
         // with the administration commands it carries out for local clients.
         db::share::enable();
+        let previous = local::context_for(&cfg.data_dir);
         local::set_context(&cfg.data_dir, sys.clone(), master.clone());
+        // Declared before `api`, so on every return it drops after it (DF-18 S2).
+        let mut undo = StartUndo { dir: cfg.data_dir.clone(), previous, sockets: Vec::new(), discovery: false, armed: true };
         // the API reads and sets the very allowance and stream count the HTTP server draws from
         let mut api_cfg = cfg.api.clone();
         api_cfg.bodies = cfg.limits.bodies.clone();
@@ -138,13 +206,21 @@ impl Server {
         let mut listeners = Vec::new();
         let mut socket = None;
         let mut tcp = None;
+        // The port binds first: a taken port fails before any file exists (DF-18 S1).
+        let tcp_listener = match cfg.port {
+            Some(port) => {
+                let l = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{}: cannot listen: {}", port, db::master::reason(&e)))?;
+                tcp = l.local_addr().ok();
+                Some(l)
+            }
+            None => None,
+        };
         if let Some(p) = &cfg.socket {
             listeners.push(http::Listener::Unix(bind_unix(p, cfg.socket_group.as_deref())?, p.clone()));
+            undo.bound(p);
             socket = Some(p.clone());
         }
-        if let Some(port) = cfg.port {
-            let l = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{}: cannot listen: {}", port, db::master::reason(&e)))?;
-            tcp = l.local_addr().ok();
+        if let Some(l) = tcp_listener {
             listeners.push(http::Listener::Tcp(l));
         }
         if listeners.is_empty() {
@@ -152,15 +228,35 @@ impl Server {
         }
         let mut admin = None;
         if let Some(p) = &cfg.admin_socket {
-            listeners.push(http::Listener::UnixAdmin(bind_unix_mode(p, None, 0o600)?, p.clone()));
+            // the listeners are still held here, so the file is removed with no one able to replace it
+            let l = match bind_unix_mode(p, None, 0o600) {
+                Ok(l) => l,
+                Err(e) => {
+                    undo.unlink_sockets();
+                    return Err(e);
+                }
+            };
+            undo.bound(p);
+            listeners.push(http::Listener::UnixAdmin(l, p.clone()));
             let uids = cfg.admin_uids.clone().unwrap_or_else(|| vec![0, oslayer::effective_uid().unwrap_or(0)]);
             admin = Some(local::Admin::new(api.clone(), cfg.data_dir.clone(), uids));
-            // The tools find the socket here (the data directory is the server's, mode 0700).
-            local::write_discovery(&cfg.data_dir, p)?;
         }
         let front: Arc<dyn http::Handler> = Arc::new(local::Front::new(api.clone(), admin));
         api.publish_audit_heads("start");
-        let running = http::Server::start(front, listeners, cfg.limits.clone()).map_err(|e| format!("cannot start: {}", e))?;
+        let running = match http::Server::start(front, listeners, cfg.limits.clone()) {
+            Ok(r) => r,
+            // the listeners moved into the failed start: the files go only where the path still holds what this call bound (S2a)
+            Err(e) => return Err(format!("cannot start: {}", e)),
+        };
+        if let Some(p) = &cfg.admin_socket {
+            // The tools find the socket here (the data directory is the server's, mode 0700); only a server that is serving is found.
+            if let Err(e) = local::write_discovery(&cfg.data_dir, p) {
+                undo.discovery = true;
+                running.stop();
+                return Err(e);
+            }
+            undo.discovery = true;
+        }
         let quit = Arc::new(AtomicBool::new(false));
         let mut bg = vec![api.start_reaper()];
         {
@@ -247,6 +343,7 @@ impl Server {
         }
         api.set_ready(true);
         api.log("info", "listening", vec![("socket", socket.as_ref().map_or(text::json::Json::Null, |p| auth::jx::s(&p.display().to_string()))), ("port", tcp.map_or(text::json::Json::Null, |a| auth::jx::n(a.port() as u64)))]);
+        undo.armed = false;
         Ok(Server { running: Some(running), api, bg, quit, socket, tcp, admin_socket: cfg.admin_socket.clone(), data_dir: cfg.data_dir.clone() })
     }
 
@@ -323,4 +420,222 @@ pub fn serve_until_signal_or_restart(cfg: ServerConfig, sys: Arc<System>, master
     let restart = RESTART.swap(false, Ordering::SeqCst) && !oslayer::stop_requested();
     s.stop();
     Ok(restart)
+}
+
+/// DF-18: a server that cannot start leaves nothing behind.
+#[cfg(test)]
+mod df18_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    static N: AtomicU32 = AtomicU32::new(0);
+
+    struct Env {
+        dir: PathBuf,
+        master: SecretKey,
+        sys: Arc<System>,
+    }
+
+    impl Env {
+        fn new() -> Env {
+            let n = N.fetch_add(1, Ordering::SeqCst);
+            let dir = std::env::temp_dir().join(format!("wmv-df18-{}-{}", std::process::id(), n));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let master = SecretKey::generate();
+            let cfg = auth::Config { moderate_hash: false, ..auth::Config::default() };
+            let sys = Arc::new(System::create(&dir, &master, cfg).unwrap());
+            db::Database::create(&dir.join("main"), &master).unwrap();
+            // a database made while sharing is on (another test of this process turned it on) is registered; the start's own opening is what is tested
+            db::share::forget_dir(&dir);
+            Env { dir, master, sys }
+        }
+
+        fn cfg(&self) -> ServerConfig {
+            ServerConfig::new(&self.dir)
+        }
+
+        fn start(&self, cfg: ServerConfig) -> Result<Server, String> {
+            Server::start(cfg, self.sys.clone(), self.master.clone())
+        }
+
+        fn main_db(&self) -> PathBuf {
+            self.dir.join("main")
+        }
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            db::share::forget_dir(&self.dir);
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn taken_port() -> (TcpListener, u16) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = l.local_addr().unwrap().port();
+        (l, p)
+    }
+
+    fn err_of(r: Result<Server, String>) -> String {
+        match r {
+            Ok(s) => {
+                s.stop();
+                panic!("the start was expected to fail")
+            }
+            Err(e) => e,
+        }
+    }
+
+    fn nothing_left(e: &Env) {
+        assert!(local::context_for(&e.dir).is_none(), "the context stays");
+        assert!(db::share::lookup(&e.main_db()).is_none(), "the database stays registered");
+        assert!(!e.dir.join(local::DISCOVERY_FILE).exists(), "the discovery file stays");
+    }
+
+    #[test]
+    fn df18_a_taken_port_leaves_no_socket_no_context_no_database() {
+        let e = Env::new();
+        let (_held, port) = taken_port();
+        let sock = e.dir.join("s.sock");
+        let mut cfg = e.cfg();
+        cfg.socket = Some(sock.clone());
+        cfg.port = Some(port);
+        let m = err_of(e.start(cfg));
+        assert!(m.contains("cannot listen"), "{}", m);
+        assert!(m.contains(&format!("127.0.0.1:{}", port)), "{}", m);
+        assert!(!sock.exists());
+        nothing_left(&e);
+    }
+
+    #[test]
+    fn df18_b_with_an_admin_socket_neither_socket_nor_discovery_file_stays() {
+        let e = Env::new();
+        let (_held, port) = taken_port();
+        let (sock, admin) = (e.dir.join("s.sock"), e.dir.join("admin.sock"));
+        let mut cfg = e.cfg();
+        cfg.socket = Some(sock.clone());
+        cfg.admin_socket = Some(admin.clone());
+        cfg.port = Some(port);
+        err_of(e.start(cfg));
+        assert!(!sock.exists() && !admin.exists());
+        nothing_left(&e);
+    }
+
+    #[test]
+    fn df18_b2_a_refused_admin_socket_removes_the_socket_made_before_it() {
+        let e = Env::new();
+        let (sock, admin) = (e.dir.join("s.sock"), e.dir.join("admin.sock"));
+        // a regular file where the admin socket should go: refused, and never removed
+        std::fs::write(&admin, "not a socket").unwrap();
+        let mut cfg = e.cfg();
+        cfg.socket = Some(sock.clone());
+        cfg.admin_socket = Some(admin.clone());
+        let m = err_of(e.start(cfg));
+        assert!(m.contains("exists and is not a socket"), "{}", m);
+        assert!(!sock.exists(), "the first socket stays");
+        assert_eq!(std::fs::read_to_string(&admin).unwrap(), "not a socket");
+        nothing_left(&e);
+    }
+
+    #[test]
+    fn df18_c_an_unknown_group_is_refused_and_makes_no_file() {
+        let e = Env::new();
+        let sock = e.dir.join("s.sock");
+        let mut cfg = e.cfg();
+        cfg.socket = Some(sock.clone());
+        cfg.socket_group = Some("nosuchgroupdf18".into());
+        let m = err_of(e.start(cfg));
+        assert!(m.contains("the group nosuchgroupdf18 does not exist"), "{}", m);
+        assert!(!sock.exists());
+        nothing_left(&e);
+        // the helper on its own
+        let own = e.dir.join("own.sock");
+        let m = bind_unix_mode(&own, Some("nosuchgroupdf18"), 0o660).err().unwrap();
+        assert!(m.contains("does not exist"), "{}", m);
+        assert!(!own.exists());
+    }
+
+    #[test]
+    fn df18_d_the_same_configuration_starts_and_stops_after_a_failed_start() {
+        let e = Env::new();
+        let (held, port) = taken_port();
+        let (sock, admin) = (e.dir.join("s.sock"), e.dir.join("admin.sock"));
+        let mk = |port: Option<u16>| {
+            let mut cfg = e.cfg();
+            cfg.socket = Some(sock.clone());
+            cfg.admin_socket = Some(admin.clone());
+            cfg.port = port;
+            cfg
+        };
+        err_of(e.start(mk(Some(port))));
+        drop(held);
+        let s = e.start(mk(Some(0))).unwrap_or_else(|m| panic!("{}", m));
+        assert!(s.tcp_addr().is_some());
+        assert!(UnixStream::connect(&sock).is_ok());
+        assert!(local::context_for(&e.dir).is_some());
+        assert!(e.dir.join(local::DISCOVERY_FILE).exists());
+        s.stop();
+        assert!(!sock.exists() && !admin.exists());
+        nothing_left(&e);
+    }
+
+    #[test]
+    fn df18_e_a_second_directory_on_the_same_socket_leaves_the_first_server_whole() {
+        let a = Env::new();
+        let b = Env::new();
+        let sock = a.dir.join("s.sock");
+        let mut cfg = a.cfg();
+        cfg.socket = Some(sock.clone());
+        cfg.admin_socket = Some(a.dir.join("admin.sock"));
+        let first = a.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        let mut cfg = b.cfg();
+        cfg.socket = Some(sock.clone());
+        let m = err_of(b.start(cfg));
+        assert!(m.contains("another server is listening there"), "{}", m);
+        assert!(sock.exists());
+        assert!(UnixStream::connect(&sock).is_ok(), "the first server no longer answers");
+        assert!(local::context_for(&a.dir).is_some());
+        assert!(a.dir.join(local::DISCOVERY_FILE).exists());
+        assert!(db::share::lookup(&a.main_db()).is_some());
+        nothing_left(&b);
+        first.stop();
+    }
+
+    #[test]
+    fn df18_f_a_second_start_on_a_running_directory_leaves_the_first_server_whole() {
+        let a = Env::new();
+        let mut cfg = a.cfg();
+        cfg.socket = Some(a.dir.join("s.sock"));
+        cfg.admin_socket = Some(a.dir.join("admin.sock"));
+        let first = a.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        let (_held, port) = taken_port();
+        let other = Env::new();
+        let mut cfg = a.cfg();
+        cfg.port = Some(port);
+        // the failing start carries ANOTHER System, so only a put-back context is the live server's own
+        let _ = err_of(Server::start(cfg, other.sys.clone(), other.master.clone()));
+        let (sys, _) = local::context_for(&a.dir).expect("the first server's context");
+        assert!(Arc::ptr_eq(&sys, &a.sys), "the context is not the live server's");
+        assert!(!Arc::ptr_eq(&sys, &other.sys));
+        assert!(a.dir.join(local::DISCOVERY_FILE).exists());
+        assert!(db::share::lookup(&a.main_db()).is_some());
+        assert!(UnixStream::connect(a.dir.join("s.sock")).is_ok());
+        first.stop();
+    }
+
+    #[test]
+    fn df18_g_a_discovery_failure_after_the_http_start_removes_both_sockets_and_the_context() {
+        let e = Env::new();
+        let (sock, admin) = (e.dir.join("s.sock"), e.dir.join("admin.sock"));
+        // a directory where the discovery file goes: the write fails once the server is already serving
+        std::fs::create_dir(e.dir.join(local::DISCOVERY_FILE)).unwrap();
+        let mut cfg = e.cfg();
+        cfg.socket = Some(sock.clone());
+        cfg.admin_socket = Some(admin.clone());
+        let _ = err_of(e.start(cfg));
+        assert!(!sock.exists() && !admin.exists(), "a socket file stays");
+        assert!(local::context_for(&e.dir).is_none());
+        assert!(db::share::lookup(&e.main_db()).is_none());
+    }
 }
