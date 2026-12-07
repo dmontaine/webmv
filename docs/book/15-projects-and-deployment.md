@@ -479,8 +479,9 @@ order_price	subroutine	-	f78a04d5f023c2f64d7c5e00cdbe6ed77bb8c30b1e783e8f854d59f
 shop_totals	subroutine	developer	709684aa737a2df26d08bdb0a554aef48c8f5c327c5d81b82bfea958a4b29659	not trusted
 ```
 
-Two more rules. **Access to the operating system** (`os`: running a command, reading a file outside the database) is trusted the same
-way, by the digest, with the paths it may reach (`--os PATH[:rw]`). And an AI agent can never call a program that has
+Two more rules. **Access to the operating system** (`os`: reading and writing files outside the database; a program can never run a
+command) is trusted the same way, by the digest, with the paths it may reach (`--os PATH[:rw]`); the work is done by a separate,
+confined helper process that can reach only those paths and no network or socket (security.md, "OS access"). And an AI agent can never call a program that has
 definer rights (chapter 14). Chapter 16 says who may trust.
 
 **Try it.** Trust the digest of version 2 again (`wmv trust --list`, then `wmv trust shop_totals ... --definer`). Then change

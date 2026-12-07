@@ -8,8 +8,8 @@ use crate::gate::StreamGate;
 use crate::wire::{self, Fail};
 use crate::{Body, Conn, Handler, Limits, Response, Sink};
 use std::io;
-use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::net::TcpListener;
+use std::os::unix::net::UnixListener;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 /// Where the server listens.
 pub enum Listener {
-    /// The Unix socket and its path (so a stop can wake the acceptor).
+    /// The Unix socket and its path (for the callers that name it; a stop wakes the acceptor through the listener, never by the path).
     Unix(UnixListener, PathBuf),
     /// The administration socket: its connections are marked `admin` (and nothing else is).
     UnixAdmin(UnixListener, PathBuf),
@@ -37,7 +37,7 @@ pub struct Running {
     stop: Arc<AtomicBool>,
     acceptors: Vec<JoinHandle<()>>,
     workers: Vec<JoinHandle<()>>,
-    wakers: Vec<Box<dyn Fn() + Send>>,
+    wakers: Vec<Box<dyn FnOnce() + Send>>,
     streams: Arc<StreamGate>,
     /// The threads that serve the administration socket: outside the worker pool, so a full queue never turns the administrator away.
     admin_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -90,8 +90,10 @@ impl Server {
             let is_admin = matches!(l, Listener::UnixAdmin(..));
             let (handler, limits, streams, admin_threads) = (handler.clone(), limits.clone(), streams.clone(), admin_threads.clone());
             match l {
-                Listener::Unix(l, path) | Listener::UnixAdmin(l, path) => {
+                Listener::Unix(l, _path) | Listener::UnixAdmin(l, _path) => {
                     let admin = is_admin;
+                    // DF-20 W1: a second descriptor of the same socket, owned by the waker, taken before `l` moves into the acceptor
+                    let clone = l.try_clone()?;
                     running.acceptors.push(spawn(std::thread::Builder::new().name("http-accept-unix".into()), Box::new(move || {
                         for c in l.incoming() {
                             if stop2.load(Ordering::SeqCst) {
@@ -118,12 +120,10 @@ impl Server {
                         }
                     }))?);
                     // the waker only after its acceptor exists (DF-19 S2)
-                    running.wakers.push(Box::new(move || {
-                        let _ = UnixStream::connect(&path);
-                    }));
+                    running.wakers.push(wake_through(WakeClone::Unix(clone)));
                 }
                 Listener::Tcp(l) => {
-                    let addr = l.local_addr()?;
+                    let clone = l.try_clone()?;
                     running.acceptors.push(spawn(std::thread::Builder::new().name("http-accept-tcp".into()), Box::new(move || {
                         for c in l.incoming() {
                             if stop2.load(Ordering::SeqCst) {
@@ -134,9 +134,7 @@ impl Server {
                             }
                         }
                     }))?);
-                    running.wakers.push(Box::new(move || {
-                        let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
-                    }));
+                    running.wakers.push(wake_through(WakeClone::Tcp(clone)));
                 }
             }
         }
@@ -152,6 +150,26 @@ impl Server {
             }
         }
     }
+}
+
+/// A second descriptor of a listening socket, held by its waker.
+enum WakeClone {
+    Unix(UnixListener),
+    Tcp(TcpListener),
+}
+
+/// DF-20 W1: the waker of one acceptor.  It never connects to anything: it shuts the listener down for reading
+/// (`oslayer::shutdown_read`), which ends the blocked `accept` whether or not the socket's file still exists.
+fn wake_through(c: WakeClone) -> Box<dyn FnOnce() + Send> {
+    Box::new(move || {
+        let r = match &c {
+            WakeClone::Unix(l) => oslayer::shutdown_read(l),
+            WakeClone::Tcp(l) => oslayer::shutdown_read(l),
+        };
+        if let Err(e) = r {
+            eprintln!("stop: cannot wake an acceptor: {}", e);
+        }
+    })
 }
 
 /// Queues the connection for a worker; with every worker busy and the queue full, it goes to the one thread outside the pool, which
@@ -253,7 +271,7 @@ impl Running {
     /// returns when every thread has gone (streams get 5 seconds).
     pub fn stop(self) {
         self.stop.store(true, Ordering::SeqCst);
-        for w in &self.wakers {
+        for w in self.wakers {
             w();
         }
         for a in self.acceptors {
@@ -410,6 +428,93 @@ fn serve(mut conn: Box<dyn Conn>, handler: &Arc<dyn Handler>, lim: &Arc<Limits>,
         }
     }
     conn.shutdown_both();
+}
+
+/// DF-20: a stop returns even when its socket's file or folder is gone (a hang fails the test, it never hangs the run).
+#[cfg(test)]
+mod df20_tests {
+    use super::*;
+    use crate::Request;
+
+    struct Nil;
+    impl Handler for Nil {
+        fn handle(&self, _req: &Request) -> Response {
+            Response::problem(404, "none", "none")
+        }
+    }
+
+    fn limits() -> Limits {
+        let mut l = Limits::default();
+        l.workers = 2;
+        l
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("wmv-df20-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Runs the stop on a thread and waits for it at most 10 seconds.
+    fn stops_within_10s(run: Running) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            run.stop();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(10)).is_ok()
+    }
+
+    #[test]
+    fn df20_a_unix_server_stops_with_its_folder_removed() {
+        let dir = scratch("a");
+        let sock = dir.join("s");
+        let ls = vec![Listener::Unix(UnixListener::bind(&sock).unwrap(), sock.clone())];
+        let run = Server::start(Arc::new(Nil), ls, limits()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(stops_within_10s(run), "the stop did not return");
+    }
+
+    #[test]
+    fn df20_b_a_tcp_server_stops() {
+        let ls = vec![Listener::Tcp(TcpListener::bind(("127.0.0.1", 0)).unwrap())];
+        let run = Server::start(Arc::new(Nil), ls, limits()).unwrap();
+        assert!(stops_within_10s(run), "the stop did not return");
+    }
+
+    #[test]
+    fn df20_c_an_admin_socket_server_stops_with_its_folder_removed() {
+        let dir = scratch("c");
+        let (s, a) = (dir.join("s"), dir.join("admin.sock"));
+        let ls = vec![Listener::Unix(UnixListener::bind(&s).unwrap(), s.clone()), Listener::UnixAdmin(UnixListener::bind(&a).unwrap(), a.clone())];
+        let run = Server::start(Arc::new(Nil), ls, limits()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(stops_within_10s(run), "the stop did not return");
+    }
+
+    #[test]
+    fn df20_h_a_failed_start_with_its_folder_removed_returns() {
+        let dir = scratch("h");
+        let sock = dir.join("s");
+        let ls = vec![Listener::Unix(UnixListener::bind(&sock).unwrap(), sock.clone()), Listener::Tcp(TcpListener::bind(("127.0.0.1", 0)).unwrap())];
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d2 = dir.clone();
+        std::thread::spawn(move || {
+            let mut calls = 0usize;
+            // health + two workers + the Unix acceptor = four spawns; the fifth (the TCP acceptor) removes the folder, then fails
+            let r = Server::start_with(Arc::new(Nil), ls, limits(), |b, f| {
+                calls += 1;
+                if calls == 5 {
+                    let _ = std::fs::remove_dir_all(&d2);
+                    return Err(io::Error::other("injected spawn failure"));
+                }
+                b.spawn(f)
+            });
+            let _ = tx.send(r.is_err());
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("the failed start did not return"), true);
+    }
 }
 
 /// DF-19 S2: a spawn that fails leaves no thread of the start behind.

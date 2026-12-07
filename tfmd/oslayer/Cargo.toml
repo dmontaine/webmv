@@ -5,3 +5,8 @@ edition = "2021"
 rust-version = "1.93"
 
 [dependencies]
+
+# DF-24: the confined-process probes make their own single-threaded child processes, so libtest is not used.
+[[test]]
+name = "confine_probes"
+harness = false

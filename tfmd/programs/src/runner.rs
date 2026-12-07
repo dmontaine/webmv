@@ -134,6 +134,10 @@ impl Refusals {
     }
 
     fn append(&self, ks: u32, id: &str, action: journal::audit::Action, note: auth::Note) {
+        self.append_full(ks, id, action, journal::audit::Outcome::Denied, note);
+    }
+
+    fn append_full(&self, ks: u32, id: &str, action: journal::audit::Action, outcome: journal::audit::Outcome, note: auth::Note) {
         let entry = journal::audit::Entry {
             time_ms: journal::audit::now_ms(),
             session: 0,
@@ -144,7 +148,7 @@ impl Refusals {
             record_id: id.as_bytes().to_vec(),
             fields: Vec::new(),
             action,
-            outcome: journal::audit::Outcome::Denied,
+            outcome,
             before: None,
             after: Some(note.to_json().to_text().into_bytes()),
         };
@@ -196,6 +200,20 @@ impl Refusals {
                 self.append(ks, id, action, note);
             }
         }
+    }
+
+    /// The os-helper of this run was ended by the kernel's system-call filter (SIGSYS, DF-24 F4): one entry naming the run and the program.
+    fn helper_killed(&self) {
+        // a filter kill is a probable attack: one error line in the server's log EVERY time, whatever the journal write does
+        if let Some(l) = &self.audit.log {
+            l("error", &format!("the os-helper of program {} (database {}) was ended by the system-call filter (SIGSYS)", self.program, self.database));
+        }
+        let note = auth::Note::new("os.helper.killed", format!("the helper process of program {} was ended by the system-call filter (SIGSYS)", self.program))
+            .s("door", &self.door)
+            .s("program", &self.program)
+            .s("why", &self.why)
+            .n("status", 500);
+        self.append_full(0, "", journal::audit::Action::Read, journal::audit::Outcome::Failed, note);
     }
 
     /// When the run ends: the one entry that says how many reads refused past the cap were not each audited (A4).
@@ -336,7 +354,8 @@ impl Trust for DbTrust {
 
     fn os_spawn(&self, permit: &OsPermit) -> Result<Box<dyn OsSession>, String> {
         let exe = self.env.helper_exe.as_ref().ok_or("this server has no helper program configured")?;
-        crate::oshelper::spawn(exe, permit)
+        let refusals = self.refusals.for_program(&permit.program);
+        crate::oshelper::spawn(exe, permit, Some(Box::new(move || refusals.helper_killed())))
     }
 }
 

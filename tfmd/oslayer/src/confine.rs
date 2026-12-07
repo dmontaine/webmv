@@ -4,10 +4,14 @@
 
 //! Confinement for the out-of-process helper (server design section 10).
 //!
-//! Linux without root: `prctl(PR_SET_NO_NEW_PRIVS)`, Landlock (raw system calls 444-446, the same
-//! numbers on every architecture), closing inherited descriptors, and no core dump of the helper.
-//! Landlock needs kernel 5.13; where it is missing `confine` refuses, so the helper never runs
-//! unconfined.
+//! Linux without root: `prctl(PR_SET_NO_NEW_PRIVS)`, a system-call filter (`seccomp`: no socket of
+//! any kind, no `io_uring`, no `ptrace` family, no `pidfd_getfd`, no `execve`; DF-24), Landlock (raw
+//! system calls 444-446, the same numbers on every architecture; the file rules, from ABI 4 the TCP
+//! rules, from ABI 6 the abstract-socket and signal scopes), closing inherited descriptors, and no
+//! core dump of the helper.  `confine` runs only in a process with ONE thread (Landlock's
+//! `restrict_self` binds the calling thread alone), in this order: thread check, no-new-privileges,
+//! the filter, Landlock.  Landlock needs kernel 5.13 and the filter a kernel with seccomp; where either
+//! is missing `confine` refuses, so the helper never runs unconfined.
 
 extern "C" {
     fn syscall(num: i64, ...) -> i64;
@@ -41,9 +45,63 @@ const LL_REFER: u64 = 1 << 13;
 const LL_TRUNCATE: u64 = 1 << 14;
 const LL_IOCTL_DEV: u64 = 1 << 15;
 
+const LL_NET_BIND_TCP: u64 = 1 << 0;
+const LL_NET_CONNECT_TCP: u64 = 1 << 1;
+const LL_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+const LL_SCOPE_SIGNAL: u64 = 1 << 1;
+
+/// Always passed whole (24 bytes): the kernel accepts a larger struct when the fields it does not know are zero.
 #[repr(C)]
 struct RulesetAttr {
     handled_access_fs: u64,
+    handled_access_net: u64,
+    scoped: u64,
+}
+
+/// What the ruleset handles at a Landlock ABI: `(file accesses, TCP accesses, scopes, size of the attribute)`.  The size is always 24
+/// bytes with zeros where the ABI does not know the field; TCP bind / connect are handled from ABI 4 (with no rule, so refused), the
+/// abstract-socket and signal scopes from ABI 6.
+pub fn ruleset_for_abi(abi: u32) -> (u64, u64, u64, usize) {
+    let mut fs = LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_READ_DIR | LL_REMOVE_DIR | LL_REMOVE_FILE | LL_MAKE_CHAR | LL_MAKE_DIR | LL_MAKE_REG | LL_MAKE_SOCK | LL_MAKE_FIFO | LL_MAKE_BLOCK | LL_MAKE_SYM;
+    if abi >= 2 {
+        fs |= LL_REFER;
+    }
+    if abi >= 3 {
+        fs |= LL_TRUNCATE;
+    }
+    if abi >= 5 {
+        fs |= LL_IOCTL_DEV;
+    }
+    let net = if abi >= 4 { LL_NET_BIND_TCP | LL_NET_CONNECT_TCP } else { 0 };
+    let scoped = if abi >= 6 { LL_SCOPE_ABSTRACT_UNIX_SOCKET | LL_SCOPE_SIGNAL } else { 0 };
+    (fs, net, scoped, std::mem::size_of::<RulesetAttr>())
+}
+
+/// The `Threads:` count of a `/proc/self/status` text, if it has one.
+pub fn threads_in_status(status: &str) -> Option<u32> {
+    status.lines().find_map(|l| l.strip_prefix("Threads:")).and_then(|v| v.trim().parse().ok())
+}
+
+/// Checks the descriptors the helper was given: 0 and 1 must be pipes (FIFOs), 2 a pipe, a regular file or the null device.  A terminal
+/// or a socket there is a way out (ioctl on a terminal, a socket to the server), so it is refused.
+pub fn check_standard_fds() -> Result<(), String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::os::unix::io::BorrowedFd;
+    const SENTENCE: &str = "the helper's standard input and output must be pipes, and its error a pipe, a file or /dev/null";
+    for fd in 0..3 {
+        // SAFETY: descriptors 0-2 are not owned by this function; the borrow lasts only for the duplication below, in which the
+        // kernel refuses a descriptor that is not open (a closed one is refused with the sentence).  The duplicate is OUR descriptor,
+        // owned and closed by its `File`; the original is never closed.
+        let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+        let f = std::fs::File::from(borrowed.try_clone_to_owned().map_err(|_| SENTENCE.to_string())?);
+        let md = f.metadata().map_err(|_| SENTENCE.to_string())?;
+        let t = md.file_type();
+        let ok = t.is_fifo() || (fd == 2 && (t.is_file() || (t.is_char_device() && md.rdev() == 0x103)));
+        if !ok {
+            return Err(SENTENCE.to_string());
+        }
+    }
+    Ok(())
 }
 
 #[repr(C, packed)]
@@ -94,35 +152,25 @@ pub fn set_undumpable() {
 pub fn confine(paths: &[(std::path::PathBuf, bool)]) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
     let abi = landlock_abi().ok_or_else(|| "this kernel has no Landlock (needs Linux 5.13 or later), so the helper cannot be confined".to_string())?;
-    let mut handled = LL_EXECUTE
-        | LL_WRITE_FILE
-        | LL_READ_FILE
-        | LL_READ_DIR
-        | LL_REMOVE_DIR
-        | LL_REMOVE_FILE
-        | LL_MAKE_CHAR
-        | LL_MAKE_DIR
-        | LL_MAKE_REG
-        | LL_MAKE_SOCK
-        | LL_MAKE_FIFO
-        | LL_MAKE_BLOCK
-        | LL_MAKE_SYM;
-    if abi >= 2 {
-        handled |= LL_REFER;
+    // Landlock's restrict_self binds only the calling thread, so a second thread would escape the file rules: one thread or no
+    // confinement.  Only the process itself makes threads, so there is no race with this read.
+    match std::fs::read_to_string("/proc/self/status").ok().as_deref().and_then(threads_in_status) {
+        Some(1) => {}
+        Some(_) => return Err("the helper must be confined before any thread starts".into()),
+        None => return Err("cannot tell whether the helper has one thread".into()),
     }
-    if abi >= 3 {
-        handled |= LL_TRUNCATE;
+    if crate::seccomp::native_table().is_none() {
+        return Err(crate::seccomp::NO_TABLE.into());
     }
-    if abi >= 5 {
-        handled |= LL_IOCTL_DEV;
-    }
+    let (handled, net, scoped, size) = ruleset_for_abi(abi);
     // SAFETY: no new privileges is a one-way switch taking integers only.
     if unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } != 0 {
         return Err("cannot set no-new-privileges".into());
     }
-    let attr = RulesetAttr { handled_access_fs: handled };
-    // SAFETY: `attr` is a live `#[repr(C)]` struct of the size passed.
-    let fd = unsafe { syscall(SYS_LANDLOCK_CREATE_RULESET, &attr as *const RulesetAttr, std::mem::size_of::<RulesetAttr>(), 0u64) };
+    crate::seccomp::install()?;
+    let attr = RulesetAttr { handled_access_fs: handled, handled_access_net: net, scoped };
+    // SAFETY: `attr` is a live `#[repr(C)]` struct of the size passed (`size` is its size).
+    let fd = unsafe { syscall(SYS_LANDLOCK_CREATE_RULESET, &attr as *const RulesetAttr, size, 0u64) };
     if fd < 0 {
         return Err(format!("landlock_create_ruleset failed ({})", std::io::Error::last_os_error()));
     }
@@ -149,7 +197,8 @@ pub fn confine(paths: &[(std::path::PathBuf, bool)]) -> Result<(), String> {
         }
     }
     if result.is_ok() {
-        // SAFETY: restricts this thread group with the ruleset `fd`; integers only.
+        // SAFETY: restricts the CALLING THREAD only (flags 0) with the ruleset `fd`; integers only.  That is why `confine` first
+        // refuses unless the process has exactly one thread.
         if unsafe { syscall(SYS_LANDLOCK_RESTRICT_SELF, fd as i64, 0u64) } != 0 {
             result = Err(format!("landlock_restrict_self failed ({})", std::io::Error::last_os_error()));
         }

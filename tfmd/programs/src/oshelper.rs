@@ -6,12 +6,18 @@
 //! OSDELETE run in `wmv os-helper`, a separate process spawned for one run and one approved
 //! program, speaking one JSON line each way over its standard input and output.
 //!
-//! The helper starts as an ordinary process with an empty environment, closes every inherited
-//! descriptor, refuses core dumps, changes to the first approved path and then confines itself
-//! with Landlock (`oslayer::confine`) to the approved paths: it cannot open the data directory,
-//! the master key, `/proc/<server>/mem` or anything else outside them, and it cannot execute
-//! anything.  If the kernel offers no Landlock the helper reports it and exits: it never runs
-//! unconfined.  Only regular files are opened, so a read cannot hang on a pipe or a device.
+//! The helper starts as an ordinary, single-threaded process with an empty environment.  Before it
+//! reads its configuration it checks its standard descriptors (input and output must be pipes, error a
+//! pipe, a file or /dev/null).  It then closes every inherited descriptor, refuses core dumps, changes
+//! to the first approved path and confines itself (`oslayer::confine`): Landlock limits the files to
+//! the approved paths (it cannot open the data directory, the master key, `/proc/<server>/mem` or
+//! anything else outside them) and, where the kernel has them, TCP, abstract Unix sockets and signals
+//! to other domains; a system-call filter (seccomp) answers "not permitted" to every socket call,
+//! `io_uring`, the `ptrace` family, `pidfd_getfd` and `execve`, so it cannot reach the server's
+//! administration socket nor run a program.  If the kernel offers no Landlock or no seccomp the helper
+//! reports it and exits: it never runs unconfined.  Only regular files are opened, so a read cannot
+//! hang on a pipe or a device.  A helper that makes a call of a foreign architecture is killed by the
+//! kernel; the server then writes the audit event `os.helper.killed`.
 
 use basic_vm::{OsPermit, OsReply, OsRequest, OsSession};
 use std::collections::HashMap;
@@ -96,10 +102,16 @@ pub struct HelperClient {
     child: Child,
     stdin: ChildStdin,
     rx: Receiver<Result<String, String>>,
+    /// Called once when the helper is seen to have ended by SIGSYS (the system-call filter killed it): the server's audit event.
+    on_killed: Option<Box<dyn FnOnce() + Send>>,
 }
 
-/// Starts `exe os-helper`, confined to the permit's paths, and waits until it says it is.
-pub fn spawn(exe: &Path, permit: &OsPermit) -> Result<Box<dyn OsSession>, String> {
+/// The signal a seccomp kill arrives as.
+const SIGSYS: i32 = 31;
+
+/// Starts `exe os-helper`, confined to the permit's paths, and waits until it says it is.  `on_killed` is called once if the helper
+/// ends by SIGSYS.
+pub fn spawn(exe: &Path, permit: &OsPermit, on_killed: Option<Box<dyn FnOnce() + Send>>) -> Result<Box<dyn OsSession>, String> {
     let mut child = Command::new(exe)
         .arg("os-helper")
         .env_clear()
@@ -133,7 +145,7 @@ pub fn spawn(exe: &Path, permit: &OsPermit) -> Result<Box<dyn OsSession>, String
             }
         }
     });
-    let mut c = HelperClient { child, stdin, rx };
+    let mut c = HelperClient { child, stdin, rx, on_killed };
     let cfg = Json::Obj(vec![(
         "paths".into(),
         Json::Arr(permit.paths.iter().map(|(p, w)| Json::Obj(vec![("path".into(), s(p)), ("write".into(), Json::Bool(*w))])).collect()),
@@ -149,18 +161,50 @@ pub fn spawn(exe: &Path, permit: &OsPermit) -> Result<Box<dyn OsSession>, String
 
 impl HelperClient {
     fn send_line(&mut self, line: &str) -> Result<(), String> {
-        self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.write_all(b"\n")).and_then(|_| self.stdin.flush()).map_err(|e| format!("cannot write to the helper: {}", e))
+        let r = self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.write_all(b"\n")).and_then(|_| self.stdin.flush());
+        if r.is_err() {
+            self.note_end();
+        }
+        r.map_err(|e| format!("cannot write to the helper: {}", e))
+    }
+
+    /// The helper's pipe closed: if it ended by SIGSYS (killed by the system-call filter), say so once to the server's audit.
+    fn note_end(&mut self) {
+        if self.on_killed.is_none() {
+            return;
+        }
+        for _ in 0..20 {
+            match self.child.try_wait() {
+                Ok(Some(st)) => {
+                    use std::os::unix::process::ExitStatusExt;
+                    if st.signal() == Some(SIGSYS) {
+                        if let Some(f) = self.on_killed.take() {
+                            f();
+                        }
+                    }
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => return,
+            }
+        }
     }
 
     fn recv(&mut self, wait: Duration) -> Result<OsReply, String> {
         match self.rx.recv_timeout(wait) {
             Ok(Ok(line)) => decode_reply(&line),
-            Ok(Err(e)) => Err(e),
+            Ok(Err(e)) => {
+                self.note_end();
+                Err(e)
+            }
             Err(RecvTimeoutError::Timeout) => {
                 let _ = self.child.kill();
                 Err("the helper did not answer in time and was stopped".into())
             }
-            Err(RecvTimeoutError::Disconnected) => Err("the helper process ended".into()),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.note_end();
+                Err("the helper process ended".into())
+            }
         }
     }
 }
@@ -174,8 +218,17 @@ impl OsSession for HelperClient {
 
 impl Drop for HelperClient {
     fn drop(&mut self) {
+        use std::os::unix::process::ExitStatusExt;
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        // a child already ended keeps its status (SIGKILL to a dead child changes nothing; std caches a reaped status), so a helper
+        // the filter killed between calls, or while the server waited, is still seen here
+        if let Ok(st) = self.child.wait() {
+            if st.signal() == Some(SIGSYS) {
+                if let Some(f) = self.on_killed.take() {
+                    f();
+                }
+            }
+        }
     }
 }
 
@@ -396,6 +449,12 @@ fn say(out: &mut impl Write, r: &OsReply) -> bool {
 
 /// `wmv os-helper`: confine, then serve requests until the server closes the pipe.
 pub fn run_helper(_args: &[Vec<u8>]) -> i32 {
+    // FIRST, before anything is read: what the helper was given as its standard descriptors (a terminal or a socket there is a way out)
+    if let Err(m) = oslayer::confine::check_standard_fds() {
+        say(&mut std::io::stdout(), &OsReply::Failed(m.clone()));
+        let _ = writeln!(std::io::stderr(), "{}", m);
+        return 3;
+    }
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut out = std::io::stdout();

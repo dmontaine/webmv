@@ -594,6 +594,33 @@ provider; no real service was used):
 What this does **not** protect against: a provider sees everything sent to it, including the standing text, and may keep or train on it
 as its terms say; a model can be talked into repeating its instructions; a person who runs a query the model wrote runs what it says.
 
+## 9. OS access (the os-helper): files only, in a process that is confined before it starts
+
+A BASIC program reads and writes files outside the database (OSREAD, OSWRITE, sequential files) only when the person running it has the
+`os` grant in that database **and** an administrator approved the program's digest with the paths it may reach (`wmv trust ... --os
+PATH[:rw]`, chapter 15). The work is done by a separate process, `wmv os-helper`, started for one run of one approved program. It runs
+as the server's own user, so the server confines it before it does anything:
+
+| Rule | How it is held |
+|---|---|
+| Files | Landlock limits the helper to the approved paths (read, or read and write): the data folder, the master key, `/proc/<server>/mem` and every other path answer "permission denied". It needs Linux 5.13; without Landlock the helper reports it and exits and never runs unconfined |
+| No socket of any kind | a system-call filter (seccomp) answers "not permitted" (`EPERM`) to `socket`, `socketpair`, `connect`, `bind`, `listen`, `accept`, `send*`, `recv*` and the rest of the socket family, and to `io_uring` (it can make sockets itself). A program that could make the helper run code of its own still cannot speak to the server's administration socket (`admin.sock` checks who calls by the user, and the helper is the server's user) |
+| No other process | the same filter refuses `ptrace`, `process_vm_readv`, `process_vm_writev` and `pidfd_getfd` (the ways to reach the server's open descriptors), and `execve` / `execveat`: the helper cannot run a program |
+| Foreign calls end it | a call made through another architecture's system-call table (or the x32 table on x86-64) ends the process at once; the server then writes the audit event `os.helper.killed`, naming the program |
+| Standard descriptors | the helper starts only with pipes as its input and output and a pipe, a file or `/dev/null` as its error, and refuses anything else (a terminal or a socket) before it reads a line |
+| One thread | Landlock binds the thread that asks, so the helper refuses to confine itself, and does not run, if it has more than one thread |
+| TCP, abstract sockets, signals | from Landlock ABI 4 (Linux 6.7) the helper may not bind or connect TCP; from ABI 6 (Linux 6.12) it may not connect to an abstract Unix socket or send a signal to a process outside its own confinement (the server included) |
+
+**Where a refusal is recorded.** The filter logs each refused call in the kernel's audit log. With `auditd` running that is a record
+of type `SECCOMP` in the audit log. Without it (Debian's default) it is a kernel-log line `audit: type=1326 ... syscall=N ...
+code=0x50001`, which you read with `journalctl -k` (it does not contain the word "seccomp"). With `audit=0` on the kernel command
+line there is no record. The server's own audit trail records the helper's death by the filter (`os.helper.killed`), not each refused call.
+
+**What it does not do.** Below Landlock ABI 6 (a kernel older than 6.12; a Debian 13 container on an older host is the realistic case)
+the helper can still send a signal to the server: it could stop it with `kill`. The filter does not close that (a second way, a
+signal set up on its own pipe, would stay open), so the limit is stated here: run WebMV on Linux 6.12 or later, as Debian 13 is, when
+the server must be safe from an approved program's helper.
+
 ## Not yet built, in one list
 
 Audit export and retention settings; key escrow (the recovery key itself, the master key rotation, the rotation after a theft, its passphrase-sealed file and off-site copies are built); object-storage copies;

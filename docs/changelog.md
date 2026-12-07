@@ -6,6 +6,20 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## The os-helper makes and uses no socket (DF-24, 7 Dec 2026)
+
+**Fixed (DF-24):** old: the confined helper process of an approved program's OS access (OSREAD, OSWRITE, sequential files) could still
+connect to a Unix socket outside its folders, the administration socket included; new: a system-call filter refuses it every socket call,
+`io_uring`, `ptrace`, `pidfd_getfd` and `execve`, it must start with pipes as its input and output, it is confined only when it has one
+thread, and from Landlock ABI 6 it cannot signal the server; a helper ended by the filter is audited as `os.helper.killed`.
+
+## A stop that cannot hang when its socket is gone (DF-20, 7 Dec 2026)
+
+**Fixed (DF-20):** old: `wmv serve` whose socket file or folder had been removed while it ran did not stop on SIGTERM (it woke its
+listeners by connecting to the socket's path), and a stop removed the socket and discovery files by path, even ones another server had
+made there since; new: a stop wakes its listeners through the listener itself, never connects to anything, publishes the audit heads of
+the databases it has open, and removes only the files it made, if they are still its own.
+
 ## Debian 13 as the platform (deb13, 7 Dec 2026)
 
 **Changed:** old: `wmv install` accepted Ubuntu 26.04 and later only; new: WebMV installs on Debian 13 and later, Ubuntu 26.04 and

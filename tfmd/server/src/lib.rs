@@ -84,6 +84,10 @@ pub struct Server {
     tcp: Option<SocketAddr>,
     admin_socket: Option<PathBuf>,
     data_dir: PathBuf,
+    /// The (device, inode) of each socket file at bind, and the discovery file this server wrote: the stop removes a file only if it is still its own.
+    socket_ident: Option<(u64, u64)>,
+    admin_ident: Option<(u64, u64)>,
+    discovery: Option<local::Discovery>,
 }
 
 fn bind_unix(path: &Path, group: Option<&str>) -> Result<UnixListener, String> {
@@ -133,6 +137,17 @@ fn file_ident(p: &Path) -> Option<(u64, u64)> {
     std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
 }
 
+/// Removes the socket at `p` only if it is still the one this server bound: a socket (not a file, a folder or a link) with the
+/// recorded (device, inode).  A missing file or any other is left (DF-20 W3b).
+fn unlink_own_socket(p: &Path, id: Option<(u64, u64)>) {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    // one answer for both tests
+    let Ok(m) = std::fs::symlink_metadata(p) else { return };
+    if id.is_some() && m.file_type().is_socket() && Some((m.dev(), m.ino())) == id {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// What a failed `Server::start` undoes (DF-18 S2): armed right after a successful `local::claim_context` (DF-19 S1: the directory
 /// is this call's alone, so there is no earlier context to put back), disarmed at `Ok`.
 struct StartUndo {
@@ -151,9 +166,7 @@ impl StartUndo {
     /// Removes the socket files this call made - only a path that still holds the file it bound.
     fn unlink_sockets(&mut self) {
         for (p, id) in self.sockets.drain(..) {
-            if id.is_some() && file_ident(&p) == id {
-                let _ = std::fs::remove_file(&p);
-            }
+            unlink_own_socket(&p, id);
         }
     }
 }
@@ -244,12 +257,18 @@ impl Server {
             // the listeners moved into the failed start: the files go only where the path still holds what this call bound (S2a)
             Err(e) => return Err(format!("cannot start: {}", e)),
         };
+        let mut discovery = None;
         if let Some(p) = &cfg.admin_socket {
             // The tools find the socket here (the data directory is the server's, mode 0700); only a server that is serving is found.
-            if let Err(e) = local::write_discovery(&cfg.data_dir, p) {
-                undo.discovery = true;
-                running.stop();
-                return Err(e);
+            match local::write_discovery(&cfg.data_dir, p) {
+                Ok(d) => discovery = Some(d),
+                Err(e) => {
+                    undo.discovery = true;
+                    // the sockets go before the wake (DF-20 W3d), while the listeners are still held
+                    undo.unlink_sockets();
+                    running.stop();
+                    return Err(e);
+                }
             }
             undo.discovery = true;
         }
@@ -339,8 +358,11 @@ impl Server {
         }
         api.set_ready(true);
         api.log("info", "listening", vec![("socket", socket.as_ref().map_or(text::json::Json::Null, |p| auth::jx::s(&p.display().to_string()))), ("port", tcp.map_or(text::json::Json::Null, |a| auth::jx::n(a.port() as u64)))]);
+        // what this start bound, to be removed at the stop only if it is still its own (DF-20 W3a)
+        let ident_of = |p: &Option<PathBuf>| p.as_ref().and_then(|p| undo.sockets.iter().find(|(q, _)| q == p).and_then(|(_, id)| *id));
+        let (socket_ident, admin_ident) = (ident_of(&socket), ident_of(&cfg.admin_socket));
         undo.armed = false;
-        Ok(Server { running: Some(running), api, bg, quit, socket, tcp, admin_socket: cfg.admin_socket.clone(), data_dir: cfg.data_dir.clone() })
+        Ok(Server { running: Some(running), api, bg, quit, socket, tcp, admin_socket: cfg.admin_socket.clone(), data_dir: cfg.data_dir.clone(), socket_ident, admin_ident, discovery })
     }
 
     pub fn api(&self) -> &Arc<Api> {
@@ -369,19 +391,23 @@ impl Server {
     fn shut_down(&mut self) {
         let Some(running) = self.running.take() else { return };
         self.api.log("info", "stopping", vec![]);
+        // DF-20 W3: each file only if it is still this server's, and BEFORE the wake (after it a rival's probe is refused and it
+        // would remove this path and bind its own)
+        if let Some(p) = &self.socket {
+            unlink_own_socket(p, self.socket_ident);
+        }
+        if let Some(p) = &self.admin_socket {
+            unlink_own_socket(p, self.admin_ident);
+        }
+        if let Some(d) = self.discovery.take() {
+            d.remove_if_own();
+        }
         running.stop();
         self.api.shutdown();
         self.api.publish_audit_heads("stop");
         self.quit.store(true, Ordering::SeqCst);
         for h in self.bg.drain(..) {
             let _ = h.join();
-        }
-        if let Some(p) = &self.socket {
-            let _ = std::fs::remove_file(p);
-        }
-        if let Some(p) = &self.admin_socket {
-            let _ = std::fs::remove_file(p);
-            local::remove_discovery(&self.data_dir);
         }
         local::clear_context(&self.data_dir);
         self.api.log("info", "stopped", vec![]);
@@ -684,5 +710,153 @@ mod df18_tests {
         assert!(!sock.exists() && !admin.exists(), "a socket file stays");
         assert!(local::context_for(&e.dir).is_none());
         assert!(db::share::lookup(&e.main_db()).is_none());
+    }
+
+    // ---- DF-20: a stop returns when its files are gone, and removes only its own ----
+
+    /// A config with the log collected into the returned list (the stop's lines are read from it).
+    fn logged(cfg: &mut ServerConfig) -> Arc<std::sync::Mutex<Vec<String>>> {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l2 = lines.clone();
+        cfg.api.log = Some(Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_string())));
+        lines
+    }
+
+    /// Stops the server on a thread; false when it has not returned in 10 seconds (a hang fails the test, it never hangs the run).
+    fn stops_within_10s(s: Server) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            s.stop();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(10)).is_ok()
+    }
+
+    /// Binds a socket at `path` whose inode is not `old` (a file system may give a freed inode number to the next file made).
+    fn bind_other_inode(path: &Path, old: (u64, u64), keep: &mut Vec<UnixListener>) -> UnixListener {
+        for i in 0..50 {
+            let l = UnixListener::bind(path).unwrap();
+            if file_ident(path) != Some(old) {
+                return l;
+            }
+            let aside = path.with_extension(format!("aside{}", i));
+            std::fs::rename(path, &aside).unwrap();
+            keep.push(l);
+        }
+        panic!("every new socket reused the old inode");
+    }
+
+    fn with_admin(e: &Env) -> (ServerConfig, PathBuf, PathBuf) {
+        let (sock, admin) = (e.dir.join("s.sock"), e.dir.join("admin.sock"));
+        let mut cfg = e.cfg();
+        cfg.socket = Some(sock.clone());
+        cfg.admin_socket = Some(admin.clone());
+        (cfg, sock, admin)
+    }
+
+    #[test]
+    fn df20_d_a_stop_returns_with_the_data_directory_removed_and_publishes_the_open_heads() {
+        let e = Env::new();
+        let (mut cfg, _sock, _admin) = with_admin(&e);
+        let lines = logged(&mut cfg);
+        let s = e.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        // the backup thread's first look is over
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::remove_dir_all(&e.dir).unwrap();
+        assert!(stops_within_10s(s), "the stop did not return");
+        let all = lines.lock().unwrap().clone();
+        assert_eq!(all.iter().filter(|l| l.contains("\"msg\":\"stopped\"")).count(), 1, "{:?}", all);
+        assert!(all.last().unwrap().contains("\"msg\":\"stopped\""), "{:?}", all);
+        for db in ["system", "main"] {
+            let n = all.iter().filter(|l| l.contains("\"msg\":\"audit head\"") && l.contains("\"why\":\"stop\"") && l.contains(&format!("\"database\":\"{}\"", db))).count();
+            assert_eq!(n, 1, "{} {:?}", db, all);
+        }
+        assert!(local::context_for(&e.dir).is_none());
+        assert!(!e.dir.exists(), "the stop made something at the removed path");
+    }
+
+    #[test]
+    fn df20_s_a_handle_whose_files_were_replaced_publishes_no_stop_head_and_a_warning_says_so() {
+        let e = Env::new();
+        let (mut cfg, _sock, _admin) = with_admin(&e);
+        let lines = logged(&mut cfg);
+        let s = e.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        // the background threads' first look at the databases is over (a later `get` would open the database afresh, hiding the case)
+        std::thread::sleep(Duration::from_millis(300));
+        // another lock file at the path: the open handle is no longer the database that is there (as after a restore's swap)
+        let lock = e.dir.join("main.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&lock, "").unwrap();
+        lines.lock().unwrap().clear();
+        s.api().publish_audit_heads("stop");
+        let all = lines.lock().unwrap().clone();
+        assert!(stops_within_10s(s), "the stop did not return");
+        let head = |db: &str| all.iter().filter(|l| l.contains("\"msg\":\"audit head\"") && l.contains("\"why\":\"stop\"") && l.contains(&format!("\"database\":\"{}\"", db))).count();
+        assert_eq!((head("main"), head("system")), (0, 1), "{:?}", all);
+        assert!(all.iter().any(|l| l.contains("\"level\":\"warn\"") && l.contains("\"database\":\"main\"") && l.contains("replaced")), "{:?}", all);
+    }
+
+    #[test]
+    fn df20_e_a_socket_another_process_bound_at_the_path_is_neither_connected_to_nor_removed() {
+        let e = Env::new();
+        let (cfg, sock, admin) = with_admin(&e);
+        let s = e.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        let old = file_ident(&sock).unwrap();
+        std::fs::remove_file(&sock).unwrap();
+        let mut keep = Vec::new();
+        let other = bind_other_inode(&sock, old, &mut keep);
+        other.set_nonblocking(true).unwrap();
+        assert!(stops_within_10s(s), "the stop did not return");
+        assert_eq!(other.accept().err().map(|e| e.kind()), Some(std::io::ErrorKind::WouldBlock), "the stop connected to the other socket");
+        assert!(sock.exists(), "the other socket was removed");
+        // each file is judged on its own: the admin socket and the discovery file were the server's
+        assert!(!admin.exists());
+        assert!(!e.dir.join(local::DISCOVERY_FILE).exists());
+    }
+
+    #[test]
+    fn df20_f_a_regular_file_put_at_the_socket_path_is_kept() {
+        let e = Env::new();
+        let (cfg, sock, admin) = with_admin(&e);
+        let s = e.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        std::fs::remove_file(&sock).unwrap();
+        std::fs::write(&sock, "not mine").unwrap();
+        assert!(stops_within_10s(s), "the stop did not return");
+        assert_eq!(std::fs::read_to_string(&sock).unwrap(), "not mine");
+        assert!(!admin.exists());
+    }
+
+    #[test]
+    fn df20_g1_a_discovery_file_made_anew_is_kept() {
+        let e = Env::new();
+        let (cfg, _sock, _admin) = with_admin(&e);
+        let s = e.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        let p = e.dir.join(local::DISCOVERY_FILE);
+        let text = std::fs::read_to_string(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        // the same words in a new file: the old inode is pinned by the server's handle, so this one is another
+        std::fs::write(&p, &text).unwrap();
+        assert!(stops_within_10s(s), "the stop did not return");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+    }
+
+    #[test]
+    fn df20_g2_a_discovery_file_overwritten_in_place_naming_another_socket_is_kept() {
+        let e = Env::new();
+        let (cfg, _sock, _admin) = with_admin(&e);
+        let s = e.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        let p = e.dir.join(local::DISCOVERY_FILE);
+        std::fs::write(&p, "/somewhere/else.sock\n").unwrap();
+        assert!(stops_within_10s(s), "the stop did not return");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "/somewhere/else.sock\n");
+    }
+
+    #[test]
+    fn df20_a_normal_stop_removes_its_own_files() {
+        let e = Env::new();
+        let (cfg, sock, admin) = with_admin(&e);
+        let s = e.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        assert!(stops_within_10s(s));
+        assert!(!sock.exists() && !admin.exists() && !e.dir.join(local::DISCOVERY_FILE).exists());
     }
 }

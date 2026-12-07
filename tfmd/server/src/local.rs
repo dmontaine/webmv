@@ -95,13 +95,40 @@ pub(crate) fn context_for(dir: &Path) -> Option<(Arc<System>, SecretKey)> {
     CONTEXTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&canon(dir)).cloned())
 }
 
-pub(crate) fn write_discovery(dir: &Path, socket: &Path) -> Result<(), String> {
+/// The discovery file this server wrote: the open handle that wrote it (its inode stays pinned, so a new file at the path cannot
+/// reuse it) and what it says (DF-20 W3c).
+pub(crate) struct Discovery {
+    file: std::fs::File,
+    path: PathBuf,
+    text: String,
+}
+
+impl Discovery {
+    /// Removes the file only if the path still holds this very file and it still names this server's admin socket.
+    pub(crate) fn remove_if_own(&self) {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(mine), Ok(there)) = (self.file.metadata(), std::fs::symlink_metadata(&self.path)) else { return };
+        if (mine.dev(), mine.ino()) != (there.dev(), there.ino()) || !there.file_type().is_file() {
+            return;
+        }
+        if std::fs::read_to_string(&self.path).is_ok_and(|t| t == self.text) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub(crate) fn write_discovery(dir: &Path, socket: &Path) -> Result<Discovery, String> {
+    use std::io::Write;
     let abs = std::fs::canonicalize(socket).unwrap_or_else(|_| socket.to_path_buf());
     let p = dir.join(DISCOVERY_FILE);
-    std::fs::write(&p, format!("{}\n", abs.display())).map_err(|e| format!("{}: {}", p.display(), db::master::reason(&e)))?;
+    let text = format!("{}\n", abs.display());
+    let fail = |e: std::io::Error| format!("{}: {}", p.display(), db::master::reason(&e));
+    let mut f = std::fs::File::create(&p).map_err(fail)?;
+    // the mode is set on the handle that wrote the file, not on whatever the path names by then
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-    Ok(())
+    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    f.write_all(text.as_bytes()).map_err(fail)?;
+    Ok(Discovery { file: f, path: p, text })
 }
 
 pub(crate) fn remove_discovery(dir: &Path) {

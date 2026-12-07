@@ -8,6 +8,7 @@
 
 pub mod capture;
 pub mod confine;
+pub mod seccomp;
 pub mod secret;
 pub mod tz;
 
@@ -61,6 +62,51 @@ pub fn try_lock_exclusive(f: &std::fs::File) -> bool {
     // SAFETY: `flock` takes a descriptor that is open for as long as `f` is borrowed and two
     // flag bits; it touches no memory.
     unsafe { flock(f.as_raw_fd(), LOCK_EX | LOCK_NB) == 0 }
+}
+
+extern "C" {
+    fn shutdown(fd: i32, how: i32) -> i32;
+}
+
+const SHUT_RD: i32 = 0;
+
+/// Wakes a thread blocked in `accept` on this listening socket (DF-20): `shutdown(SHUT_RD)` on a descriptor of the listener makes the
+/// blocked `accept` fail at once - the Unix socket's file already unlinked or not - and every later `accept` fail too, so no wake-up is lost.
+/// The descriptor is borrowed, never a bare number.  This is the one place that knows how a listener is woken: another OS must wake its
+/// acceptor its own way here.
+pub fn shutdown_read(l: &impl std::os::fd::AsFd) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `shutdown` takes a descriptor that stays open while `l` is borrowed and a constant; it touches no memory.
+    let r = unsafe { shutdown(l.as_fd().as_raw_fd(), SHUT_RD) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::shutdown_read;
+
+    #[test]
+    fn shutdown_read_wakes_a_blocked_accept_on_unix_and_tcp() {
+        let dir = std::env::temp_dir().join(format!("wmv-oslayer-sd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let u = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let t = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (u2, t2) = (u.try_clone().unwrap(), t.try_clone().unwrap());
+        let hu = std::thread::spawn(move || u2.accept().is_err());
+        let ht = std::thread::spawn(move || t2.accept().is_err());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::remove_file(&path).unwrap();
+        shutdown_read(&u).unwrap();
+        shutdown_read(&t).unwrap();
+        assert!(hu.join().unwrap());
+        assert!(ht.join().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 extern "C" {

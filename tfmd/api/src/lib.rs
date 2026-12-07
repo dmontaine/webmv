@@ -540,10 +540,27 @@ impl Api {
         let mut heads: Vec<(String, u64, [u8; 32])> = Vec::new();
         let (n, h) = self.sys.journals().audit.head();
         heads.push((auth::SYSTEM_NAME.to_string(), n, h));
-        for name in self.dbs.names() {
-            if let Ok(Some(d)) = self.dbs.get(&name) {
+        if why == "stop" {
+            // DF-20 W3a: the stop publishes the heads of the databases already open - it lists no directory (which may be gone)
+            // a handle whose files a restore's swap replaced is stale (the map is pruned only in `get`): its head is not the database's.
+            // Rule chosen (E-1 option b): stale = `!is_current()` while the database's own data file still stands at its path.  A data
+            // file that is GONE (the directory was removed) is not stale - the handle still holds the database's last head, and that is
+            // what the stop must publish.  (Not "a lock file stands there": that rests on the swap always leaving one, unproved.)
+            for d in self.dbs.opened() {
+                if !d.db.is_current() && d.db.paths().data.exists() {
+                    self.log("warn", "audit head not published", vec![("why", jx::s(why)), ("database", jx::s(&d.name)), ("reason", jx::s("its files were replaced since it was opened, so no stop head is published for it"))]);
+                    continue;
+                }
                 let (n, h) = d.db.journals().audit.head();
-                heads.push((name, n, h));
+                heads.push((d.name.clone(), n, h));
+            }
+            heads[1..].sort_by(|a, b| a.0.cmp(&b.0));
+        } else {
+            for name in self.dbs.names() {
+                if let Ok(Some(d)) = self.dbs.get(&name) {
+                    let (n, h) = d.db.journals().audit.head();
+                    heads.push((name, n, h));
+                }
             }
         }
         for (name, n, h) in heads {
