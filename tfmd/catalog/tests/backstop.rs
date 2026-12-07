@@ -155,6 +155,54 @@ fn a_record_stored_under_an_nfd_id_accepts_a_seal_made_for_its_nfc_spelling() {
 }
 
 #[test]
+fn p5_a_live_nfc_record_refuses_a_seal_made_for_its_nfd_spelling() {
+    let e = Env::seeded();
+    let nfc = "caf\u{e9}";
+    let nfd = text::normalize::nfd(nfc);
+    let sealed = e.seal(nfc, "1.00");
+    let mut s = e.db.session();
+    s.begin();
+    s.put_raw(e.ks(), nfc.as_bytes(), Some(&Env::join(&[b"a", b"b", &sealed]))).unwrap();
+    s.commit().unwrap();
+    // a seal made for the other spelling does not open here
+    let wrong = e.seal(&nfd, "2.00");
+    assert!(matches!(e.write(nfc, &[b"a", b"b", &wrong]), Err(TxnError::Encrypted { .. })));
+    // its own spelling's seal passes
+    let right = e.seal(nfc, "2.00");
+    e.write(nfc, &[b"a", b"b", &right]).unwrap();
+}
+
+#[test]
+fn p5_twins_a_write_to_the_nfc_record_refuses_a_seal_made_for_the_nfd_twin() {
+    let e = Env::seeded();
+    let nfc = "caf\u{e9}";
+    let nfd = text::normalize::nfd(nfc);
+    let mut s = e.db.session();
+    s.begin();
+    s.put_raw(e.ks(), nfc.as_bytes(), Some(&Env::join(&[b"a", b"b", &e.seal(nfc, "1.00")]))).unwrap();
+    s.put_raw(e.ks(), nfd.as_bytes(), Some(&Env::join(&[b"a", b"b", &e.seal(&nfd, "1.00")]))).unwrap();
+    s.commit().unwrap();
+    let wrong = e.seal(&nfd, "2.00");
+    assert!(matches!(e.write(nfc, &[b"a", b"b", &wrong]), Err(TxnError::Encrypted { .. })));
+    e.write(nfc, &[b"a", b"b", &e.seal(nfc, "3.00")]).unwrap();
+}
+
+#[test]
+fn p9_a_write_committed_after_the_snapshot_limit_answers_conflict_not_a_store_error() {
+    let e = Env::seeded();
+    let o1 = e.stored("O1");
+    e.db.store().set_snapshot_limit(std::time::Duration::from_millis(300));
+    let mut a = e.db.session();
+    a.begin();
+    a.write(e.ks(), b"O1", &Env::join(&[b"changed", b"b", &o1[2]])).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let err = a.commit().unwrap_err();
+    assert_eq!(err, TxnError::Conflict { file: "ORDERS".into(), id: "O1".into() }, "{err:?}");
+    e.db.store().set_snapshot_limit(std::time::Duration::from_secs(300));
+    assert_eq!(e.stored("O1")[0], b"a", "nothing was written");
+}
+
+#[test]
 fn a_transaction_whose_snapshot_predates_a_reseal_is_refused_conflict() {
     let e = Env::seeded();
     let mut a = e.db.session();

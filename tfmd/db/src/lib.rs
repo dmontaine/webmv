@@ -826,7 +826,23 @@ impl Database {
     ///
     /// **One kind of record in each fixed keyspace** (`store::ks`): a put whose key and value are
     /// not of the kind of the keyspace it names is refused here, before anything is journaled.
+    ///
+    /// **Refused at a user keyspace (DF-16)**: a put or a delete at a keyspace from
+    /// `store::ks::FIRST_USER` up (a user file's records or an index) refuses the whole batch;
+    /// those are written through a session.
     pub fn commit(&self, batch: store::Batch, entries: &[journal::audit::Entry]) -> std::result::Result<(), journal::CommitError> {
+        for op in &batch.ops {
+            let k = match op {
+                store::Op::Put { ks: k, .. } => *k,
+                store::Op::Delete { ks: k, .. } => *k,
+            };
+            if k >= store::ks::FIRST_USER {
+                return Err(journal::CommitError::Store(store::Error::KeyspaceRule(format!(
+                    "keyspace {} is a user file's: write it through a session - nothing was written",
+                    k
+                ))));
+            }
+        }
         store::ks::check_batch(&batch).map_err(|m| journal::CommitError::Store(store::Error::KeyspaceRule(m)))?;
         // The database's id and the move's record are written once (by the creation, the move, or the
         // open of a file that has no id) and never again.

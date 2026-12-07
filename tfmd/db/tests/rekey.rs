@@ -357,9 +357,10 @@ fn a_retired_value_is_one_the_database_still_holds_not_one_a_reader_took_before_
     let plain = enc::open_value(&ring, Bound { file_id: &row_id, fid }, b"A0003", catalog::rec::field_slice(&in_snapshot[2], 2)).unwrap();
     assert_eq!(plain, b"S-3");
     // the value of generation 1 PUT BACK (data kept from before the finish) is held by the database: that one is retired
-    let mut b = store::Batch::new();
-    b.put(ks, b"A0003", &in_snapshot[2]);
-    e.db().commit(b, &[]).unwrap();
+    let mut s = e.db().session();
+    s.begin();
+    s.put_raw(ks, b"A0003", Some(&in_snapshot[2])).unwrap();
+    s.commit().unwrap();
     assert!(rekey::live_value_is_of(e.db(), ks, b"A0003", 2, 1));
     assert!(!rekey::live_value_is_of(e.db(), ks, b"A0003", 2, 2) && !rekey::live_value_is_of(e.db(), ks, b"A0004", 2, 1));
     rekey::note_retired_values(e.db(), ks, b"A0003", &in_snapshot[2], &[2]);

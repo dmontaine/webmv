@@ -11,7 +11,6 @@ mod common;
 
 use common::*;
 use std::time::Instant;
-use store::Batch;
 
 /// Seconds allowed in a release run on the reference machine (12 cores, NVMe, 1M orders
 /// and 10 000 customers, four typed indexes on the orders).
@@ -54,7 +53,10 @@ fn a_report_over_a_million_records_within_a_time_bound() {
     };
     let mut expected_open_big = 0u64;
     let mut expected_sum_cents: i128 = 0;
-    let mut batch = Batch::new();
+    // DF-16: Database::commit refuses user keyspaces; the load goes through Session::put_raw, a commit per chunk.
+    let mut s = e.db.session();
+    s.begin();
+    let mut pending = 0usize;
     for i in 0..n_orders {
         let r = next();
         let cust = format!("c{:06}", (r % n_cust as u64) as usize);
@@ -68,17 +70,21 @@ fn a_report_over_a_million_records_within_a_time_bound() {
         expected_sum_cents += cents as i128;
         let id = format!("o{:07}", i);
         let data = rec(&[&cust, &date, &amount, status]);
-        batch.put(ks, id.as_bytes(), &data);
+        s.put_raw(ks, id.as_bytes(), Some(&data)).unwrap();
+        pending += 1;
         for spec in &specs {
             for entry in catalog::index_values(spec, &data) {
-                batch.put(spec.ks, &txn::index_key(&entry, id.as_bytes()), &[]);
+                s.put_raw(spec.ks, &txn::index_key(&entry, id.as_bytes()), Some(&[])).unwrap();
+                pending += 1;
             }
         }
-        if batch.len() > 50_000 {
-            e.db.commit(std::mem::take(&mut batch), &[]).unwrap();
+        if pending > 50_000 {
+            s.commit().unwrap();
+            s.begin();
+            pending = 0;
         }
     }
-    e.db.commit(batch, &[]).unwrap();
+    s.commit().unwrap();
     let load = t_load.elapsed().as_secs_f64();
     assert!(e.cat.verify_indexes("CUSTOMERS").unwrap().is_empty());
     if !release {

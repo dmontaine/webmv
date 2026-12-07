@@ -317,7 +317,48 @@ fn a_refusal_names_the_record_the_statement_asked_for_and_is_empty_only_where_no
     assert_eq!((got[0].1.str("access"), got[0].4.as_str()), (Some("delete"), "Q1"));
 }
 
-const LOOP: &str = "for i = 1 to 5\n   try\n      c = catalog{'CUSTOMERS'}\n   catch 'permission.denied' as e\n      print e.code\n   end try\nnext i\n";
+/// DF-15 P10 (A5): when the audit entry of a refusal cannot be written, the refusal is unchanged and the log hears of it once for the
+/// run.  The audit is made unwritable by retiring the database's journals (as a restore's swap does): every entry through them is refused.
+#[test]
+fn a_refusal_whose_audit_entry_cannot_be_written_stands_and_is_logged_once() {
+    let t = mk();
+    let reg = Registry::new(t.db.catalog().scope);
+    deploy(&t, &reg, &[("warn1", &format!("{}write 'z' to customers, 'C9'\n", LOOP))]);
+    t.db.journals().retire_on_ok(|| Ok::<(), ()>(())).unwrap();
+    assert!(t.db.journals().is_retired());
+    let lines: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let l2 = lines.clone();
+    let hook: runner::LogHook = Arc::new(move |level: &str, msg: &str| l2.lock().unwrap().push((level.to_string(), msg.to_string())));
+    let loaded = reg.current(&t.db, t.db.catalog().state().version).unwrap();
+    let env = Env::default();
+    let p = dev_with(&["ORDERS"]);
+    let r = runner::run(RunRequest {
+        db: &t.db,
+        loaded,
+        program: "warn1".to_string(),
+        args: Vec::new(),
+        principal: &p,
+        client: "test",
+        limits: Default::default(),
+        utc_offset: 0,
+        env: &env,
+        denied_files: Vec::new(),
+        allow_os: false,
+        cancel: None,
+        why: "call",
+        user_locale: None,
+        log: Some(hook),
+    });
+    // five caught read refusals, then the write's refusal ends the run - as it would with a working audit
+    assert_eq!(code_of(&r), "permission.denied");
+    let got = lines.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "one hook call for the whole run: {:?}", got);
+    assert_eq!(got[0].0, "warn");
+    assert!(got[0].1.contains("an audit entry for a refused access could not be written"), "{}", got[0].1);
+    assert!(got[0].1.contains("program warn1"), "{}", got[0].1);
+}
+
+const LOOP: &str ="for i = 1 to 5\n   try\n      c = catalog{'CUSTOMERS'}\n   catch 'permission.denied' as e\n      print e.code\n   end try\nnext i\n";
 
 /// Example 6: a grant gap caught in a loop is audited once, with the code the program was given; the control (granted) leaves none; a
 /// read in the same run that is raised fatally leaves its own entry.
@@ -384,7 +425,7 @@ fn the_cap_is_a_hundred_entries_then_one_entry_with_the_exact_count() {
         .filter_map(|(_, e)| json::parse(std::str::from_utf8(e.after.as_deref()?).ok()?).ok().and_then(|j| j.str("text").map(String::from)))
         .filter(|m| m.contains("further reads refused"))
         .collect();
-    assert_eq!(msgs, vec!["50 further reads refused to program many in this run were not each audited".to_string()]);
+    assert_eq!(msgs, vec!["50 further reads refused to program many or the programs it called in this run were not each audited".to_string()]);
 }
 
 /// A write refused at a grant gap names its access and the code the program was given.

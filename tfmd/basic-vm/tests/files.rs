@@ -166,6 +166,33 @@ fn s6_lock_timeout_is_a_catchable_sys_lock_timeout() {
 }
 
 #[test]
+fn df14_write_record_on_a_plain_file_waits_the_block_wait_in_a_block_and_is_refused_at_once_outside() {
+    let db = typed_db();
+    put(&db, "orders", "1", "2026-01-01\u{1d}5.00\u{1d}ann");
+    let mut other = db.session();
+    other.lock_record(ks(&db, "orders"), b"1", Mode::Update).unwrap();
+    // outside a block: refused at once with the lock wait at 10 s (the write record's own lock no longer waits the 30 s / 10 s)
+    db.db.set_lock_timeout(Duration::from_secs(10));
+    let src = "o = read(orders, '1')\no.customer = 'bob'\ntry\n   write o\ncatch 'sys.lock.refused'\n   print 'refused'\nend try\n";
+    let t0 = std::time::Instant::now();
+    assert_eq!(go_ok(src, &db), "refused\n");
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    // `write x to FILE, id` outside a block: the same
+    let src = "try\n   write 'x' to orders, '1'\ncatch 'sys.lock.refused'\n   print 'refused'\nend try\n";
+    let t0 = std::time::Instant::now();
+    assert_eq!(go_ok(src, &db), "refused\n");
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    // inside a block: it waits, then `sys.lock.timeout`
+    db.db.set_lock_timeout(Duration::from_millis(300));
+    let src = "o = read(orders, '1')\no.customer = 'bob'\ntry\n   transaction\n      write o\n   end transaction\ncatch 'sys.lock.timeout'\n   print 'timed out'\nend try\n";
+    let t0 = std::time::Instant::now();
+    assert_eq!(go_ok(src, &db), "timed out\n");
+    assert!(t0.elapsed() >= Duration::from_millis(250), "{:?}", t0.elapsed());
+    assert_eq!(stored(&db, "orders", "1").unwrap(), "2026-01-01\u{1d}5.00\u{1d}ann");
+    drop(other);
+}
+
+#[test]
 fn s6_write_in_a_transaction_waits_until_the_holder_lets_go() {
     let db = plain_db();
     db.db.set_lock_timeout(Duration::from_secs(10));

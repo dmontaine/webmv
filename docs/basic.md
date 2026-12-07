@@ -189,8 +189,10 @@ write order
   commits until the outer `end transaction`, and a `rollback` in the inner one undoes and leaves both). A `write` or `delete` inside
   the block that meets a record another session holds **waits** for it, up to the lock wait (5 seconds, as a lock request of the
   API); if the other session lets go in time the write goes on and the block commits as usual. If it does not, the write raises
-  `sys.lock.timeout` (catch it with `catch 'sys.lock.timeout'`) and every write of the block is undone. `sys.lock.refused` is
+  `sys.lock.timeout` (catch it with `catch 'sys.lock.timeout'`; a bare `catch` does not take it, because `sys.*` codes are caught
+  only by name - see Two families of error codes) and every write of the block is undone. Inside a block, `sys.lock.refused` is
   raised at once only for a lock that can never be granted: two sessions each waiting for a record the other holds (a deadlock).
+  Outside a `transaction` block, a write that meets a record another session holds is refused at once with `sys.lock.refused`.
 - Reserved: the words of the language (`session`, `term`, `form`, `catalog`, `if`, `write`, `delete`, `add`, `remove`, `transaction`,
   `any`, `every`, `no`, `by`, `to`, `in`, `is`, `where` and the other statement words) cannot be the name of a variable, constant,
   routine or module, and neither can the name of a catalog file (`orders = 5` is refused; `catalog.orders` reaches the file).

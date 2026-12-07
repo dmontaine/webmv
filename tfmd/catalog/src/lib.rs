@@ -323,10 +323,19 @@ fn needs_trigger(st: &State, name: &str) -> bool {
 /// lock is won (the live text is read, never the transaction's snapshot).
 fn judge_encrypted(st: &State, s: &mut Session, meta: &FileMeta, ch: &Change) -> txn::Result<()> {
     // the text the commit will store: the transaction's pending value after the rewrites above
-    let Some(fin) = s.read(ch.ks, &ch.id)? else { return Ok(()) };
+    // P9: a snapshot that expired under the two reads of it is the record changing under the writer: `record.conflict`, as B2's
+    let conflict = || TxnError::Conflict { file: meta.row.name.clone(), id: String::from_utf8_lossy(&ch.id).into_owned() };
+    let expired = |e: TxnError| if matches!(e, TxnError::Store(store::Error::SnapshotExpired)) { conflict() } else { e };
+    let Some(fin) = s.read(ch.ks, &ch.id).map_err(expired)? else { return Ok(()) };
     let live = s.read_committed(ch.ks, &ch.id)?;
-    let first = s.read_first(ch.ks, &ch.id)?;
-    let candidates = txn::id_candidates(ch.ks, &ch.id);
+    let first = s.read_first(ch.ks, &ch.id).map_err(expired)?;
+    // P5: the spelling the record is stored under (`ch.id`); else its NFC spelling, only when that is another spelling and not a live
+    // record of its own - never any other (a seal made for a twin's or a raw spelling does not open here)
+    let mut candidates = vec![ch.id.clone()];
+    let nfc = txn::id_candidates(ch.ks, &ch.id).swap_remove(0);
+    if nfc != ch.id && s.read_committed(ch.ks, &nfc)?.is_none() {
+        candidates.push(nfc);
+    }
     for pos in meta.row.encrypted.iter().copied() {
         let now = rec::field_slice(&fin, pos);
         let stored_now = live.as_deref().map_or(&[][..], |l| rec::field_slice(l, pos));

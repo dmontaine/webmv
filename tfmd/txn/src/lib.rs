@@ -491,6 +491,23 @@ impl Session {
         Ok(())
     }
 
+    /// The lock a program's write takes on its own behalf: the wait of `write_waiting` (the
+    /// block wait inside a transaction, none outside), the lock recorded in the transaction as
+    /// `lock_record` does.
+    pub fn lock_record_waiting(&mut self, file: Keyspace, id: &[u8], mode: Mode) -> Result<()> {
+        let id = self.resolve_id(file, id)?;
+        let tgt = Target::Record(file, id);
+        let before = self.db.locks.held_mode(self.id, &tgt);
+        let w = if self.txn.is_some() { self.block_wait() } else { Duration::ZERO };
+        self.db.locks.acquire(self.id, tgt.clone(), mode, w)?;
+        if let Some(t) = self.txn.as_mut() {
+            if before.is_none() {
+                t.taken.push(tgt);
+            }
+        }
+        Ok(())
+    }
+
     pub fn lock_file(&mut self, file: Keyspace) -> Result<()> {
         let tgt = Target::File(file);
         let before = self.db.locks.held_mode(self.id, &tgt);
@@ -655,6 +672,8 @@ impl Session {
 
     /// Buffers one raw put (`Some`) or delete (`None`) of a key that is not a record: an index
     /// entry built in bulk. It joins the commit batch and is not audited.
+    ///
+    /// It is B6's door (DF-16): no backstop, no trigger, no index upkeep, no audit.
     pub fn put_raw(&mut self, ks: Keyspace, key: &[u8], value: Option<&[u8]>) -> Result<()> {
         self.auto(|s| {
             s.put_pending(ks, key.to_vec(), value.map(|v| v.to_vec()));

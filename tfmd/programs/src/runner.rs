@@ -204,7 +204,7 @@ impl Refusals {
         if n == 0 {
             return;
         }
-        let note = auth::Note::new("read.refused", format!("{} further reads refused to program {} in this run were not each audited", n, self.program))
+        let note = auth::Note::new("read.refused", format!("{} further reads refused to program {} or the programs it called in this run were not each audited", n, self.program))
             .s("door", &self.door)
             .s("file", "*")
             .s("program", &self.program)

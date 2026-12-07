@@ -6,6 +6,20 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A program's write waits as documented; a program's view follows a catalog change while a record is read (DF-14 and DF-15, 6 Dec 2026)
+
+**Fixed (DF-14):** old: a program's `write record`, or a write to a file with encrypted fields, waited up to 30 seconds for a record another
+session held, inside a `transaction` block or not; new: it waits the lock wait (5 seconds) inside a block and then raises `sys.lock.timeout`
+(caught by name, not by a bare `catch`), and outside a block it is refused at once with `sys.lock.refused`.
+**Fixed (DF-15):** a read that a catalog change overtook is read again on the new view (`record.conflict` after three moves), a walk over a
+file that was dropped and defined again ends with `file.unknown`, an encrypted write seals only for the record's stored or its NFC id, an
+expired snapshot in that judgement answers `409 record.conflict`, and the closing audit entry's words say the reads were "not each audited".
+
+## A raw database commit refuses a user file's records (DF-16, 6 Dec 2026)
+
+**Hardened (internal):** old: the database's raw `commit` could write any keyspace, a user file's records included; new: it refuses a
+put or a delete at a user file's keyspace or an index's (the whole batch, nothing written); user records are written through a session.
+
 ## A running program follows an encryption, storage refuses plain text, refused program reads are audited (DF-8 and J2, 6 Dec 2026)
 
 **Fixed (security):** a call, a form handler or a job that had looked a file up before an administrator's `encrypt_fields` kept its old

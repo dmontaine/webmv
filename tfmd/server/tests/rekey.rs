@@ -144,9 +144,10 @@ fn a_value_of_a_retired_generation_answers_key_generation_retired_not_a_masked_v
     let dbh = env.server.as_ref().unwrap().api().dbs.get("main").unwrap().unwrap();
     assert_eq!(val(&clin.get(&p1), "DX"), "diagnosis", "after the rekey the value reads in clear");
     // the value of generation 1 is put back (a restore without its rotation, an exported value, data kept from before the finish)
-    let mut b = store::Batch::new();
-    b.put(ks, b"p1", &old);
-    dbh.db.commit(b, &[]).unwrap();
+    let mut s = dbh.db.session();
+    s.begin();
+    s.put_raw(ks, b"p1", Some(&old)).unwrap();
+    s.commit().unwrap();
     // a read of it answers 500 key.generation_retired with `generation G, retired on DATE`: never a masked value, never "corrupt"
     let r = clin.get(&p1);
     assert_eq!((r.status, r.code()), (500, "key.generation_retired".to_string()), "{}", r.text());
@@ -197,9 +198,10 @@ fn a_read_that_began_in_phase_two_and_ran_past_its_end_is_served_and_a_value_sti
     assert!(shown.windows(9).any(|w| w == b"diagnosis"), "{:?}", String::from_utf8_lossy(&shown));
     assert_eq!(record::enc::take_retired(), None, "nothing is retired: the database holds no value of generation 1 any more");
     // the same value PUT BACK (data kept from before the finish) is held, and is refused
-    let mut b = store::Batch::new();
-    b.put(ks, b"p1", &old);
-    dbh.db.commit(b, &[]).unwrap();
+    let mut s = dbh.db.session();
+    s.begin();
+    s.put_raw(ks, b"p1", Some(&old)).unwrap();
+    s.commit().unwrap();
     let (_, masked, clear) = dbh.present(&clinician, &file, b"p1", &old);
     assert_eq!((masked, clear), (vec![2], Vec::<u32>::new()));
     assert_eq!(record::enc::take_retired(), Some(1), "a value the database still holds of generation 1 is retired");

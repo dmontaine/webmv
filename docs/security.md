@@ -175,9 +175,12 @@ with `PATIENTS` field 2 (`SSN`):
   read anything, and seal every record under it (a database whose values are being sealed again after a rekey refuses them before
   they wait). An API write of
   the file in that time waits for the lock as the API does and then answers `423 lock.timeout`; a program's write in a transaction
-  waits for the lock: if the change lets go first (it commits, or gives up at its own timeout) the write goes on, otherwise it ends
-  `sys.lock.timeout` (no number of seconds is promised); the change itself waits for every record lock in the file and then answers
-  `423 lock.timeout` with nothing sealed and the catalog unchanged.
+  waits for the lock (the lock wait, 5 seconds): if the change lets go first (it commits, or gives up at its own timeout) the write
+  goes on, otherwise it ends `sys.lock.timeout`; outside a block a program's write is refused at once with `sys.lock.refused`,
+  including while the file is being encrypted; the change itself waits for every record lock in the file and then answers
+  `423 lock.timeout` with nothing sealed and the catalog unchanged. A record lock another session holds in the file (the API's
+  lock route) makes the change wait and then answer `423 lock.timeout` with nothing sealed: release the holder's lock (or end its
+  session) first.
 - **a refused access of a program is audited.** Every refusal the VM gives a program for a file - `open`, `catalog{...}`, `new()`,
   `read`, `each`, `select`, `has()`, a ref followed, `partner()`, a formula's lookup, a write, a delete - leaves an entry in the
   database's audit trail: `read.refused` for a read (`a read of FILE by program PROG was refused: CODE`), `write.refused` for a write

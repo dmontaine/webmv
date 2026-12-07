@@ -242,12 +242,27 @@ impl Vm {
             Value::Unassigned => Err(Raise::unassigned("")),
             Value::Record(meta, text_) => self.rec_get(meta, text_, name),
             Value::Ref(file, id) => {
-                let (info, fv) = self.file_named(file)?;
+                let (mut info, mut fv) = self.file_named(file)?;
                 // following a ref reads the target file: the grants in force must allow it, and a file with encrypted fields is closed to a
                 // program run by the server, as reading it directly is (DF-6)
                 self.need_id(&fv, crate::Need::Read, id)?;
-                let d = self.db.as_mut().ok_or_else(no_db)?;
-                match d.session.read(info.keyspace, id.as_bytes()) {
+                // (DF-15 P2) a catalog change during the read: the value is dropped and read again by the file as it is now, at most three reads
+                let mut attempt = 1;
+                let read = loop {
+                    crate::pause::pause();
+                    let d = self.db.as_mut().ok_or_else(no_db)?;
+                    let r = d.session.read(info.keyspace, id.as_bytes());
+                    if !matches!(r, Ok(Some(_))) || !self.view_moved() {
+                        break r;
+                    }
+                    if attempt == 3 {
+                        return Err(Vm::view_conflict(&info.name, id));
+                    }
+                    attempt += 1;
+                    (info, fv) = self.file_named(file)?;
+                    self.need_id(&fv, crate::Need::Read, id)?;
+                };
+                match read {
                     Ok(Some(b)) => {
                         let t = Vm::bytes_to_text(b)?;
                         let meta = Arc::new(RecMeta { info, id: Some(id.clone()), etag: Some(etag_of(&t)), gen: self.view_gen });
@@ -402,6 +417,9 @@ impl Vm {
     /// The answer of a computed member of a record value: its text, and whether it is an Invalid value.
     fn computed_answer(&mut self, meta: &Arc<RecMeta>, text_: &str, name: &str) -> R<(String, bool)> {
         let id = meta.id.clone().unwrap_or_default();
+        // (DF-15 P3) the record's file is the file it was read from, not one made again under the name
+        #[cfg(feature = "store")]
+        self.fresh_info(&meta.info, meta.gen)?;
         let d = self.db.as_ref().ok_or_else(no_db)?;
         // the same rule as a query and a record read: a computed field whose formula reads, through a ref or a same-key member, a file the
         // run's person may not read is not theirs to see - the named exception, never the value
@@ -669,6 +687,17 @@ impl Vm {
             self.file_infos.clear();
             self.view_gen = g;
         }
+    }
+
+    /// (DF-15 P2) True when the catalog changed since the run's views were taken: a value read in between was read through a view that
+    /// may be too old (never shown - the read is done again).
+    pub(crate) fn view_moved(&self) -> bool {
+        self.db.as_ref().is_some_and(|d| d.catalog.generation() != self.view_gen)
+    }
+
+    /// (DF-15 P2) A read the catalog overtook three times running.
+    pub(crate) fn view_conflict(file: &str, id: &str) -> Raise {
+        Raise::new("record.conflict", format!("the catalog changed while {} {} was being read: read it again", file, id))
     }
 
     /// (V2a) A view looked up again must describe the file it was taken of: a file dropped and made again under the name has another id.

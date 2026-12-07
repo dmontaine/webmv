@@ -52,11 +52,17 @@ impl TagKind {
 pub struct SelList {
     pub ids: Vec<String>,
     pub pos: usize,
+    /// A walk over a file (`for each`) keeps the id of the file it began on (DF-15 P3): a file dropped and made again under the name
+    /// is another file.
+    pub file_id: Option<String>,
 }
 
 impl SelList {
     pub fn from_ids(ids: Vec<String>) -> SelList {
-        SelList { ids, pos: 0 }
+        SelList { ids, pos: 0, file_id: None }
+    }
+    pub fn of_file(ids: Vec<String>, file_id: String) -> SelList {
+        SelList { ids, pos: 0, file_id: Some(file_id) }
     }
     pub fn next_id(&mut self) -> Option<String> {
         let r = self.ids.get(self.pos).cloned();

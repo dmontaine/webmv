@@ -302,7 +302,7 @@ fn a_swap_puts_the_prepared_copy_in_place_keeps_the_old_data_and_starts_a_new_li
     assert_eq!(kept_archive.last_seq(), p_tail);
     // the old handle can write nothing more, into anything
     let mut b = store::Batch::new();
-    b.put(40, b"late", b"x");
+    b.put(store::ks::DB_SETTINGS, b"settings", br#"{"tfmd":"settings/1","scope":"database","overrides":{"apps_enabled":true}}"#);
     assert!(db.commit(b, &[]).is_err());
     assert!(db.session().write(40, b"late2", b"x").is_err());
     // nothing is left of the swap beside the database, and the prepared copy is gone

@@ -27,15 +27,18 @@ fn inv(cur_encrypted: bool, amt_extra: &str) -> Env {
     e.op(r#"{"op":"define_field","file":"INV","name":"LC","pos":4,"type":"text","shape":"multi","group":"LINES"}"#);
     e.op(&format!(r#"{{"op":"set_currency","file":"INV","field":"AMT",{}}}"#, amt_extra));
     e.op(r#"{"op":"set_currency","file":"INV","field":"LP","currency_field":"LC"}"#);
-    e.put_stored(
-        "INV",
-        &[
-            ("i1", rec(&["1200.00", "EUR", &vm(&["1.5000", "2.2500"]), &vm(&["EUR", "USD"])])),
-            ("i2", rec(&["300.00", "USD", "", ""])),
-            ("i3", rec(&["50.50", "", "", ""])),
-            ("i4", rec(&["7.25", "XYZ", "", ""])),
-        ],
-    );
+    let recs = [
+        ("i1", rec(&["1200.00", "EUR", &vm(&["1.5000", "2.2500"]), &vm(&["EUR", "USD"])])),
+        ("i2", rec(&["300.00", "USD", "", ""])),
+        ("i3", rec(&["50.50", "", "", ""])),
+        ("i4", rec(&["7.25", "XYZ", "", ""])),
+    ];
+    // DF-16: nothing encrypted goes through the session; plain text at an encrypted position is put_raw's.
+    if cur_encrypted {
+        e.put_stored("INV", &recs);
+    } else {
+        e.put("INV", &recs);
+    }
     e
 }
 
@@ -153,13 +156,12 @@ fn enco(cur_encrypted: bool) -> Env {
     e.op(r#"{"op":"define_field","file":"ENCO","name":"ELAMT","pos":2,"type":"number(2)","shape":"multi","group":"ELINES"}"#);
     e.op(&format!(r#"{{"op":"define_field","file":"ENCO","name":"ELCUR","pos":3,"type":"text","shape":"multi","group":"ELINES"{}}}"#, if cur_encrypted { r#","encrypted":true"# } else { "" }));
     e.op(r#"{"op":"set_currency","file":"ENCO","field":"ELAMT","currency_field":"ELCUR"}"#);
-    e.put_stored(
-        "ENCO",
-        &[
-            ("o1", rec(&["c", &vm(&["10.00", "20.00"]), &vm(&["EUR", "USD"])])),
-            ("o2", rec(&["c", "5.00", "EUR"])),
-        ],
-    );
+    let recs = [("o1", rec(&["c", &vm(&["10.00", "20.00"]), &vm(&["EUR", "USD"])])), ("o2", rec(&["c", "5.00", "EUR"]))];
+    if cur_encrypted {
+        e.put_stored("ENCO", &recs);
+    } else {
+        e.put("ENCO", &recs);
+    }
     e
 }
 

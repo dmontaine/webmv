@@ -117,7 +117,7 @@ impl Vm {
     /// `EachIds`: the ids of the file named on the stack, in id order, as a walk in `tmp`.
     pub(crate) fn each_ids(&mut self, tmp: Loc) -> R<()> {
         let name = self.pop_s()?;
-        let (_, fv) = self.file_named(&name)?;
+        let (winfo, fv) = self.file_named(&name)?;
         self.need(&fv, crate::Need::Read)?;
         let d = self.db.as_mut().ok_or_else(no_db)?;
         let rows = d.session.range(fv.ks, None, None, Direction::Forward, None).map_err(|e| Raise::new("sys.file.error", e.to_string()))?;
@@ -125,7 +125,8 @@ impl Vm {
         let bytes: usize = ids.iter().map(|i| i.len() + 24).sum();
         self.account(0, bytes)?;
         self.account(bytes, 0)?;
-        self.set_loc(tmp, Value::List(SelList::from_ids(ids)))
+        // (DF-15 P3) the walk keeps the id of the file it began on
+        self.set_loc(tmp, Value::List(SelList::of_file(ids, winfo.file_id.clone())))
     }
 
     /// `EachRec`: the next row of the walk in `tmp` that is still in the file goes to `var`; false when the walk is done.
@@ -138,7 +139,7 @@ impl Vm {
         // (V2) each row of the walk is read by the file as it is now: a file encrypted since the walk began is refused as one that was
         // encrypted before
         self.sync_views();
-        let info: Arc<FileInfo> = match self.file_infos.get(&key) {
+        let mut info: Arc<FileInfo> = match self.file_infos.get(&key) {
             Some(i) => i.clone(),
             None => self.file_named(&fname)?.0,
         };
@@ -147,20 +148,48 @@ impl Vm {
             self.need(&fv, crate::Need::Read)?;
         }
         loop {
-            let next = match list_slot(self, tmp) {
-                Some(Value::List(sl)) => sl.next_id(),
+            let (next, walk_file) = match list_slot(self, tmp) {
+                Some(Value::List(sl)) => (sl.next_id(), sl.file_id.clone()),
                 _ => match self.get_loc(tmp, true)? {
                     Value::List(mut sl) => {
                         let n = sl.next_id();
+                        let wf = sl.file_id.clone();
                         self.set_loc(tmp, Value::List(sl))?;
-                        n
+                        (n, wf)
                     }
-                    _ => None,
+                    _ => (None, None),
                 },
             };
             let Some(id) = next else { return Ok(false) };
-            let d = self.db.as_mut().ok_or_else(no_db)?;
-            match d.session.read(info.keyspace, id.as_bytes()) {
+            // (DF-15 P3) a file dropped and made again under the name is not the file this walk began on: it ends here, and no id of the
+            // new file reaches the program
+            if walk_file.as_deref().is_some_and(|w| w != info.file_id) {
+                return Err(Raise::new("file.unknown", format!("the file {} is not the file this walk began on: it was dropped, or made again under the name", info.name)));
+            }
+            // (DF-15 P2) a catalog change during the read: the value is dropped and read again by the file as it is now, at most three reads
+            let mut attempt = 1;
+            let read = loop {
+                crate::pause::pause();
+                let d = self.db.as_mut().ok_or_else(no_db)?;
+                let r = d.session.read(info.keyspace, id.as_bytes());
+                if !matches!(r, Ok(Some(_))) || !self.view_moved() {
+                    break r;
+                }
+                if attempt == 3 {
+                    return Err(Vm::view_conflict(&info.name, &id));
+                }
+                attempt += 1;
+                self.sync_views();
+                info = self.file_named(&fname)?.0;
+                if walk_file.as_deref().is_some_and(|w| w != info.file_id) {
+                    return Err(Raise::new("file.unknown", format!("the file {} is not the file this walk began on: it was dropped, or made again under the name", info.name)));
+                }
+                if info.has_encrypted() {
+                    let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: None, gen: self.view_gen };
+                    self.need(&fv, crate::Need::Read)?;
+                }
+            };
+            match read {
                 Ok(Some(b)) => {
                     let t = Vm::bytes_to_text(b)?;
                     let etag = crate::records::etag_of(&t);

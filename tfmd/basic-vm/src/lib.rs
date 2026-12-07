@@ -31,7 +31,10 @@ pub mod harness;
 #[cfg(not(feature = "store"))]
 mod nostore;
 mod os;
+mod pause;
 mod records;
+#[cfg(all(test, feature = "store"))]
+mod df15_tests;
 mod value;
 mod vm;
 

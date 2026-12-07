@@ -430,7 +430,7 @@ impl Vm {
                 let fld = if *field { Some(self.pop_i()?) } else { None };
                 let id = self.pop_s()?;
                 let fv = self.pop()?;
-                let f = self.file_of(&fv)?;
+                let mut f = self.file_of(&fv)?;
                 self.need_id(&f, crate::Need::Read, &id)?;
                 if *lock > 0 {
                     self.need_id(&f, crate::Need::Write, &id)?;
@@ -454,7 +454,26 @@ impl Vm {
                         return self.failed(e, cl);
                     }
                 }
-                let r = self.db.as_mut().unwrap().session.read(f.ks, id.as_bytes());
+                // (DF-15 P2) a catalog change during the read: the value is dropped and read again by the file as it is now (a lock taken
+                // above is kept), at most three reads
+                let mut attempt = 1;
+                let r = loop {
+                    crate::pause::pause();
+                    let r = self.db.as_mut().unwrap().session.read(f.ks, id.as_bytes());
+                    if !matches!(r, Ok(Some(_))) || !self.view_moved() {
+                        break r;
+                    }
+                    if attempt == 3 {
+                        self.push(Value::s(""));
+                        return Err(Vm::view_conflict(&f.name, &id));
+                    }
+                    attempt += 1;
+                    f = self.file_of(&fv)?;
+                    self.need_id(&f, crate::Need::Read, &id)?;
+                    if *lock > 0 {
+                        self.need_id(&f, crate::Need::Write, &id)?;
+                    }
+                };
                 match r {
                     Err(e) => {
                         self.push(Value::s(""));
@@ -514,7 +533,7 @@ impl Vm {
                 let was_held = guarded && self.held_before(f.ks, &id);
                 if guarded {
                     let d = self.db.as_mut().ok_or_else(no_db)?;
-                    if let Err(e) = d.session.lock_record(f.ks, id.as_bytes(), Mode::Update) {
+                    if let Err(e) = d.session.lock_record_waiting(f.ks, id.as_bytes(), Mode::Update) {
                         return self.failed(e, cl);
                     }
                 }
@@ -781,10 +800,24 @@ impl Vm {
             FileOp::GetRec { or_new } => {
                 let id = self.pop_s()?;
                 let fname = self.pop_s()?;
-                let (info, fv) = self.file_named(&fname)?;
+                let (mut info, mut fv) = self.file_named(&fname)?;
                 self.need_id(&fv, crate::Need::Read, &id)?;
-                let d = self.db.as_mut().ok_or_else(no_db)?;
-                let read = d.session.read(info.keyspace, id.as_bytes());
+                // (DF-15 P2) a catalog change during the read: the value is dropped and read again by the file as it is now, at most three reads
+                let mut attempt = 1;
+                let read = loop {
+                    crate::pause::pause();
+                    let d = self.db.as_mut().ok_or_else(no_db)?;
+                    let r = d.session.read(info.keyspace, id.as_bytes());
+                    if !matches!(r, Ok(Some(_))) || !self.view_moved() {
+                        break r;
+                    }
+                    if attempt == 3 {
+                        return Err(Vm::view_conflict(&info.name, &id));
+                    }
+                    attempt += 1;
+                    (info, fv) = self.file_named(&fname)?;
+                    self.need_id(&fv, crate::Need::Read, &id)?;
+                };
                 let rv = match read {
                     Err(e) => return self.failed(e, Clauses::default()),
                     Ok(Some(b)) => {
@@ -819,30 +852,47 @@ impl Vm {
                 let Value::Record(meta, t) = rv else {
                     return Err(Raise::new("value.wrong_kind", "partner takes a record value (from read(...), read_or_new(...) or new(...)) and the name of a same-key member"));
                 };
-                let d = self.db.as_ref().ok_or_else(no_db)?;
-                let pr = match d.catalog.partner_ref(&meta.info.name, &member, meta.id.as_deref().unwrap_or(""), &t) {
-                    Some(Ok(p)) => p,
-                    Some(Err(m)) => return Err(Raise::new("field.unknown", m)),
-                    None => return Err(Raise::new("field.unknown", format!("{} has no same-key member {}", meta.info.name, member))),
-                };
-                let info = Arc::new(pr.file.clone());
-                let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some((*info).clone()), gen: self.view_gen };
-                self.need(&fv, crate::Need::Read)?;
-                let d = self.db.as_mut().ok_or_else(no_db)?;
-                let pid: Option<String> = match (&pr.index, pr.key.is_empty()) {
-                    (_, true) => None,
-                    (Some((iks, entry)), _) => match d.session.index_lookup(*iks, entry) {
-                        Err(e) => return self.failed(e, Clauses::default()),
-                        Ok(ids) => ids.into_iter().next().map(|i| String::from_utf8_lossy(&i).into_owned()),
-                    },
-                    (None, _) => Some(pr.key.clone()),
-                };
-                let found = match &pid {
-                    Some(i) => match d.session.read(info.keyspace, i.as_bytes()) {
-                        Err(e) => return self.failed(e, Clauses::default()),
-                        Ok(r) => r,
-                    },
-                    None => None,
+                // (DF-15 P3) the record's file is the file it was read from, not one made again under the name
+                let mfile = self.fresh_info(&meta.info, meta.gen)?;
+                // (DF-15 P2) a catalog change during the read: the value is dropped and the lookup made again by the catalog as it is now,
+                // at most three reads
+                let mut attempt = 1;
+                let (pr, info, pid, found) = loop {
+                    self.sync_views();
+                    let d = self.db.as_ref().ok_or_else(no_db)?;
+                    let pr = match d.catalog.partner_ref(&mfile.name, &member, meta.id.as_deref().unwrap_or(""), &t) {
+                        Some(Ok(p)) => p,
+                        Some(Err(m)) => return Err(Raise::new("field.unknown", m)),
+                        None => return Err(Raise::new("field.unknown", format!("{} has no same-key member {}", mfile.name, member))),
+                    };
+                    let info = Arc::new(pr.file.clone());
+                    let fv = FileVar { name: info.name.clone(), ks: info.keyspace, info: Some((*info).clone()), gen: self.view_gen };
+                    self.need(&fv, crate::Need::Read)?;
+                    let d = self.db.as_mut().ok_or_else(no_db)?;
+                    let pid: Option<String> = match (&pr.index, pr.key.is_empty()) {
+                        (_, true) => None,
+                        (Some((iks, entry)), _) => match d.session.index_lookup(*iks, entry) {
+                            Err(e) => return self.failed(e, Clauses::default()),
+                            Ok(ids) => ids.into_iter().next().map(|i| String::from_utf8_lossy(&i).into_owned()),
+                        },
+                        (None, _) => Some(pr.key.clone()),
+                    };
+                    crate::pause::pause();
+                    let d = self.db.as_mut().ok_or_else(no_db)?;
+                    let found = match &pid {
+                        Some(i) => match d.session.read(info.keyspace, i.as_bytes()) {
+                            Err(e) => return self.failed(e, Clauses::default()),
+                            Ok(r) => r,
+                        },
+                        None => None,
+                    };
+                    if found.is_none() || !self.view_moved() {
+                        break (pr, info, pid, found);
+                    }
+                    if attempt == 3 {
+                        return Err(Vm::view_conflict(&info.name, pid.as_deref().unwrap_or("")));
+                    }
+                    attempt += 1;
                 };
                 let rv = match (found, pid) {
                     (Some(b), pid) => {
@@ -901,10 +951,10 @@ impl Vm {
                 self.invalid.written += unfit;
                 let took = !self.held_before(info.keyspace, &id);
                 let d = self.db.as_mut().ok_or_else(no_db)?;
-                if let Err(e) = d.session.lock_record(info.keyspace, id.as_bytes(), Mode::Update) {
+                if let Err(e) = d.session.lock_record_waiting(info.keyspace, id.as_bytes(), Mode::Update) {
                     return self.failed(e, Clauses::default());
                 }
-                let cur = match d.session.read(info.keyspace, id.as_bytes()) {
+                let cur =match d.session.read(info.keyspace, id.as_bytes()) {
                     Ok(c) => c,
                     Err(e) => {
                         self.release_taken(info.keyspace, &id, took);

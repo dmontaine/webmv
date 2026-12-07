@@ -122,9 +122,10 @@ fn wmv_query_answers_key_generation_retired_for_a_value_of_a_retired_generation(
     {
         let master = crypto::SecretKey::from_bytes(&[0xcd; 32]);
         let d = db::Database::open(&e.data().join("other"), &master).unwrap();
-        let mut b = store::Batch::new();
-        b.put(ks, &rid, &stored_old);
-        d.commit(b, &[]).unwrap();
+        let mut s = d.session();
+        s.begin();
+        s.put_raw(ks, &rid, Some(&stored_old)).unwrap();
+        s.commit().unwrap();
     }
     let (c, out, err) = e.run(&["query", "run", "LIST ORDERS", "--db", "other"], None, None);
     assert_eq!(c, 1, "{}{}", out, err);

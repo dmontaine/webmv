@@ -140,14 +140,17 @@ impl Env {
 
     /// Test data at ENCRYPTED positions: plain text stored as it is (these tests model encryption as stored text masked by the
     /// host's `present`).  The storage backstop (DF-8 B1) refuses plain text through a session, so this commits the batch below the
-    /// transaction layer; for files with no index.
+    /// transaction layer (`Session::put_raw`, B6's door: DF-16 closed `Database::commit` to user keyspaces); for files with no
+    /// index.  It leaves plain text at an encrypted position in a keyed database (the S10 / DF-13 state).
     pub fn put_stored(&self, file: &str, recs: &[(&str, Vec<u8>)]) {
+        assert!(self.cat.state().files[file].def.as_ref().map_or(true, |d| d.indexes.is_empty()), "{} has an index: put_raw does no index upkeep", file);
         let ks = self.cat.state().files[file].row.ks;
-        let mut b = store::Batch::new();
+        let mut s = self.db.session();
+        s.begin();
         for (id, data) in recs {
-            b.put(ks, id.as_bytes(), data);
+            s.put_raw(ks, id.as_bytes(), Some(data)).unwrap_or_else(|e| panic!("put {}: {}", file, e));
         }
-        self.db.commit(b, &[]).unwrap_or_else(|e| panic!("commit {}: {}", file, e));
+        s.commit().unwrap_or_else(|e| panic!("commit {}: {}", file, e));
     }
 
     pub fn run_with(&self, report: &str, saved: Option<&str>, given: &[(&str, &str)], host: &dyn Host) -> Result<Doc, ReportError> {

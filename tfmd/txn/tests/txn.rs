@@ -398,3 +398,42 @@ fn transactions_on_the_sqlcipher_backend_survive_reopen() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_programs_own_lock_waits_the_block_wait_inside_and_not_at_all_outside() {
+    let (db, _) = mem();
+    db.set_lock_timeout(Duration::from_secs(10));
+    let mut a = db.session();
+    let mut b = db.session();
+    a.lock_record(DATA, b"r", Mode::Update).unwrap();
+    // outside a block: refused at once, not after the 10 s wait
+    let t = std::time::Instant::now();
+    let r = b.lock_record_waiting(DATA, b"r", Mode::Update);
+    assert!(matches!(r, Err(TxnError::Lock(LockError::Locked { .. }))), "{r:?}");
+    assert!(t.elapsed() < Duration::from_secs(1), "waited {:?}", t.elapsed());
+    // inside a block: waits the block wait (400 ms here), then times out
+    db.set_lock_timeout(Duration::from_millis(400));
+    b.begin();
+    let t = std::time::Instant::now();
+    assert_eq!(b.lock_record_waiting(DATA, b"r", Mode::Update), Err(TxnError::Lock(LockError::Timeout)));
+    assert!(t.elapsed() >= Duration::from_millis(300), "waited {:?}", t.elapsed());
+    b.rollback();
+}
+
+#[test]
+fn the_lock_a_write_takes_in_a_block_is_held_until_the_block_ends() {
+    let (db, _) = mem();
+    let mut a = db.session();
+    let mut b = db.session();
+    b.begin();
+    b.lock_record_waiting(DATA, b"r", Mode::Update).unwrap();
+    assert!(matches!(a.write(DATA, b"r", b"a|x"), Err(TxnError::Lock(LockError::Locked { .. }))));
+    b.commit().unwrap();
+    a.write(DATA, b"r", b"a|x").unwrap();
+    // a lock already held is not taken twice
+    b.begin();
+    b.lock_record(DATA, b"s", Mode::Update).unwrap();
+    b.lock_record_waiting(DATA, b"s", Mode::Update).unwrap();
+    b.rollback();
+    a.write(DATA, b"s", b"a|x").unwrap();
+}
