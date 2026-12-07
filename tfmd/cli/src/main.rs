@@ -289,6 +289,9 @@ fn main() {
     if matches!(args.first().map(|a| a.as_slice()), Some(b"--version") | Some(b"-V") | Some(b"version")) {
         if args.len() == 1 {
             println!("wmv {}", env!("CARGO_PKG_VERSION"));
+            if server::TEST_HOOKS {
+                println!("TEST BUILD: test hooks compiled in - not for use");
+            }
             std::process::exit(0);
         }
         usage();

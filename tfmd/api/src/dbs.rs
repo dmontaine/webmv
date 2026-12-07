@@ -356,7 +356,7 @@ impl Databases {
         Databases { dir: dir.to_path_buf(), sys, open: Mutex::new(HashMap::new()), held, large_records: std::sync::atomic::AtomicUsize::new(limits::QUERY_LARGE_RECORDS) }
     }
 
-    /// A debug build's seam: the records a scan passes to be large.
+    /// A test build's seam: the records a scan passes to be large.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_large_records(&self, n: usize) {
         self.large_records.store(n, std::sync::atomic::Ordering::SeqCst);

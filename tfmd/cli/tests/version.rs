@@ -21,10 +21,16 @@ fn each_form_prints_one_version_line_and_nothing_else() {
         assert_eq!(o.status.code(), Some(0), "{form}");
         assert!(o.stderr.is_empty(), "{form}: stderr is not empty");
         let out = String::from_utf8(o.stdout).unwrap();
-        assert_eq!(out.lines().count(), 1, "{form}: {out:?}");
+        // a build with test hooks compiled in (a workspace test run unifies the feature in) adds one line saying so
+        assert_eq!(out.lines().count(), 1 + server::TEST_HOOKS as usize, "{form}: {out:?}");
         assert!(out.ends_with('\n'), "{form}");
-        assert!(is_version_line(out.trim_end()), "{form}: {out:?}");
-        assert_eq!(out.trim_end(), format!("wmv {}", env!("CARGO_PKG_VERSION")), "{form}");
+        let mut lines = out.lines();
+        let first = lines.next().unwrap();
+        assert!(is_version_line(first), "{form}: {out:?}");
+        assert_eq!(first, format!("wmv {}", env!("CARGO_PKG_VERSION")), "{form}");
+        if server::TEST_HOOKS {
+            assert_eq!(lines.next(), Some("TEST BUILD: test hooks compiled in - not for use"), "{form}");
+        }
     }
 }
 

@@ -6,6 +6,11 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A `wmv` built with test hooks says so (DF-17, 6 Dec 2026)
+
+**Changed (internal):** old: a `wmv` built in a workspace test run could carry the test seams and print only `wmv X.Y.Z`; new: such a
+build prints a second line, `TEST BUILD: test hooks compiled in - not for use`; the shipped build still prints one line.
+
 ## A program's write waits as documented; a program's view follows a catalog change while a record is read (DF-14 and DF-15, 6 Dec 2026)
 
 **Fixed (DF-14):** old: a program's `write record`, or a write to a file with encrypted fields, waited up to 30 seconds for a record another

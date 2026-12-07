@@ -319,4 +319,5 @@ python3 -m unittest discover            # unit tests, a fake server, and a real 
 
 The integration tests start `tfmd/target/release/wmv serve` on a scratch directory (set `WMV_BIN` for another binary, `WMV_TEST_TMP`
 for another scratch parent), make made-up users and tokens with the command-line tools, and delete everything at the end. They are
-skipped when there is no binary.
+skipped when there is no binary. Build that binary with `cargo build --release` first, and check that `wmv --version` prints one line (a
+second line, "TEST BUILD", means the build has test hooks compiled in and is not the one to use).

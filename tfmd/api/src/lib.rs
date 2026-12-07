@@ -58,6 +58,9 @@ mod strict;
 mod table;
 mod users;
 
+/// True when this build has the test seams compiled in (the `test-hooks` feature, or api's own tests): such a `wmv` is not the shipped one.
+pub const TEST_HOOKS: bool = cfg!(any(test, feature = "test-hooks"));
+
 pub use dbs::{etag, DbHandle, FileInfo, Glass, MASK};
 pub use progs::{run_job_now, tick_jobs, tick_jobs_at};
 pub use system::{current_api, with_current_api};

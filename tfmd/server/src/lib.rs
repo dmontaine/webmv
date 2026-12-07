@@ -30,6 +30,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// True when this build has the test seams compiled in (api's `TEST_HOOKS`): `wmv --version` then says so.
+pub const TEST_HOOKS: bool = api::TEST_HOOKS;
 /// The default data directory.
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/wmv";
 /// The default Unix socket.
