@@ -549,3 +549,63 @@ Deno.test('the system page gives every setting its [?] help, and asks before it 
   await settle();
   assert(main.texts().join('').includes('is a whole number from 1 to 86400'));
 });
+
+Deno.test('p1: the system page says so when the profile record is damaged (R1), and only then', async () => {
+  const page = async (damaged) => {
+    asAdmin();
+    serve({
+      '/system/settings': { session_idle_seconds: 900, session_absolute_seconds: 43200, elevate_window_seconds: 900, version: '1' },
+      '/dbs': { items: [], next: null },
+      '/health': { status: 'ok' },
+      '/system/profile': { profile: 'regulated', damaged, settings: [] },
+      '/system/settings/registry': { next: null, items: [] },
+    });
+    const main = new El('main');
+    await systemPage(main);
+    return main;
+  };
+  const bad = await page(true);
+  assert(byId(bad, 'profile-damaged'), 'a notice is shown');
+  assert(byId(bad, 'profile-damaged').texts().join('').includes('damaged'), 'in words');
+  const good = await page(false);
+  assertEquals(good.all().filter((e) => e.attrs.id === 'profile-damaged').length, 0);
+});
+
+Deno.test('p1: the system page shows a by-profile setting with its source, sends only the setting that was changed, and resets with null', async () => {
+  asAdmin();
+  const bp = (name, source, effective, value, bound, held = false) => ({ name, effective, source, value, bound, held });
+  serve({
+    '/system/settings': { session_idle_seconds: 1800, session_absolute_seconds: 43200, elevate_window_seconds: 900, version: '1' },
+    '/dbs': { items: [], next: null },
+    '/health': { status: 'ok' },
+    '/system/profile': { profile: 'standard', damaged: false, settings: [bp('session_idle_seconds', 'set', 1800, 900, 604800), bp('session_absolute_seconds', 'profile', 43200, 43200, 2592000), bp('elevate_window_seconds', 'profile', 900, 900, 86400)] },
+    '/system/settings/registry': {
+      next: null,
+      items: [['session_idle_seconds', 1, 604800, 900], ['session_absolute_seconds', 1, 2592000, 43200], ['elevate_window_seconds', 1, 86400, 900]].map(([name, min, max, d]) => ({ name, scope: 'system', type: 'seconds', min, max, default: d })),
+    },
+    'PATCH /system/settings': () => [200, { session_idle_seconds: 900, session_absolute_seconds: 43200, elevate_window_seconds: 900, version: '1' }],
+  });
+  const main = new El('main');
+  await systemPage(main);
+  // the source of each: the one the person set says so and offers to follow the profile; the others show the profile's value
+  assertEquals(byId(main, 'source-session_idle_seconds').attrs['data-source'], 'set');
+  assertEquals(byId(main, 'source-session_absolute_seconds').attrs['data-source'], 'profile');
+  assert(byId(main, 'source-session_absolute_seconds').texts().join('').includes('43200'), 'the profile value is shown');
+  assert(byId(main, 'follow-session_idle_seconds'), 'a set value can follow the profile again');
+  assertEquals(main.all().filter((e) => e.attrs.id === 'follow-session_absolute_seconds').length, 0, 'nothing to follow where nothing is set');
+  // saving ONE setting sends that one setting only: the other by-profile settings stay with source profile
+  byId(main, 'setting-session_absolute_seconds').value = '86400';
+  main.querySelectorAll('div').find((d) => d.attrs['data-key'] === 'session_absolute_seconds').querySelectorAll('button').find((b) => b.className.includes('save')).fire('click');
+  await settle();
+  byId(dialogs().at(-1), 'confirm-ok').fire('click');
+  await settle();
+  assertEquals(sent().length, 1);
+  assertEquals(JSON.parse(sent()[0].body), { session_absolute_seconds: 86400 });
+  // reset sends null for that one setting
+  byId(main, 'follow-session_idle_seconds').fire('click');
+  await settle();
+  byId(dialogs().at(-1), 'confirm-ok').fire('click');
+  await settle();
+  assertEquals(sent().length, 2);
+  assertEquals(JSON.parse(sent()[1].body), { session_idle_seconds: null });
+});

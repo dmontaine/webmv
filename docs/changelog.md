@@ -6,6 +6,30 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Debian 13 as the platform (deb13, 7 Dec 2026)
+
+**Changed:** old: `wmv install` accepted Ubuntu 26.04 and later only; new: WebMV installs on Debian 13 and later, Ubuntu 26.04 and
+later, and systems based on either (`ID_LIKE` names `debian` or `ubuntu`); it also refuses a machine where systemd is not running. On a
+machine with a TPM whose libraries are missing, the install adds the system's TPM libraries before it seals the master key.
+
+## The security profile, and values and bounds by profile (profiles P1, 6 Dec 2026)
+
+**Added:** `wmv profile show` and `wmv profile set learning|standard` (root at the machine in the installed form, the data's owner in the
+development form; a looser profile lists what loosens and needs its name typed or `--confirm NAME`; a stricter one ends every signed-in
+session), and `GET /system/profile` (admin role, read-only). Five settings (`session_idle_seconds`, `session_absolute_seconds`,
+`elevate_window_seconds`, `lockout_seconds`, `password_min_length`) now have a value and a bound by profile (the table "Values by profile" in
+the settings documentation); under `learning` the idle sign-out is 60 minutes instead of 15.
+**Changed:** old: `password_min_length` was 12 to 64 and `lockout_seconds` 900 to 86400 for every system, the delivered value removed an
+override, and `wmv settings reset` set the delivered value; new: their ranges are the widest over every profile (8 to 64, 60 to 86400) and
+the profile's bound applies at every write (`password_min_length may not be below 12 under standard on the internet.`, 422
+`settings.invalid`); for these five an explicit value is always kept, even one equal to the profile's, `wmv settings reset NAME` and
+`PATCH /system/settings` with the member `null` remove it (the value follows the profile), and `wmv settings show` says each value's source
+(`set` or the profile's). `GET /system/settings/registry` gives these settings' `min`, `max` and `allowed` of the current column and a
+`by_profile` member. A system restore never brings back the backup's profile. `wmv settings table` prints a second table.
+**Changed (admin mode):** old: a developer with `developers_promote` could seal a field, retype one with apply or turn a read audit off by
+promoting a deployment; new: a promotion that would do any of these needs admin mode (`403 permission.denied`, reason `admin_mode`, with the
+operations listed).
+
 ## Three security numbers become settings, only tighter (profiles P0, 6 Dec 2026)
 
 **Changed:** old: the shortest password was 10 characters, five wrong sign-ins (or five wrong admin-mode entries) locked for 15
@@ -17,6 +41,13 @@ the end it was given. `wmv settings apply` of an older export marks a move to a 
 `create_file` with an `encrypted` list, and could set `sensitive` on a file that exists with no description; new: these need admin mode, as
 `encrypt_fields` and `set_sensitive` do (`403 permission.denied`, reason `admin_mode`).
 **Fixed (documentation):** old: the limits page said a lock-out answers 403; new: it is `429 auth.locked` (or `auth.elevation_locked`).
+
+## One server per directory, no thread left by a failed start (DF-19, 6 Dec 2026)
+
+**Fixed:** old: a program that started a second server in one process on a directory a live server served overwrote its `wmv.admin`
+and, on stopping, cleared the first server's context, and an HTTP start that failed to make a thread left the earlier ones running;
+new: the second start is refused ("A server in this process already serves DIR. Stop it first.") and touches nothing, a failed start
+ends every thread it made, and the short sign-in lock lengths that only tests set are no longer in the released `wmv` at all.
 
 ## A server that cannot start leaves nothing behind (DF-18, 6 Dec 2026)
 

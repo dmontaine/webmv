@@ -59,8 +59,11 @@ field stays encrypted). Three more forms need admin mode too, because each seals
 `sensitive` (true or false) on a file that exists with no description yet (an adopted one: it sets the read audit as `set_sensitive`
 does) needs it as well. A brand-new file takes `sensitive` as before. Outside admin mode the answer is `403 permission.denied` with
 `reason: "admin_mode"`; `"encrypted": false` and a field changed without `encrypted` need nothing more than before. Promoting a deployment applies the
-project's file declarations, encryption included, under the promote right (an administrator in admin mode as delivered; a developer
-when `developers_promote` is on), not under this rule. Creating a file or
+project's file declarations under the promote right (an administrator in admin mode as delivered; a developer when `developers_promote`
+is on) AND under this rule: a promoter who is not in admin mode is refused (`403 permission.denied`, `reason: "admin_mode"`, listing each
+operation as `op`, `file` and `field`) when the declarations would, by promotion, seal a field, retype one with apply, or turn a read
+audit off - anything that needs admin mode on this route - and nothing is applied. A project whose declarations match the catalog is never
+refused. Creating a file or
 configuring it through the API commits **at once** as its own audited catalog change;
 it used to wait for the caller's API transaction, and it no longer takes part in one.
 

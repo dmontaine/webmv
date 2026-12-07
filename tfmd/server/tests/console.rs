@@ -256,7 +256,8 @@ fn an_admin_in_admin_mode_manages_every_users_grants_and_nobody_else_does() {
 
 #[test]
 fn an_event_stream_ends_when_its_session_expires() {
-    let env = Env::with(Opts { cfg: Box::new(|c| c.api.idle = Duration::from_millis(700)), ..Opts::default() });
+    // P1 (R8): the session times are the settings' effective values, so the idle time is set as a setting (the shortest, one second)
+    let env = Env::with(Opts { settings: vec![("session_idle_seconds", "1")], ..Opts::default() });
     let mut c = env.client();
     c.sign_in("dev2", PW);
     let mut s = Sse::open(&c, "/api/v1/dbs/main/events", None);

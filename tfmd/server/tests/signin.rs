@@ -166,30 +166,31 @@ fn a_password_set_by_an_administrator_must_be_changed_first() {
 
 #[test]
 fn a_session_ends_after_the_idle_time() {
-    let env = Env::with(Opts { cfg: Box::new(|c| c.api.idle = Duration::from_millis(1200)), ..Opts::default() });
+    // P1 (R8): the idle time is the system setting (whole seconds, the least is one), set before the server starts
+    let env = Env::with(Opts { settings: vec![("session_idle_seconds", "2")], ..Opts::default() });
     let mut c = env.client();
     c.sign_in("user1", PW);
     // Activity keeps it alive past the idle time measured from the sign-in ...
     for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(1000));
         assert_eq!(c.get("/api/v1/dbs").status, 200);
     }
     // ... and idleness ends it.
-    std::thread::sleep(Duration::from_millis(1600));
+    std::thread::sleep(Duration::from_millis(3000));
     let r = c.get("/api/v1/dbs");
     assert_eq!((r.status, r.code()), (401, "auth.required".to_string()));
 }
 
 #[test]
 fn a_session_ends_at_its_absolute_time_however_active() {
-    let env = Env::with(Opts { cfg: Box::new(|c| c.api.absolute = Duration::from_millis(1500)), ..Opts::default() });
+    let env = Env::with(Opts { settings: vec![("session_absolute_seconds", "3")], ..Opts::default() });
     let mut c = env.client();
     c.sign_in("user1", PW);
     for _ in 0..2 {
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(700));
         assert_eq!(c.get("/api/v1/dbs").status, 200);
     }
-    std::thread::sleep(Duration::from_millis(1000));
+    std::thread::sleep(Duration::from_millis(2000));
     assert_eq!(c.get("/api/v1/dbs").status, 401);
 }
 

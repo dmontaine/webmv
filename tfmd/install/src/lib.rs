@@ -19,7 +19,7 @@ const INSTALL_USAGE: &str = "Usage:
   wmv install DOMAIN       serve https://DOMAIN/ (Caddy gets the certificate; the name must point at this machine)
   wmv install --local      serve https://localhost/ for this machine only
   --user NAME              the person who becomes the first admin (default: the user who ran sudo, $SUDO_USER; never root)
-Run as root, once, with sudo as yourself. Ubuntu 26.04 or later. The install adds Caddy's own apt repository (its key is checked
+Run as root, once, with sudo as yourself. Debian 13 or later, Ubuntu 26.04 or later, or a system based on either. On a machine with a TPM it also installs the system's TPM libraries. Without sudo, become root with su - and name the first admin with --user NAME. The install adds Caddy's own apt repository (its key is checked
 against a fingerprint built into WebMV) and installs Caddy from it; it needs curl (or wget), gpg and apt.
   --root DIR               rehearse: write the files under DIR and only print the commands (nothing on this machine changes)
   --restore DIR            bring a whole installation back on this machine from backups carried here (DIR holds NAME/STAMP/ folders):

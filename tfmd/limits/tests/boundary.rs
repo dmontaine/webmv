@@ -266,7 +266,9 @@ fn every_limit_that_is_a_setting_is_its_settings_range() {
 #[test]
 fn the_defaults_in_force_are_the_registry() {
     let c = api::Config::default();
-    assert_eq!((c.idle.as_secs(), c.absolute.as_secs()), (num("person.session_idle"), num("person.session_absolute")));
+    // the session times are the settings' (profiles P1, R8): `Api::new` starts the registry from the delivered values
+    let delivered = |n: &str| settings::find(n).expect("registry").default_value().as_u64().expect("a number");
+    assert_eq!((delivered("session_idle_seconds"), delivered("session_absolute_seconds")), (num("person.session_idle"), num("person.session_absolute")));
     assert_eq!(c.signin_per_min as u64, num("rate.signin"));
     assert_eq!(c.api_per_min as u64, num("rate.api"));
     assert_eq!(c.addr_per_min, ADDRESS_PER_MIN);
@@ -298,8 +300,7 @@ fn the_defaults_in_force_are_the_registry() {
     assert_eq!(v.gosub_depth as u64, num("run.gosub_depth"));
 
     // the lock-out is the settings' (read live): the build holds no second number, and the delivered values are the rows'
-    let a = auth::Config::default();
-    assert_eq!((a.lockout_ms, a.elevate_lockout_ms), (None, None));
+    // (DF-19 S3: a normal build has no `lockout_ms` field; "Default is None" is pinned by auth's own unit test df19_d)
     let d = |n: &str| settings::find(n).unwrap().default_value();
     assert_eq!(d("lockout_failures"), settings::Value::Num(num("person.lockout")));
     assert_eq!(d("lockout_seconds"), settings::Value::Num(num("person.lockout_seconds")));

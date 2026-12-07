@@ -66,7 +66,7 @@ fn session_body(user: &User, s: &ApiSession, extra: Vec<(&str, Json)>) -> String
 }
 
 fn cookie(id: &str, api: &Api) -> String {
-    format!("{}={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", COOKIE, id, api.cfg.absolute.as_secs())
+    format!("{}={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", COOKIE, id, api.sessions.absolute_ms() / 1000)
 }
 
 /// Called when a step of the sign-in is done: if nothing is owed any more, the sign-in is complete.

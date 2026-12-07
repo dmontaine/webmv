@@ -140,16 +140,62 @@ fn refusal(file: &str, field: Option<&str>, count: u64, message: String) -> Refu
 
 /// Applies the declarations; Ok is the number of changes made.
 pub fn apply(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str) -> Result<usize, Refusal> {
-    run(cat, decls, actor, client, false)
+    run(cat, decls, actor, client, Mode::Apply, None).map(|r| r.0)
+}
+
+/// Why `apply_checked` made nothing: a declaration was refused, or the caller's gate refused the operations (its answer is carried).
+pub enum Checked {
+    Refused(Refusal),
+    Gate(Json),
+}
+
+/// `apply`, with ONE worked-out list of operations (names table E5): `gate` sees exactly the operations the loop then applies, and an
+/// `Err` from it (its Json is carried back) applies nothing.
+pub fn apply_checked(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str, gate: &mut dyn FnMut(&[Json]) -> Result<(), Json>) -> Result<usize, Checked> {
+    let mut denied: Option<Json> = None;
+    let r = run(
+        cat,
+        decls,
+        actor,
+        client,
+        Mode::Apply,
+        Some(&mut |ops: &[Json]| {
+            gate(ops).map_err(|e| {
+                denied = Some(e);
+                refusal("", None, 0, "refused by the caller's gate".to_string())
+            })
+        }),
+    );
+    match (r, denied) {
+        (_, Some(e)) => Err(Checked::Gate(e)),
+        (Ok(r), None) => Ok(r.0),
+        (Err(r), None) => Err(Checked::Refused(r)),
+    }
 }
 
 /// What a deploy asks first: would applying these declarations be refused (a retype that makes stored values invalid)?  Nothing
 /// is changed.
 pub fn check(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str) -> Result<(), Refusal> {
-    run(cat, decls, actor, client, true).map(|_| ())
+    run(cat, decls, actor, client, Mode::Check, None).map(|_| ())
 }
 
-fn run(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str, check_only: bool) -> Result<usize, Refusal> {
+/// The catalog operations applying these declarations would make, in the order `apply` makes them (for a look; a promotion's check
+/// goes through `apply_checked`, which judges the very list it applies).  A change is emitted only when a field changes, so
+/// declarations that match the catalog give none.  Nothing is changed.  A declaration that cannot be worked out is an error, never
+/// an empty list.
+pub fn ops(cat: &Catalog, decls: &[(String, Json)]) -> Result<Vec<Json>, Refusal> {
+    run(cat, decls, "ops", "local", Mode::Ops, None).map(|r| r.1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Apply,
+    Check,
+    Ops,
+}
+
+fn run(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str, mode: Mode, gate: Option<&mut dyn FnMut(&[Json]) -> Result<(), Refusal>>) -> Result<(usize, Vec<Json>), Refusal> {
+    let check_only = mode == Mode::Check;
     let st = cat.state();
     let declared: Vec<String> = decls.iter().map(|(n, _)| n.to_ascii_lowercase()).collect();
     let mut creates: Vec<Json> = Vec::new();
@@ -301,6 +347,14 @@ fn run(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str, check
             }
         }
     }
+    if mode == Mode::Ops {
+        return Ok((0, creates.iter().chain(&defines).chain(retypes.iter().map(|(_, _, o)| o)).chain(&alters).chain(&comps).cloned().collect()));
+    }
+    // the caller's gate judges the very list the loop below applies; a refusal makes nothing
+    if let Some(g) = gate {
+        let all: Vec<Json> = creates.iter().chain(&defines).chain(retypes.iter().map(|(_, _, o)| o)).chain(&alters).chain(&comps).cloned().collect();
+        g(&all)?;
+    }
     // a retype that would make stored values invalid is refused before anything is made
     for (file, field, op) in &retypes {
         let mut dry = op.clone();
@@ -325,7 +379,7 @@ fn run(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str, check
         }
     }
     if check_only {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     }
     let mut made = 0;
     for op in creates.iter().chain(&defines).chain(retypes.iter().map(|(_, _, o)| o)).chain(&alters).chain(&comps) {
@@ -333,5 +387,5 @@ fn run(cat: &Catalog, decls: &[(String, Json)], actor: &str, client: &str, check
         cat.apply(actor, client, op).map_err(|e| refusal(file, field, 0, format!("{}{}: {}", file, field.map(|f| format!(".{}", f)).unwrap_or_default(), e)))?;
         made += 1;
     }
-    Ok(made)
+    Ok((made, Vec::new()))
 }

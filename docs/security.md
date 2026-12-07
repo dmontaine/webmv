@@ -25,7 +25,7 @@ inside the encryption, not only the record values. There is no unencrypted mode.
 - In a development run the master key is the file `system.master` in the data folder, created with mode 0600 by `wmv db create`
   ("a development convenience: keep it apart from the data"). A key file that other users can read is refused. Anyone who can read
   both the data folder and that file can read the database, so on a real machine keep them apart.
-- **By design, `wmv install`:** generates the key, seals it with `systemd-creds` (bound to the machine's TPM where there is one),
+- **By design, `wmv install`:** generates the key, seals it with `systemd-creds` (bound to the machine's TPM where there is one; on such a machine the installer first adds the system's `libtss2` TPM libraries, and removing those packages later makes a TPM-bound key unopenable at the next start - keep them installed),
   and hands it to the service through `ImportCredential=` (two names: `wmv.master`, and `wmv.master.next` only while a master key rotation runs); it is never in a configuration file or the log. The installer was
   rehearsed into a scratch folder only and is **not yet tested on a real machine**; this sealing is therefore **not yet verified**.
 - **Backups are built** ([backups.md](backups.md)): nightly, verified, sealed as delivered (a backup restores only with the machine's
@@ -309,7 +309,7 @@ Users are central (they are not tied to one database), and there are **three rol
 | Role | Where | May |
 |---|---|---|
 | `admin` | the whole system, **only in admin mode** | manage users and their roles, grants, databases, keys, settings, the audit trail, trust, backups |
-| `developer` | per database | design and write: the files, the catalog, programs and their deployment (a candidate version; an admin makes it live unless `developers_promote` is on; promoting applies the project's file declarations, encryption included, under the promote right: an administrator in admin mode as delivered, a developer when `developers_promote` is on), saved queries and lists, test data, the raw record endpoints, calling API subroutines, the per-database OpenAPI document, jobs |
+| `developer` | per database | design and write: the files, the catalog, programs and their deployment (a candidate version; an admin makes it live unless `developers_promote` is on; promoting applies the project's file declarations under the promote right and, for anything that needs admin mode on the direct route (sealing a field, a retype with apply, a read audit turned off), only from admin mode - a developer outside it is refused with the operations listed; the promote right is an administrator in admin mode as delivered, a developer when `developers_promote` is on), saved queries and lists, test data, the raw record endpoints, calling API subroutines, the per-database OpenAPI document, jobs |
 | `user` | per database | use what was written for them: sign in, see their own access, and the published apps. **No** raw record endpoints, no record browser, no catalog, no deployment, no direct call of a subroutine, no saved lists or per-database OpenAPI document: a user reaches code and data only through an app |
 
 The admin role belongs to the person, not to a database: there is no per-database admin. The old roles `reader`, `owner` and the
@@ -452,7 +452,7 @@ Each is made in one place, so a new door - a route, a tool, an app event - follo
   or with `PATCH /system/settings`), and ends when the window runs out, on "Leave admin mode" (`DELETE /system/session/elevate`), on
   sign-out, or when the session's own idle (15 minutes) or absolute (12 hours) time ends. It also ends at once if the person loses
   the admin role or their admin password is changed or forgotten. The console shows the time left; the administration pages are
-  greyed, with the reason, until it is entered. **Five wrong elevations in a row lock admin mode for that person for 15 minutes** (as delivered: the settings `lockout_failures`, 3 to 5, and `lockout_seconds`, 900 to 86400, which are the same for the sign-in lock-out; a change counts from the next failure, and a lock that is running keeps the end it was given; a failure during a running lock changes nothing),
+  greyed, with the reason, until it is entered. **Five wrong elevations in a row lock admin mode for that person for 15 minutes** (as delivered: the settings `lockout_failures`, 3 to 5, and `lockout_seconds`, 900 to 86400 under standard (the profile's bound: 60 only under learning on this computer), which are the same for the sign-in lock-out; a change counts from the next failure, and a lock that is running keeps the end it was given; a failure during a running lock changes nothing),
   apart from the sign-in lock-out (the person can still sign in and work with their own rights). The answer to a wrong admin
   password or a wrong code is the same, and a code works once. The failure count, the lock and the last accepted code step (for
   sign-in, for admin mode and for confirming enrolment) are kept in the system database (`SIGNIN_STATE`, `ELEVATE_STATE`, `TOTP_STEPS`), so **a restart of the server forgets
@@ -473,8 +473,8 @@ Each is made in one place, so a new door - a route, a tool, an app event - follo
   (`wmv trust`, by the digest of the source).
 - **The two refusals of an admin route** differ in their `reason`: `role` for someone who does not hold the admin role (or a token),
   `admin_mode` for an admin who has not entered admin mode (both are `403 permission.denied`).
-- **Passwords:** a new password has at least 12 characters as delivered (the system setting `password_min_length`, 12 to 64, tighter when higher; at most 256 bytes; not the person's name). It is checked when a password is set - a new user, a changed password, the admin password - and a one-time password WebMV generates is at least as long as the setting. A password stored before a rise of the setting still signs in: stored passwords are hashes and are never re-checked.
-- **Lock-out:** five wrong passwords lock the user for 15 minutes (as delivered: the system settings `lockout_failures`, 3 to 5, and `lockout_seconds`, 900 to 86400). Observed: five `auth.invalid_credentials`, then `auth.locked`
+- **Passwords:** a new password has at least 12 characters as delivered (the system setting `password_min_length`, 12 to 64 under standard - the profile's bound, 8 only under learning on this computer or a local network - tighter when higher; at most 256 bytes; not the person's name). It is checked when a password is set - a new user, a changed password, the admin password - and a one-time password WebMV generates is at least as long as the setting. A password stored before a rise of the setting still signs in: stored passwords are hashes and are never re-checked.
+- **Lock-out:** five wrong passwords lock the user for 15 minutes (as delivered: the system settings `lockout_failures`, 3 to 5, and `lockout_seconds`, 900 to 86400 under standard). Observed: five `auth.invalid_credentials`, then `auth.locked`
   (`429`, with `Retry-After`), and the entries in the audit trail. The same answer is given for an unknown name, a wrong password and
   a user an administrator locked, so names cannot be probed. `wmv user lock` and `unlock` do it by hand.
 - **Sessions:** a random 256-bit id in a cookie `__Host-wmv` with `HttpOnly; Secure; SameSite=Strict; Path=/` (observed), stored
@@ -492,6 +492,31 @@ Each is made in one place, so a new door - a route, a tool, an app event - follo
   their apps. CORS is absent until an administrator lists exact origins (a documented loosening). [oauth.md](oauth.md) has all of it.
 - **Network:** the server listens on `127.0.0.1` and a Unix socket only ("delivered closed"). TLS and certificates are Caddy's job
   in front of it; that arrangement is part of the untested installer.
+
+### Profiles: the starting values and the bounds (6 Dec 2026)
+
+The security profile sets, for five settings, the value each STARTS with and its **bound** - the loosest value the administrator may
+choose (`session_idle_seconds`, `session_absolute_seconds`, `elevate_window_seconds`, `lockout_seconds`, `password_min_length`; the table
+"Values by profile" in [api.md](api.md#settings) has every column).  The administrator moves each value inside its bound; a value
+beyond it is refused (`password_min_length may not be below 12 under standard on the internet.`), and an explicit value that a stricter
+profile's bound passes is held to the bound when read.
+
+- **standard** is what every system is delivered as (a system with no profile record is standard).  **learning** is for a student or a
+  hobby: in this version it moves ONE value, the idle sign-out, from 15 minutes to 60; the larger loosenings (8-character passwords, a
+  one-minute lock-out, 8 hours idle) wait until a system can be declared "this computer only", so the way of use is "not yet declared:
+  treated as the internet".  **regulated** is the tightest column and the one a damaged or unknown profile record reads as, but it cannot be
+  set yet (it comes with its file marking and audit retention).
+- **Who sets it, and how.** `wmv profile show` (and `GET /system/profile`, read-only, for an administrator) tells the profile, who set it
+  and when; `wmv profile set learning|standard` is root at the machine in the installed form, and the one who owns the data in the
+  development form, decided by the kernel and never by anything the caller sends; no API, studio or agent tool changes it.  A LOOSER
+  profile lists what loosens, names the tighter alternative ("stay standard") and asks for its name typed (`--confirm NAME` in a script).
+  A STRICTER one applies at once, ends every signed-in session and admin mode (tokens keep working; open transactions of those sessions
+  are lost) and prints the count, then lists each value the administrator set that is looser than the new profile's.  Each change is one
+  audit entry, `profile.changed`, with the kernel's uid; `$SUDO_USER` is recorded only as a claim.
+- **A value you set stays set.** Setting a by-profile setting stores an explicit value, even one equal to the profile's; `wmv settings
+  reset NAME` (or `null` in `PATCH /system/settings`) removes it, and the value follows the profile again.  A settings export carries
+  explicit values; `wmv settings apply` refuses a file with any value beyond the bound, listing every one.  A system restore never brings
+  the backup's profile back: the live profile wins, and a value the restore would loosen keeps the live state (it is never pinned).
 
 ## 6. What a HIPAA-minded administrator should know
 

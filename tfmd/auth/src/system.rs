@@ -90,8 +90,11 @@ pub struct Config {
     /// For tests only: the length of the sign-in lock in milliseconds, in place of the setting `lockout_seconds`
     /// (whose least value is 15 minutes).  None - always, outside a test - reads the setting.  The failures that
     /// lock are the setting `lockout_failures`, read at each failure.
+    /// Exists only in a test build or with the `test-hooks` feature (DF-19 S3): a release `wmv` has no such field.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub lockout_ms: Option<u64>,
-    /// For tests only: the same for the admin-mode lock.
+    /// For tests only: the same for the admin-mode lock (same condition).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub elevate_lockout_ms: Option<u64>,
     /// Open for repair: a stored role from before the three roles is dropped and reported
     /// (`User::retired`) instead of refusing to open. Only the commands that reassign use it.
@@ -102,10 +105,26 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             moderate_hash: true,
+            #[cfg(any(test, feature = "test-hooks"))]
             lockout_ms: None,
+            #[cfg(any(test, feature = "test-hooks"))]
             elevate_lockout_ms: None,
             repair: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod df19_tests {
+    use super::*;
+
+    #[test]
+    fn df19_d_the_lock_lengths_exist_in_a_test_build_and_default_to_none() {
+        let c = Config::default();
+        assert_eq!((c.lockout_ms, c.elevate_lockout_ms), (None, None));
+        let c = Config { lockout_ms: Some(600), elevate_lockout_ms: Some(700), ..Config::default() };
+        assert_eq!((c.lockout_ms, c.elevate_lockout_ms), (Some(600), Some(700)));
+        assert!(crate::TEST_HOOKS);
     }
 }
 
@@ -951,7 +970,11 @@ impl System {
             let lock = l.failures as u64 >= self.system_num("lockout_failures");
             if lock {
                 l.failures = 0;
-                l.locked_until = now + self.cfg.lockout_ms.unwrap_or_else(|| self.system_num("lockout_seconds") * 1000);
+                #[cfg(any(test, feature = "test-hooks"))]
+                let short: Option<u64> = self.cfg.lockout_ms;
+                #[cfg(not(any(test, feature = "test-hooks")))]
+                let short: Option<u64> = None;
+                l.locked_until = now + short.unwrap_or_else(|| self.system_num("lockout_seconds") * 1000);
             }
             let stored = self.put_lock_state(ks::SIGNIN_STATE, LockKind::Signin, &u.name, &l);
             if let Err(e) = stored {
@@ -1075,7 +1098,11 @@ impl System {
                 // Both settings are read now, at this failure: a change counts from the next one, a lock that runs keeps its end.
                 let locked = count as u64 >= self.system_num("lockout_failures");
                 // Stored before the audit entry is written; a failure to store fails closed (a lock).
-                let stored = if locked { self.put_elev_state(name, 0, now + self.cfg.elevate_lockout_ms.unwrap_or_else(|| self.system_num("lockout_seconds") * 1000)) } else { self.put_elev_state(name, count, 0) };
+                #[cfg(any(test, feature = "test-hooks"))]
+                let short: Option<u64> = self.cfg.elevate_lockout_ms;
+                #[cfg(not(any(test, feature = "test-hooks")))]
+                let short: Option<u64> = None;
+                let stored = if locked { self.put_elev_state(name, 0, now + short.unwrap_or_else(|| self.system_num("lockout_seconds") * 1000)) } else { self.put_elev_state(name, count, 0) };
                 locked || stored.is_err()
             }
         };
@@ -1496,7 +1523,35 @@ impl System {
     /// here, and `wmv settings list` says the record is damaged.
     pub fn system_value(&self, name: &str) -> Value {
         let def = settings::find(name).filter(|d| d.scope == Scope::System).unwrap_or_else(|| panic!("{} is not a system setting of the registry", name));
+        if def.is_by_profile() {
+            return self.effective(def).value;
+        }
         self.system_overrides().map(|o| o.value(def)).unwrap_or_else(|_| def.default_value())
+    }
+
+    /// The profile record, read (names table R1): absent is `standard`; damaged, or naming a profile this build does not know,
+    /// reads as `regulated`.  A store that cannot be read is damaged too (fail closed).
+    pub fn profile_state(&self) -> settings::ProfileState {
+        match self.db.store().get(ks::SYS_SETTINGS, settings::PROFILE_KEY) {
+            Ok(v) => settings::ProfileState::decode(v.as_deref()),
+            Err(e) => settings::ProfileState::Damaged(e.to_string()),
+        }
+    }
+
+    /// The effective value of a system setting (names table R5, H13): the explicit value if one is stored, else the current
+    /// column's value; then held to the column's bound.  A damaged settings record gives the column's values (no explicit ones).
+    pub fn effective(&self, def: &settings::Def) -> settings::Effective {
+        let stored = self.system_overrides().ok().and_then(|o| o.stored(def));
+        settings::effective(def, stored, self.profile_state().column())
+    }
+
+    /// R6's bound check, ONE function for every writer: Some(the refusal's sentence) when `v` is beyond the current column's bound.
+    pub fn bound_refusal(&self, def: &settings::Def, v: &Value) -> Option<String> {
+        if !def.is_by_profile() {
+            return None;
+        }
+        let st = self.profile_state();
+        settings::bound_refusal(def, st.column(), st.is_damaged(), v)
     }
 
     /// A numeric system setting.
@@ -1530,7 +1585,26 @@ impl System {
             return Err(crate::backups::OPEN_REFUSED.to_string());
         }
         let _g = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // names table R6: a by-profile setting is held to its column's bound by every writer (the one check), UNDER the lock: a
+        // profile change cannot slip between the check and the write
+        if let Some(m) = self.bound_refusal(def, &v) {
+            return Err(m);
+        }
         let mut o = self.system_overrides()?;
+        if def.is_by_profile() {
+            // R5 / P1D-1: the "already that value" test is on the STORED state: a pin over none is a change
+            let old_stored = o.stored(def);
+            if old_stored.as_ref() == Some(&v) {
+                return Ok(None);
+            }
+            let col = self.profile_state().column();
+            let (old, new) = (settings::effective(def, old_stored, col), settings::effective(def, Some(v.clone()), col));
+            o.set(def, v);
+            let change = Change::by_profile(def, old.value, old.set, new.value, true);
+            let entry = System::event_entry(actor, client, Action::PermissionChange, Outcome::Success, def.name, &change_note(&change).to_json().to_text());
+            self.commit_sys_overrides(&o, &[entry])?;
+            return Ok(Some(change));
+        }
         let old = o.value(def);
         if old == v {
             return Ok(None);
@@ -1560,6 +1634,25 @@ impl System {
         Ok(Some(change))
     }
 
+    /// Removes the explicit value of a by-profile system setting: it follows the profile again (names table R6, C-16).  Ok(None):
+    /// nothing was stored, nothing changed (no line, no audit).  Err for a setting that is not by profile.
+    pub fn reset_system_setting(&self, name: &str, actor: &str, client: &str) -> Result<Option<Change>, String> {
+        let def = settings::lookup(Scope::System, name)?;
+        if !def.is_by_profile() {
+            return Err(format!("{} is not a setting that follows the profile: set it to a value", def.name));
+        }
+        let _g = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut o = self.system_overrides()?;
+        let Some(old_stored) = o.stored(def) else { return Ok(None) };
+        let col = self.profile_state().column();
+        let (old, new) = (settings::effective(def, Some(old_stored), col), settings::effective(def, None, col));
+        o.remove(def.name);
+        let change = Change::by_profile(def, old.value, true, new.value, false);
+        let entry = System::event_entry(actor, client, Action::PermissionChange, Outcome::Success, def.name, &change_note(&change).to_json().to_text());
+        self.commit_sys_overrides(&o, &[entry])?;
+        Ok(Some(change))
+    }
+
     /// Writes the system's settings record (removing it when it is empty), with the audit entries of the change.
     pub(crate) fn commit_sys_overrides(&self, o: &Overrides, entries: &[Entry]) -> Result<(), String> {
         let mut b = store::Batch::new();
@@ -1575,7 +1668,21 @@ impl System {
     pub(crate) fn update_system_overrides(&self, f: impl FnOnce(&mut Overrides) -> Result<(), String>) -> Result<(), String> {
         let _g = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut o = self.system_overrides()?;
+        let before = o.clone();
         f(&mut o)?;
+        // R6: the one bound check holds for this writer too - for the values THIS change makes differ from before only (a stored value
+        // the change leaves alone is no business of it: a damaged profile record must not block an unrelated change)
+        for def in settings::defs(Scope::System).filter(|d| d.is_by_profile()) {
+            let v = o.stored(def);
+            if v == before.stored(def) {
+                continue;
+            }
+            if let Some(v) = v {
+                if let Some(m) = self.bound_refusal(def, &v) {
+                    return Err(m);
+                }
+            }
+        }
         self.commit_sys_overrides(&o, &[])
     }
 
@@ -1790,6 +1897,10 @@ pub(crate) fn change_note(c: &Change) -> Note {
     let mut n = Note::new(if c.database.is_some() { "setting.changed_db" } else { "setting.changed" }, text).s("name", c.def.name).s("scope", c.scope.word()).s("old", &old).s("new", &new).s("direction", c.direction.word());
     if let Some(d) = &c.database {
         n = n.s("db", d);
+    }
+    if let Some((old_set, new_set)) = c.sources {
+        let src = |set: bool| if set { "set" } else { "profile" };
+        n = n.s("old_source", src(old_set)).s("new_source", src(new_set));
     }
     n
 }

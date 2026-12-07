@@ -512,10 +512,27 @@ fn needs_admin(op: &Json) -> bool {
     }
 }
 
+/// Whether the catalog operation `op` needs admin mode, given the catalog as it stands (`before`): the ONE predicate `catalog_change`
+/// and a promotion (`promote_deployment`) both use (names table E5, P1D-6).  Besides `needs_admin`'s list: `create_file` on a file that
+/// exists with no description (an adopted one) applies `sensitive` to it, as `set_sensitive` does, which turns a read audit on or off;
+/// on a brand-new file `sensitive` stays as it is (there is no read audit to turn off).
+pub fn admin_only(op: &Json, before: &catalog::State) -> bool {
+    needs_admin(op) || (op.str("op") == Some("create_file") && matches!(op.get("sensitive"), Some(Json::Bool(_))) && op.str("file").is_some_and(|f| before.files.get(f).is_some_and(|m| m.def.is_none())))
+}
+
+/// The operations of a promotion that need admin mode, each as `{op, file, field}` (names table C-1): what a promoter who is not in
+/// admin mode is refused with.  Empty when none does.
+pub fn admin_only_list(ops: &[Json], before: &catalog::State) -> Vec<Json> {
+    ops.iter()
+        .filter(|op| admin_only(op, before))
+        .map(|op| jx::obj(vec![("op", jx::s(op.str("op").unwrap_or(""))), ("file", jx::s(op.str("file").unwrap_or(""))), ("field", op.str("name").map_or(Json::Null, jx::s))]))
+        .collect()
+}
+
 pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let b = ctx.json_body()?;
-    if needs_admin(&b) && !p.elevated {
+    if !p.elevated && admin_only(&b, &*dbh.catalog_state()?) {
         return Err(ApiError::denied("admin_mode", "This change needs admin mode: an administrator enters it first.").with("op", jx::s(b.str("op").unwrap_or(""))));
     }
     if let Some(f) = b.str("file") {
@@ -537,10 +554,9 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     dbh.catalog.set_same_key_max(ctx.api.sys.same_key_members());
     // Pick up files made through the file endpoints before the change looks for them.
     let before_state = dbh.catalog_state()?;
-    // `create_file` on a file that exists with no description (an adopted one) applies `sensitive` to it, as `set_sensitive`
-    // does: that needs admin mode.  On a brand-new file `sensitive` stays as it is (there is no read audit to turn off).
-    if !p.elevated && b.str("op") == Some("create_file") && matches!(b.get("sensitive"), Some(Json::Bool(_))) && b.str("file").is_some_and(|f| before_state.files.get(f).is_some_and(|m| m.def.is_none())) {
-        return Err(ApiError::denied("admin_mode", "This change needs admin mode: an administrator enters it first.").with("op", jx::s("create_file")));
+    // (`create_file` with `sensitive` on an adopted file needs admin mode too: `admin_only`, checked above and again on the state read under the lock)
+    if !p.elevated && admin_only(&b, &before_state) {
+        return Err(ApiError::denied("admin_mode", "This change needs admin mode: an administrator enters it first.").with("op", jx::s(b.str("op").unwrap_or(""))));
     }
     // A change that would break the LIVE deployment (a field a live form or query uses removed or
     // retyped out of its family, a group changed) is refused, with the list of what breaks.
@@ -706,6 +722,40 @@ mod tests {
         assert_eq!(decimal_scale("number"), Some(None));
         assert_eq!(decimal_scale("integer"), None);
         assert_eq!(decimal_scale("text"), None);
+    }
+
+    fn op(pairs: &[(&str, Json)]) -> Json {
+        Json::Obj(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    }
+
+    #[test]
+    fn p1_e5_sealing_and_retype_with_apply_are_admin_only_and_listed_as_op_file_field() {
+        let st = catalog::State::default();
+        let s = |x: &str| Json::Str(x.to_string());
+        let seal = op(&[("op", s("define_field")), ("file", s("ORDERS")), ("name", s("TAX_ID")), ("encrypted", Json::Bool(true))]);
+        let retype = op(&[("op", s("retype_field")), ("file", s("ORDERS")), ("name", s("QTY")), ("type", s("text")), ("apply", Json::Bool(true))]);
+        let plain = op(&[("op", s("define_field")), ("file", s("ORDERS")), ("name", s("NOTE")), ("type", s("text"))]);
+        let retype_dry = op(&[("op", s("retype_field")), ("file", s("ORDERS")), ("name", s("QTY")), ("type", s("text")), ("apply", Json::Bool(false))]);
+        assert!(admin_only(&seal, &st) && admin_only(&retype, &st));
+        assert!(!admin_only(&plain, &st) && !admin_only(&retype_dry, &st));
+        let list = admin_only_list(&[plain.clone(), seal, retype, retype_dry], &st);
+        assert_eq!(list.len(), 2, "re-promoting an unchanged project (no such ops) is never refused");
+        assert_eq!((list[0].str("op"), list[0].str("file"), list[0].str("field")), (Some("define_field"), Some("ORDERS"), Some("TAX_ID")));
+        assert_eq!((list[1].str("op"), list[1].str("field")), (Some("retype_field"), Some("QTY")));
+        assert!(admin_only_list(&[plain], &st).is_empty());
+    }
+
+    #[test]
+    fn p1_e5_create_file_with_sensitive_on_an_adopted_file_is_admin_only_a_hand_made_op_list() {
+        let mut st = catalog::State::default();
+        let row = catalog::state::FileRow::new("ADOPTED", 33);
+        st.files.insert("ADOPTED".into(), catalog::state::FileMeta { row, def: None });
+        let s = |x: &str| Json::Str(x.to_string());
+        let on_adopted = op(&[("op", s("create_file")), ("file", s("ADOPTED")), ("sensitive", Json::Bool(false))]);
+        let on_new = op(&[("op", s("create_file")), ("file", s("BRANDNEW")), ("sensitive", Json::Bool(true))]);
+        assert!(admin_only(&on_adopted, &st), "turns a read audit off on an adopted file");
+        assert!(!admin_only(&on_new, &st), "a brand-new file has no read audit to turn off");
+        assert_eq!(admin_only_list(&[on_adopted, on_new], &st).len(), 1);
     }
 
     #[test]

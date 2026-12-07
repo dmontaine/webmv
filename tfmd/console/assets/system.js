@@ -14,7 +14,7 @@ import { t } from './i18n.js';
 import { useTable } from './actionui.js';
 import { requireAdmin } from './admin.js';
 import { elevationNote, helpBubble, onRoute, runPlan, say, sayResult } from './adminui.js';
-import { DB_SETTINGS, SYSTEM_SETTINGS, loadSettingDefs, parseNumberSetting, settingPlan } from './adminlib.js';
+import { DB_SETTINGS, SYSTEM_SETTINGS, loadSettingDefs, parseNumberSetting, settingPlan, settingResetPlan } from './adminlib.js';
 import { SYSTEM } from './tables.js';
 
 export function systemPage(main) {
@@ -22,11 +22,14 @@ export function systemPage(main) {
 }
 
 async function systemBody(main) {
-  const [sr, dr, defsOk] = await Promise.all([call('GET', '/system/settings'), listAll('/dbs'), loadSettingDefs(call)]);
+  const [sr, dr, defsOk, pr] = await Promise.all([call('GET', '/system/settings'), listAll('/dbs'), loadSettingDefs(call), call('GET', '/system/profile')]);
   if (!onRoute('system')) return; // the person went elsewhere while this was being read
   if (!sr.ok) return mount(main, errorBox(problemText(sr)));
   if (!defsOk) return mount(main, errorBox(t('sys.registry_unread')));
   const settings = sr.data;
+  // the settings that differ by profile (GET /system/profile): each with its source (set or profile), the profile's value and bound
+  const byProfile = {};
+  if (pr.ok && Array.isArray(pr.data.settings)) for (const s of pr.data.settings) byProfile[s.name] = s;
   const dbs = dr.ok ? dr.data.items.map((d) => d.name) : [];
   const status = h('div', { id: 'system-status', role: 'status' });
   const healthBox = h('div', { id: 'health-box', role: 'status' });
@@ -54,13 +57,30 @@ async function systemBody(main) {
     const save = async () => {
       const v = parseNumberSetting(def, box.value);
       if (!v.ok) return say(status, v.why, true);
-      if (v.value === settings[def.key]) return say(status, t('sys.setting.same'));
+      // a by-profile setting that follows the profile is pinned by a save even at the same number; one already set is not
+      const p = byProfile[def.key];
+      if (v.value === settings[def.key] && !(p && p.source === 'profile')) return say(status, t('sys.setting.same'));
+      // only THIS setting is sent (P1D-7): saving one never pins the others
       const rr = await runPlan(settingPlan(def, null, settings[def.key], v.value));
       if (rr && rr.ok) { await reload(); say(document.getElementById('system-status') || status, t('sys.setting.now', { label: def.label, value: v.value })); } else sayResult(status, rr, '');
     };
+    const p = byProfile[def.key];
+    const extra = [];
+    if (p) {
+      extra.push(h('p', { class: 'profile-source', id: `source-${def.key}`, 'data-source': p.source }, p.source === 'set' ? t('sys.setting.source_set') : t('sys.setting.source_profile', { value: p.value })));
+      if (p.held) extra.push(h('p', { class: 'error', id: `held-${def.key}` }, t('sys.setting.held', { bound: p.bound })));
+      if (p.source === 'set') {
+        const follow = async () => {
+          const rr = await runPlan(settingResetPlan(def, settings[def.key], p.value));
+          if (rr && rr.ok) await reload(); else sayResult(status, rr, '');
+        };
+        extra.push(h('div', { class: 'toolbar' }, button(t('sys.setting.follow'), follow, { class: 'follow', id: `follow-${def.key}`, 'aria-label': t('sys.setting.follow_aria', { label: def.label }) })));
+      }
+    }
     return h('div', { class: 'setting', 'data-key': def.key },
       h('div', { class: 'setting-head' }, h('label', { for: `setting-${def.key}` }, def.label), btn),
       body,
+      extra,
       h('div', { class: 'toolbar' }, box, button(t('admin.plan.setting.confirm_change'), save, { class: 'save', 'aria-label': t('sys.setting.change_aria', { label: def.label }) })));
   };
 
@@ -90,6 +110,8 @@ async function systemBody(main) {
     elevationNote(),
     h('p', {}, t('sys.intro')),
     status,
+    // R1: a damaged profile record reads as regulated; the page says so
+    pr.ok && pr.data.damaged ? h('p', { class: 'error', id: 'profile-damaged', role: 'alert' }, t('sys.profile.damaged')) : null,
     h('section', { class: 'card', id: 'health-section' }, h('h2', {}, t('sys.health.title')),
       h('p', {}, rich('sys.health.version', { version: h('code', { id: 'version' }, String(settings.version || t('sys.health.unknown'))) })),
       healthBox, h('div', { class: 'toolbar' }, button(t('action.system.health.label'), health, { id: 'health-check' }))),

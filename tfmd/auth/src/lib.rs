@@ -14,6 +14,7 @@ pub mod kit;
 pub mod model;
 pub mod oauth;
 pub mod offsite;
+pub mod profile;
 pub mod redact;
 pub mod rekey;
 pub mod restores;
@@ -35,6 +36,9 @@ pub fn system_tokens_ks() -> u32 {
 
 /// The name of the system database inside the data directory (`system.wmv` and its siblings).
 pub const SYSTEM_NAME: &str = "system";
+
+/// True when this build has auth's test seams compiled in (the `test-hooks` feature, or auth's own tests): api's `TEST_HOOKS` includes it.
+pub const TEST_HOOKS: bool = cfg!(any(test, feature = "test-hooks"));
 
 /// True for a database or user name the system accepts: 1 to 64 characters of lower-case
 /// letters, digits, `_`, `-` and `.`, starting with a letter or digit.

@@ -368,16 +368,36 @@ pub fn promote_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
     if let Ok(l) = reg.load_version(&dbh.db, v, cat_version) {
         let decls = studio::declare::declarations(&l.files);
         if !decls.is_empty() {
+            // names table E5: a promoter who is not in admin mode may not do by promotion what needs admin mode on the direct route
+            // (sealing a field, a retype with apply, a read audit turned off): the SAME predicate over each op the promotion would
+            // apply, refused before anything is applied, listing each op
+            // ONE worked-out list: the gate below judges the very operations the apply loop makes
+            let admin_mode = ctx.principal()?.elevated;
+            let before = dbh.catalog_state()?;
             let who = actor(ctx);
-            reg.with_candidate(&dbh.db, &l, cat_version, || studio::declare::apply(&dbh.catalog, &decls, &who, &ctx.client)).map_err(|r| {
-                let mut e = ApiError::new(422, "deploy.invalid", r.message).with("version", jx::n(v)).with("file", jx::s(&r.file));
-                if let Some(f) = &r.field {
-                    e = e.with("field", jx::s(f));
+            let mut gate = |ops: &[Json]| -> Result<(), Json> {
+                if admin_mode {
+                    return Ok(());
                 }
-                if r.count > 0 {
-                    e = e.with("count", jx::n(r.count));
+                let offenders = crate::queries::admin_only_list(ops, &*before);
+                if offenders.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Json::Arr(offenders))
                 }
-                e
+            };
+            reg.with_candidate(&dbh.db, &l, cat_version, || studio::declare::apply_checked(&dbh.catalog, &decls, &who, &ctx.client, &mut gate)).map_err(|c| match c {
+                studio::declare::Checked::Gate(offenders) => ApiError::denied("admin_mode", "This promotion needs admin mode: it would make changes only an administrator in admin mode may make. An administrator enters admin mode first.").with("version", jx::n(v)).with("ops", offenders),
+                studio::declare::Checked::Refused(r) => {
+                    let mut e = ApiError::new(422, "deploy.invalid", r.message).with("version", jx::n(v)).with("file", jx::s(&r.file));
+                    if let Some(f) = &r.field {
+                        e = e.with("field", jx::s(f));
+                    }
+                    if r.count > 0 {
+                        e = e.with("count", jx::n(r.count));
+                    }
+                    e
+                }
             })?;
         }
     }

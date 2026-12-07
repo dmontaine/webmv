@@ -58,9 +58,13 @@ fn the_table_in_the_documentation_is_the_one_the_registry_makes() {
     let from = page.find("<!-- settings-table:begin -->\n").expect("the begin marker") + "<!-- settings-table:begin -->\n".len();
     let to = page.find("<!-- settings-table:end -->").expect("the end marker");
     assert_eq!(&page[from..to], settings::docs_table(), "docs/api.md holds a table that is not the registry's: `wmv settings table` prints it");
-    // and the binary prints the same
+    // the second table, "Values by profile", between its own markers (names table C4, C-5)
+    let from = page.find("<!-- settings-profile-table:begin -->\n").expect("the profile table's begin marker") + "<!-- settings-profile-table:begin -->\n".len();
+    let to = page.find("<!-- settings-profile-table:end -->").expect("the profile table's end marker");
+    assert_eq!(&page[from..to], settings::docs_profile_table(), "docs/api.md holds a Values by profile table that is not the registry's: `wmv settings table` prints it");
+    // and the binary prints both: the settings table, a blank line, the profile table
     let o = Command::new(BIN).args(["settings", "table"]).output().unwrap();
-    assert_eq!(text(&o.stdout), settings::docs_table());
+    assert_eq!(text(&o.stdout), format!("{}\n{}", settings::docs_table(), settings::docs_profile_table()));
 }
 
 // ---- a copy of the fixture --------------------------------------------------------------------------------
@@ -387,7 +391,8 @@ fn a_setting_that_does_not_read_refuses_the_move_and_a_key_nothing_reads_is_kept
     assert!(kept[0].contains("no part of WebMV reads"), "{}", kept[0]);
     assert!(kept[1].contains("not a number"), "{}", kept[1]);
     let o = c.run(&["settings", "show", "session_idle_seconds"], &[]);
-    assert_eq!(text(&o.stdout).trim(), "1800 (delivered 900)");
+    // P1: a by-profile setting reads its effective value and its source (a value stored before P1 is explicit: source set)
+    assert_eq!(text(&o.stdout).trim(), "1800 (set)");
 }
 
 // ---- the lock-out -------------------------------------------------------------------------------------------
@@ -457,15 +462,16 @@ fn a_misspelt_name_and_a_value_out_of_range_are_refused_changing_nothing_and_a_c
     // a change: one audit entry, old and new
     let o = c.run(&["settings", "set", "elevate_window_seconds", "300"], &[]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
-    assert_eq!(text(&o.stdout).trim(), "elevate_window_seconds: 600 -> 300 (tighter)");
+    assert_eq!(text(&o.stdout).trim(), "elevate_window_seconds: 600 (set) -> 300 (set) (tighter)");
     let o = c.run(&["settings", "set", "elevate_window_seconds", "300"], &[]);
     assert!(text(&o.stdout).contains("already: nothing was changed"), "{}", text(&o.stdout));
     let o = c.run(&["settings", "set", "table_min_count", "9"], &[]);
     assert_eq!(text(&o.stdout).trim(), "table_min_count: 5 (delivered) -> 9 (tighter)");
     let o = c.run(&["settings", "reset", "elevate_window_seconds"], &[]);
-    assert_eq!(text(&o.stdout).trim(), "elevate_window_seconds: 300 -> 900 (delivered) (looser)");
+    // P1 (R6, C-16): reset REMOVES the explicit value; the setting follows the profile
+    assert_eq!(text(&o.stdout).trim(), "elevate_window_seconds: 300 (set) -> 900 (the profile's) (looser)");
     let o = c.run(&["settings", "show", "elevate_window_seconds"], &[]);
-    assert_eq!(text(&o.stdout).trim(), "900");
+    assert_eq!(text(&o.stdout).trim(), "900 (the profile's)");
     // the record holds only what differs: table_min_count now, and the delivered elevate window is no override
     let rec = c.get("system", store::ks::SYS_SETTINGS, settings::KEY).unwrap();
     assert_eq!(text(&rec), r#"{"tfmd":"settings/1","scope":"system","overrides":{"table_min_count":9}}"#);
@@ -506,7 +512,7 @@ fn an_export_applies_to_nothing_and_a_changed_file_shows_its_plan_and_applies_on
     let plan = text(&o.stdout);
     assert_eq!(o.status.code(), Some(0), "{}{}", plan, text(&o.stderr));
     for want in [
-        "elevate_window_seconds: 600 -> 1200 (looser)",
+        "elevate_window_seconds: 600 (set) -> 1200 (set) (looser)",
         "http_max_body: 67108864 (delivered) -> 1048576 (tighter)",
         "apps_enabled in main: true -> false (delivered) (tighter)",
         "apps_paused in main: false (delivered) -> true (tighter)",

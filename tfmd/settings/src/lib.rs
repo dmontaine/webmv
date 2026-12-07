@@ -215,9 +215,119 @@ impl Direction {
     }
 }
 
+/// The security profiles (names table P1): the system's starting values and bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityProfile {
+    Learning,
+    Standard,
+    Regulated,
+}
+
+impl SecurityProfile {
+    pub fn word(self) -> &'static str {
+        match self {
+            SecurityProfile::Learning => "learning",
+            SecurityProfile::Standard => "standard",
+            SecurityProfile::Regulated => "regulated",
+        }
+    }
+
+    /// The profile a stored or typed name means, or None for a name this build does not know.
+    pub fn from_word(w: &str) -> Option<SecurityProfile> {
+        match w {
+            "learning" => Some(SecurityProfile::Learning),
+            "standard" => Some(SecurityProfile::Standard),
+            "regulated" => Some(SecurityProfile::Regulated),
+            _ => None,
+        }
+    }
+
+    /// The column of this profile in P1: the way of use is "not yet declared", read as the internet.
+    pub fn column(self) -> Column {
+        match self {
+            SecurityProfile::Learning => Column::LearningInternet,
+            SecurityProfile::Standard => Column::Standard,
+            SecurityProfile::Regulated => Column::Regulated,
+        }
+    }
+}
+
+/// One column of the by-profile table: a profile (and for learning, a way of use).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    LearningThisComputer,
+    LearningLocalNetwork,
+    LearningInternet,
+    Standard,
+    Regulated,
+}
+
+impl Column {
+    pub const ALL: [Column; 5] = [Column::LearningThisComputer, Column::LearningLocalNetwork, Column::LearningInternet, Column::Standard, Column::Regulated];
+
+    pub fn index(self) -> usize {
+        match self {
+            Column::LearningThisComputer => 0,
+            Column::LearningLocalNetwork => 1,
+            Column::LearningInternet => 2,
+            Column::Standard => 3,
+            Column::Regulated => 4,
+        }
+    }
+
+    /// The key the registry route and the documents use (`learning_this_computer` ...).
+    pub fn key(self) -> &'static str {
+        match self {
+            Column::LearningThisComputer => "learning_this_computer",
+            Column::LearningLocalNetwork => "learning_local_network",
+            Column::LearningInternet => "learning_internet",
+            Column::Standard => "standard",
+            Column::Regulated => "regulated",
+        }
+    }
+
+    /// The profile's name and the way of use, as a sentence says it: `learning on the internet`.
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Column::LearningThisComputer => "learning on this computer",
+            Column::LearningLocalNetwork => "learning on the local network",
+            Column::LearningInternet => "learning on the internet",
+            Column::Standard => "standard on the internet",
+            Column::Regulated => "regulated on the internet",
+        }
+    }
+
+    /// The profile's name alone (`learning`).
+    pub fn profile_word(self) -> &'static str {
+        match self {
+            Column::Standard => "standard",
+            Column::Regulated => "regulated",
+            _ => "learning",
+        }
+    }
+}
+
+/// A by-profile setting's value and bound in one column.  The bound is the loosest value the administrator may choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColVal {
+    pub value: u64,
+    pub bound: u64,
+}
+
+/// Whether a setting differs by profile: yes (a value and a bound per column), no, or later (by profile in the design, not yet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByProfile {
+    No,
+    /// Columns in the order of `Column::ALL`.
+    Yes([ColVal; 5]),
+    /// By profile in the design, in the named round.
+    Later(&'static str),
+}
+
 /// One setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Def {
+    pub by_profile: ByProfile,
     pub name: &'static str,
     pub scope: Scope,
     pub ty: Ty,
@@ -252,8 +362,69 @@ impl Def {
         *v == self.default_value()
     }
 
+    /// True when the setting has a value and a bound per column (`by_profile` yes).
+    pub fn is_by_profile(&self) -> bool {
+        matches!(self.by_profile, ByProfile::Yes(_))
+    }
+
+    /// The value and the bound of `c`, for a by-profile setting.
+    pub fn column(&self, c: Column) -> Option<ColVal> {
+        match self.by_profile {
+            ByProfile::Yes(cols) => Some(cols[c.index()]),
+            _ => None,
+        }
+    }
+
+    /// `v` held to the bound of `c` (a looser value reads as the bound); None when the setting is not by profile or `v` is no number.
+    pub fn hold(&self, c: Column, v: &Value) -> Option<Value> {
+        let (cv, n) = (self.column(c)?, v.as_u64()?);
+        Some(Value::Num(match self.tighter {
+            Tighter::Higher => n.max(cv.bound),
+            _ => n.min(cv.bound),
+        }))
+    }
+
+    /// True when `n` is beyond the bound of `c` (looser than it).
+    pub fn beyond_bound(&self, c: Column, n: u64) -> bool {
+        match (self.column(c), self.tighter) {
+            (Some(cv), Tighter::Higher) => n < cv.bound,
+            (Some(cv), _) => n > cv.bound,
+            _ => false,
+        }
+    }
+
+    /// The range of the current column for the registry route: the bound on one side, the type's other end on the other.
+    pub fn column_range(&self, c: Column) -> Option<(u64, u64)> {
+        let cv = self.column(c)?;
+        let (tmin, tmax) = match self.ty {
+            Ty::Seconds { min, max } | Ty::Count { min, max } | Ty::Bytes { min, max } => (min, max),
+            _ => return None,
+        };
+        Some(match self.tighter {
+            Tighter::Higher => (cv.bound, tmax),
+            _ => (tmin, cv.bound),
+        })
+    }
+
     /// What the allowed values are, in a few words.
     pub fn allowed(&self) -> String {
+        if let (Some(cv), Ty::Seconds { min, max } | Ty::Count { min, max }) = (self.column(Column::Standard), &self.ty) {
+            // a by-profile setting: the standard column's range, and a note where a learning column reaches further
+            let (lo, hi) = match self.tighter {
+                Tighter::Higher => (cv.bound, *max),
+                _ => (*min, cv.bound),
+            };
+            let reach: Vec<&str> = [Column::LearningThisComputer, Column::LearningLocalNetwork]
+                .iter()
+                .filter(|c| self.column(**c).is_some_and(|x| x.bound != cv.bound && self.beyond_bound(Column::Standard, x.bound)))
+                .map(|c| if *c == Column::LearningThisComputer { "this computer" } else { "a local network" })
+                .collect();
+            if !reach.is_empty() && lo != *min && self.tighter == Tighter::Higher {
+                let loosest = self.column(Column::LearningThisComputer).map_or(*min, |x| x.bound);
+                return format!("{} to {} ({} under learning on {})", lo, hi, loosest, reach.join(" or "));
+            }
+            return format!("{} to {}", lo, hi);
+        }
         match &self.ty {
             Ty::Seconds { min, max } | Ty::Count { min, max } | Ty::Bytes { min, max } => format!("{} to {}", min, max),
             Ty::CountAuto { min, max } => format!("auto, or {} to {}", min, max),
@@ -565,7 +736,27 @@ fn check_origins(text: &str) -> Result<String, String> {
 // ---- the table -----------------------------------------------------------------------------------
 
 const fn def(name: &'static str, scope: Scope, ty: Ty, default: Dflt, tighter: Tighter, unit: &'static str, opens: &'static str, meaning: &'static str) -> Def {
-    Def { name, scope, ty, default, tighter, shown: true, unit, opens, meaning }
+    Def { by_profile: ByProfile::No, name, scope, ty, default, tighter, shown: true, unit, opens, meaning }
+}
+
+impl Def {
+    /// This setting differs by profile: the six numbers are (value, bound) for LT, LL, LI, S, R.
+    const fn by(mut self, cols: [(u64, u64); 5]) -> Def {
+        self.by_profile = ByProfile::Yes([
+            ColVal { value: cols[0].0, bound: cols[0].1 },
+            ColVal { value: cols[1].0, bound: cols[1].1 },
+            ColVal { value: cols[2].0, bound: cols[2].1 },
+            ColVal { value: cols[3].0, bound: cols[3].1 },
+            ColVal { value: cols[4].0, bound: cols[4].1 },
+        ]);
+        self
+    }
+
+    /// This setting is by profile in the design, not yet: the round that makes it so.
+    const fn later(mut self, round: &'static str) -> Def {
+        self.by_profile = ByProfile::Later(round);
+        self
+    }
 }
 
 const SYS: Scope = Scope::System;
@@ -576,12 +767,12 @@ const MIB: u64 = 1024 * 1024;
 /// Every setting, system settings first.  This is the one table: add a setting here and the page,
 /// the API, the command line, the export and the documentation have it.
 pub const ALL: &[Def] = &[
-    def("elevate_window_seconds", SYS, Ty::Seconds { min: 1, max: 86_400 }, Dflt::Num(limits::ELEVATE_WINDOW_SECS), Tighter::Lower, "seconds", "", "How long admin mode lasts once it is entered."),
-    def("password_min_length", SYS, Ty::Count { min: 12, max: 64 }, Dflt::Num(limits::PASSWORD_MIN_CHARS as u64), Tighter::Higher, "characters", "", "The fewest characters a new password may have (it may not be the person's name either)."),
+    def("elevate_window_seconds", SYS, Ty::Seconds { min: 1, max: 86_400 }, Dflt::Num(limits::ELEVATE_WINDOW_SECS), Tighter::Lower, "seconds", "", "How long admin mode lasts once it is entered.").by([(3600, 86_400), (900, 86_400), (900, 86_400), (900, 86_400), (600, 600)]),
+    def("password_min_length", SYS, Ty::Count { min: 8, max: 64 }, Dflt::Num(limits::PASSWORD_MIN_CHARS as u64), Tighter::Higher, "characters", "", "The fewest characters a new password may have (it may not be the person's name either).").by([(8, 8), (8, 8), (12, 12), (12, 12), (12, 12)]),
     def("lockout_failures", SYS, Ty::Count { min: 3, max: 5 }, Dflt::Num(limits::LOCKOUT_FAILURES as u64), Tighter::Lower, "failures", "", "Failed sign-ins in a row that lock the person out (the same count for entering admin mode)."),
-    def("lockout_seconds", SYS, Ty::Seconds { min: 900, max: 86_400 }, Dflt::Num(limits::LOCKOUT_SECS), Tighter::Higher, "seconds", "", "How long a lock-out lasts, after sign-in failures or admin-mode failures."),
-    def("session_idle_seconds", SYS, Ty::Seconds { min: 1, max: 604_800 }, Dflt::Num(limits::SESSION_IDLE_SECS), Tighter::Lower, "seconds", "", "How long a signed-in session may be idle before it ends."),
-    def("session_absolute_seconds", SYS, Ty::Seconds { min: 1, max: 2_592_000 }, Dflt::Num(limits::SESSION_ABSOLUTE_SECS), Tighter::Lower, "seconds", "", "The longest a session lasts, however busy it is."),
+    def("lockout_seconds", SYS, Ty::Seconds { min: 60, max: 86_400 }, Dflt::Num(limits::LOCKOUT_SECS), Tighter::Higher, "seconds", "", "How long a lock-out lasts, after sign-in failures or admin-mode failures.").by([(60, 60), (900, 900), (900, 900), (900, 900), (1800, 1800)]),
+    def("session_idle_seconds", SYS, Ty::Seconds { min: 1, max: 604_800 }, Dflt::Num(limits::SESSION_IDLE_SECS), Tighter::Lower, "seconds", "", "How long a signed-in session may be idle before it ends.").by([(28_800, 604_800), (28_800, 604_800), (3600, 604_800), (900, 604_800), (900, 900)]),
+    def("session_absolute_seconds", SYS, Ty::Seconds { min: 1, max: 2_592_000 }, Dflt::Num(limits::SESSION_ABSOLUTE_SECS), Tighter::Lower, "seconds", "", "The longest a session lasts, however busy it is.").by([(86_400, 2_592_000), (86_400, 2_592_000), (43_200, 2_592_000), (43_200, 2_592_000), (43_200, 43_200)]),
     def("http_max_body", SYS, Ty::Bytes { min: 1024, max: 4 * 1024 * MIB }, Dflt::Num(limits::BODY_BYTES), Tighter::Lower, "bytes", "", "The largest request body the server accepts."),
     def("deployments_keep", SYS, Ty::Count { min: 1, max: 1000 }, Dflt::Num(limits::DEPLOYMENTS_KEEP), Tighter::Lower, "versions", "", "How many deployment versions are kept besides the live one."),
     def("bulk_undo_days", SYS, Ty::Count { min: 1, max: 365 }, Dflt::Num(limits::BULK_UNDO_DAYS), Tighter::Lower, "days", "", "How many days the undo record of a bulk change is kept."),
@@ -606,7 +797,7 @@ pub const ALL: &[Def] = &[
     def("public_url", SYS, Ty::Text { max: 200, check: Check::PublicUrl }, Dflt::Text(""), Tighter::Neither, "", "", "The address people reach WebMV at (https://HOST[:PORT], no path): the issuer of signing in for apps, and the base of every address WebMV puts in its metadata, redirects and pages."),
     def("oauth_enabled", SYS, Ty::Bool, Dflt::Bool(false), Tighter::Off, "", "Apps, add-ins and AI agents registered by an administrator may send a person to WebMV's own sign-in page and receive a token for the database and the rights the person agrees to.", "Signing in for apps (OAuth) is on."),
     def("oauth_access_seconds", SYS, Ty::Seconds { min: 300, max: 86_400 }, Dflt::Num(limits::OAUTH_ACCESS_SECS), Tighter::Lower, "seconds", "", "How long an app's access token lasts (its refresh token gets a new one)."),
-    def("oauth_refresh_idle_seconds", SYS, Ty::Seconds { min: 1, max: limits::OAUTH_REFRESH_IDLE_SECS }, Dflt::Num(limits::OAUTH_REFRESH_IDLE_SECS), Tighter::Lower, "seconds", "", "How long an app may go without refreshing before it must ask the person again (it may only be lowered)."),
+    def("oauth_refresh_idle_seconds", SYS, Ty::Seconds { min: 1, max: limits::OAUTH_REFRESH_IDLE_SECS }, Dflt::Num(limits::OAUTH_REFRESH_IDLE_SECS), Tighter::Lower, "seconds", "", "How long an app may go without refreshing before it must ask the person again (it may only be lowered).").later("P4"),
     def("oauth_authorization_max_seconds", SYS, Ty::Seconds { min: 1, max: 7_776_000 }, Dflt::Num(limits::OAUTH_AUTHORIZATION_MAX_SECS), Tighter::Lower, "seconds", "", "The longest an app's sign-in lasts from the person's consent (90 days at most; a device sign-in lasts 7 days at most)."),
     def("oauth_recent_signin_seconds", SYS, Ty::Seconds { min: 1, max: limits::OAUTH_RECENT_SIGNIN_SECS }, Dflt::Num(limits::OAUTH_RECENT_SIGNIN_SECS), Tighter::Lower, "seconds", "", "How recent a person's sign-in must be before they may agree to more than read access for an app (it may only be lowered)."),
     def("oauth_device_code_seconds", SYS, Ty::Seconds { min: 1, max: limits::OAUTH_DEVICE_CODE_SECS }, Dflt::Num(limits::OAUTH_DEVICE_CODE_SECS), Tighter::Lower, "seconds", "", "How long a device's sign-in code may be entered (it may only be lowered)."),
@@ -617,8 +808,8 @@ pub const ALL: &[Def] = &[
     def("backup_keep_days", SYS, Ty::Count { min: 1, max: 3650 }, Dflt::Num(14), Tighter::Neither, "days", "", "How many days of backups are kept (with at least backup_keep_min verified ones)."),
     def("backup_keep_min", SYS, Ty::Count { min: 1, max: 1000 }, Dflt::Num(3), Tighter::Neither, "backups", "", "The fewest verified backups kept of each database, however old (1 or more: 0 is refused)."),
     def("backup_scope", SYS, Ty::Text { max: 4000, check: Check::BackupScope }, Dflt::Text("all"), Tighter::Neither, "", "", "Which databases the nightly backup covers: all, or a list of names (the system database is always covered, last)."),
-    def("backup_security", SYS, Ty::Choice(&["sealed", "open"]), Dflt::Text("sealed"), Tighter::Neither, "", "Each backup also holds its database's key in the clear, so anyone who gets a copy of a backup can read everything in it, encrypted fields included. It can be set only at the machine's terminal.", "How backups are protected: sealed (they restore only with the machine's key or its recovery kit) or open (for learning and hobbies: they restore anywhere)."),
-    def("backup_kit_proof", SYS, Ty::Choice(&["open", "stick", "passphrase", "paper"]), Dflt::Text("stick"), Tighter::Later, "", "A lower level asks less to prove the recovery kit kept. stick: the kit may be kept on the same stick as the backups, so whoever holds the stick reads every backup, and nothing reminds you to make a kit (backups are sealed, so a lost machine with no kit leaves backups that can never be read). open: the backups carry their own keys, so whoever has a backup reads its database. The tighter alternative is the next level up; paper is the tightest: only the key typed back from the paper counts. Open can be set only at the machine's terminal.", "How the recovery kit must be proven kept, loosest to tightest: open (the backups are open: no kit is needed), stick (delivered: the kit may be kept with the backups), passphrase (a key typed from paper, or a sealed kit file opened with its passphrase at a terminal) or paper (only the key typed from the paper)."),
+    def("backup_security", SYS, Ty::Choice(&["sealed", "open"]), Dflt::Text("sealed"), Tighter::Neither, "", "Each backup also holds its database's key in the clear, so anyone who gets a copy of a backup can read everything in it, encrypted fields included. It can be set only at the machine's terminal.", "How backups are protected: sealed (they restore only with the machine's key or its recovery kit) or open (for learning and hobbies: they restore anywhere).").later("P3"),
+    def("backup_kit_proof", SYS, Ty::Choice(&["open", "stick", "passphrase", "paper"]), Dflt::Text("stick"), Tighter::Later, "", "A lower level asks less to prove the recovery kit kept. stick: the kit may be kept on the same stick as the backups, so whoever holds the stick reads every backup, and nothing reminds you to make a kit (backups are sealed, so a lost machine with no kit leaves backups that can never be read). open: the backups carry their own keys, so whoever has a backup reads its database. The tighter alternative is the next level up; paper is the tightest: only the key typed back from the paper counts. Open can be set only at the machine's terminal.", "How the recovery kit must be proven kept, loosest to tightest: open (the backups are open: no kit is needed), stick (delivered: the kit may be kept with the backups), passphrase (a key typed from paper, or a sealed kit file opened with its passphrase at a terminal) or paper (only the key typed from the paper).").later("P3"),
     def("backup_offsite_folder", SYS, Ty::Text { max: 1024, check: Check::OffsiteFolder }, Dflt::Text(""), Tighter::Empty, "", "Every verified backup is copied into the folder as it is made; sealed copies cannot be read without the master key, open ones can be read by anyone who reaches the folder. Database names, sizes and times are readable by whoever reaches the folder, and with open backups everything is (the key travels with them, to a cloud provider too).", "The folder off-site copies of the backups are made in (empty = off as delivered): the full path of a folder made ready by `wmv backup offsite init`."),
     def("cors_origins", SYS, Ty::Text { max: 4000, check: Check::Origins }, Dflt::Text("[]"), Tighter::Empty, "", "Web pages of the origins listed may call the API, the MCP door and the sign-in endpoints from a browser (never with cookies).", "The exact origins whose browser pages may call WebMV (a JSON list); none as delivered."),
     def("formats.locale", SYS, Ty::Text { max: 35, check: Check::Locale }, Dflt::Text("en-US"), Tighter::Neither, "", "", "The locale every program, job, call, MCP tool and the API's JSON formats and parses in (en-US as delivered): changing it changes how every program formats and parses a date, a number or an amount. A program may name another with locale =; a person's own locale never changes what a program reads or writes."),
@@ -725,6 +916,155 @@ pub fn lookup(scope: Scope, name: &str) -> Result<&'static Def, String> {
 /// The key of the one settings record of a scope.
 pub const KEY: &[u8] = b"settings";
 
+/// The key of the profile record in the system database's `SYS_SETTINGS` keyspace (names table R1).
+pub const PROFILE_KEY: &[u8] = b"profile";
+
+/// The start of the stored profile record.
+pub fn profile_prefix() -> &'static str {
+    // historical identifier (the project was "tfmd"); kept: it is the key every record's tag has
+    "{\"tfmd\":\"profile/1\""
+}
+
+/// True when `value` is a profile record under `key` (its shape; the keyspace takes no other under that key).
+pub fn is_profile_record(key: &[u8], value: &[u8]) -> bool {
+    key == PROFILE_KEY && value.starts_with(profile_prefix().as_bytes())
+}
+
+/// The profile record: who set which profile, and when.  No way of use in P1 (it reads as the internet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRecord {
+    pub profile: SecurityProfile,
+    pub set_by_uid: u32,
+    /// The user the client claimed to be (`$SUDO_USER`): a claim, never an identity.
+    pub claimed_user: Option<String>,
+    pub at: u64,
+}
+
+/// What the profile key holds, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileState {
+    /// No record: `standard` (every system before P1).
+    Absent,
+    Valid(ProfileRecord),
+    /// Damaged, or names a profile this build does not know: read as the tightest column (`regulated`).
+    Damaged(String),
+}
+
+impl ProfileState {
+    /// The profile the state reads as: `standard` for none, `regulated` for a damaged record.
+    pub fn reads_as(&self) -> SecurityProfile {
+        match self {
+            ProfileState::Absent => SecurityProfile::Standard,
+            ProfileState::Valid(r) => r.profile,
+            ProfileState::Damaged(_) => SecurityProfile::Regulated,
+        }
+    }
+
+    pub fn column(&self) -> Column {
+        self.reads_as().column()
+    }
+
+    pub fn is_damaged(&self) -> bool {
+        matches!(self, ProfileState::Damaged(_))
+    }
+
+    /// The name shown and audited: the profile's, or `damaged`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ProfileState::Damaged(_) => "damaged",
+            s => s.reads_as().word(),
+        }
+    }
+
+    /// Reads the stored bytes (None: no record).
+    pub fn decode(bytes: Option<&[u8]>) -> ProfileState {
+        let Some(bytes) = bytes else { return ProfileState::Absent };
+        let bad = |m: &str| ProfileState::Damaged(m.to_string());
+        let Some(Json::Obj(top)) = std::str::from_utf8(bytes).ok().and_then(|t| json::parse(t).ok()) else { return bad("it is not a JSON object") };
+        let get = |k: &str| top.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        if get("tfmd") != Some(&Json::Str("profile/1".into())) {
+            return bad("it is not a profile/1 record");
+        }
+        let Some(Json::Str(name)) = get("profile") else { return bad("it names no profile") };
+        let Some(profile) = SecurityProfile::from_word(name) else { return bad("it names a profile this build does not know") };
+        let uid = match get("set_by_uid") {
+            Some(Json::Num(n)) => n.parse::<u32>().ok(),
+            _ => None,
+        };
+        let at = match get("at") {
+            Some(Json::Num(n)) => n.parse::<u64>().ok(),
+            _ => None,
+        };
+        let (Some(set_by_uid), Some(at)) = (uid, at) else { return bad("it has no who or when") };
+        let claimed_user = match get("claimed_user") {
+            Some(Json::Str(s)) => Some(s.clone()),
+            None | Some(Json::Null) => None,
+            _ => return bad("claimed_user is not text"),
+        };
+        ProfileState::Valid(ProfileRecord { profile, set_by_uid, claimed_user, at })
+    }
+}
+
+impl ProfileRecord {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut m = vec![("tfmd".to_string(), Json::Str("profile/1".into())), ("profile".to_string(), Json::Str(self.profile.word().into())), ("set_by_uid".to_string(), Json::Num(self.set_by_uid.to_string()))];
+        if let Some(c) = &self.claimed_user {
+            m.push(("claimed_user".to_string(), Json::Str(c.clone())));
+        }
+        m.push(("at".to_string(), Json::Num(self.at.to_string())));
+        Json::Obj(m).to_text().into_bytes()
+    }
+}
+
+/// The value a setting reads now (names table R5): the explicit one, else the column's, held to the column's bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effective {
+    pub value: Value,
+    /// True when an explicit value is stored (the source is `set`); false: the profile's (or the delivered value).
+    pub set: bool,
+    /// True when an explicit value was looser than the column's bound and reads as the bound.
+    pub held: bool,
+}
+
+impl Effective {
+    /// The source word: `set` or `profile`.
+    pub fn source(&self) -> &'static str {
+        if self.set {
+            "set"
+        } else {
+            "profile"
+        }
+    }
+}
+
+/// The effective value of `def` in column `c` given the explicit value stored (None: none).  A setting that is not by
+/// profile reads its explicit value, else the delivered one.
+pub fn effective(def: &Def, stored: Option<Value>, c: Column) -> Effective {
+    match def.column(c) {
+        None => Effective { set: stored.is_some(), value: stored.unwrap_or_else(|| def.default_value()), held: false },
+        Some(cv) => match stored {
+            None => Effective { value: Value::Num(cv.value), set: false, held: false },
+            Some(v) => match def.hold(c, &v) {
+                Some(h) => Effective { held: h != v, value: h, set: true },
+                None => Effective { value: v, set: true, held: false },
+            },
+        },
+    }
+}
+
+/// The refusal for an explicit value beyond the bound of column `c` (names table R6), or None when it is inside.  While the
+/// profile record is damaged (`damaged`) the sentence says so instead of naming the profile.
+pub fn bound_refusal(def: &Def, c: Column, damaged: bool, v: &Value) -> Option<String> {
+    let n = v.as_u64()?;
+    if !def.beyond_bound(c, n) {
+        return None;
+    }
+    let cv = def.column(c)?;
+    let word = if def.tighter == Tighter::Higher { "below" } else { "above" };
+    let place = if damaged { "while the profile record is damaged (read as regulated)".to_string() } else { format!("under {}", c.phrase()) };
+    Some(format!("{} may not be {} {} {}.", def.name, word, cv.bound, place))
+}
+
 /// The start of the stored record of `scope` (the keyspace's check).
 pub fn record_prefix(scope: Scope) -> String {
     // historical identifier (the project was "tfmd"); kept: changing it would make existing data unreadable
@@ -736,7 +1076,10 @@ pub fn is_record(scope: Scope, key: &[u8], value: &[u8]) -> bool {
     key == KEY && value.starts_with(record_prefix(scope).as_bytes())
 }
 
-/// The values of one scope that differ from the delivered ones.  It never holds a delivered value.
+/// The values of one scope that differ from the delivered ones.  It never holds a delivered value,
+/// except for a by-profile setting: an explicit value there is always kept (a pin), even when it
+/// equals the delivered one.  A reader of a by-profile setting uses `stored` (the explicit value, if
+/// any) or the system's `effective`, never `value`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overrides {
     map: BTreeMap<String, Value>,
@@ -763,14 +1106,21 @@ impl Overrides {
         self.map.iter()
     }
 
-    /// The value of `def`: the override, else the delivered one.
+    /// The value of `def`: the override, else the delivered one.  NOT for a by-profile setting (the
+    /// delivered value is not what such a setting reads when nothing is stored): use `stored` or `effective`.
     pub fn value(&self, def: &Def) -> Value {
+        debug_assert!(!def.is_by_profile(), "{} is by profile: read it with stored() or the system's effective()", def.name);
         self.map.get(def.name).cloned().unwrap_or_else(|| def.default_value())
     }
 
-    /// Sets `def` to `v`; the delivered value removes the override.  `v` must be a checked value.
+    /// The explicit value stored for `def`, if any (what a by-profile setting's reader starts from).
+    pub fn stored(&self, def: &Def) -> Option<Value> {
+        self.map.get(def.name).cloned()
+    }
+
+    /// Sets `def` to `v`; the delivered value removes the override (a by-profile setting keeps it).  `v` must be a checked value.
     pub fn set(&mut self, def: &Def, v: Value) {
-        if def.is_default(&v) {
+        if def.is_default(&v) && !def.is_by_profile() {
             self.map.remove(def.name);
         } else {
             self.map.insert(def.name.to_string(), v);
@@ -837,12 +1187,21 @@ pub struct Change {
     pub old: Value,
     pub new: Value,
     pub direction: Direction,
+    /// For a by-profile setting: whether the old and the new value are explicit (`true`: `(set)`) or the profile's own.
+    pub sources: Option<(bool, bool)>,
 }
 
 impl Change {
     pub fn new(scope: Scope, database: Option<&str>, def: &'static Def, old: Value, new: Value) -> Change {
         let direction = def.direction(&old, &new);
-        Change { scope, database: database.map(str::to_string), def, old, new, direction }
+        Change { scope, database: database.map(str::to_string), def, old, new, direction, sources: None }
+    }
+
+    /// A change of a by-profile setting: the values are the EFFECTIVE ones, and `old_set` / `new_set` say whether each is explicit.
+    pub fn by_profile(def: &'static Def, old: Value, old_set: bool, new: Value, new_set: bool) -> Change {
+        let mut c = Change::new(Scope::System, None, def, old, new);
+        c.sources = Some((old_set, new_set));
+        c
     }
 
     /// The value as an audit entry may show it: the text, or `(secret changed)` for a setting whose
@@ -862,6 +1221,10 @@ impl Change {
             Direction::Neither => String::new(),
             d => format!(" ({})", d.word()),
         };
+        if let Some((old_set, new_set)) = self.sources {
+            let src = |set: bool| if set { "(set)" } else { "(the profile's)" };
+            return format!("{}{}: {} {} -> {} {}{}", self.def.name, place, self.shown(&self.old), src(old_set), self.shown(&self.new), src(new_set), word);
+        }
         let fmt = |v: &Value| {
             let t = self.shown(v);
             if self.def.is_default(v) {
@@ -887,6 +1250,28 @@ pub fn docs_default(d: &Def) -> String {
         Value::Text(t) if t.is_empty() => "(none)".to_string(),
         v => v.to_text(),
     }
+}
+
+/// The second table, "Values by profile" (names table C4, C-5): each setting that differs by profile with its value and its bound in
+/// every column, as the documentation shows it (Markdown).  `wmv settings table` prints it after the first, a blank line between.
+pub fn docs_profile_table() -> String {
+    let mut s = String::new();
+    s.push_str("| Setting | Learning, this computer | Learning, local network | Learning, internet | Standard | Regulated |\n");
+    s.push_str("|---|---|---|---|---|---|\n");
+    for d in ALL.iter().filter(|d| d.is_by_profile()) {
+        s.push_str(&format!("| `{}` |", d.name));
+        for c in Column::ALL {
+            let cv = d.column(c).expect("by profile");
+            s.push_str(&format!(" {} (bound {}) |", cv.value, cv.bound));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// What `wmv settings table` prints: the settings table, a blank line, the "Values by profile" table.
+pub fn docs_tables() -> String {
+    format!("{}\n{}", docs_table(), docs_profile_table())
 }
 
 /// The table of every setting, as the documentation shows it (Markdown).  A test holds

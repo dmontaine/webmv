@@ -19,3 +19,10 @@ oslayer = { path = "../oslayer" }
 [dev-dependencies]
 catalog = { path = "../catalog" }
 record = { path = "../record" }
+# DF-19 S3: the integration tests (tests/p0.rs) use the test-only lock lengths, so `cargo test -p auth` turns the feature on
+# (never `required-features`, which would skip them silently).
+auth = { path = ".", features = ["test-hooks"] }
+
+[features]
+# The short lock lengths of `Config` for the test crates only: a release build does not have them.
+test-hooks = []

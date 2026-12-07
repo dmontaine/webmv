@@ -223,26 +223,139 @@ pub fn defines_site(caddyfile: &str, address: &str) -> bool {
     })
 }
 
-/// A value of `/etc/os-release`.
+/// A value of `os-release(5)` (names table DB3): the LAST line `KEY=value` for the key wins (shell semantics); blank lines and lines
+/// whose first non-blank character is `#` are skipped; whitespace around the key, around `=` and around the value is allowed; ONE
+/// matching pair of `"` or `'` around the whole value is removed (`"debian'` keeps its quotes and so matches nothing).
 fn os_value(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|l| {
-        let (k, v) = l.split_once('=')?;
-        (k.trim() == key).then(|| v.trim().trim_matches(['"', '\'']).to_string())
-    })
+    let mut found = None;
+    for l in text.lines() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = l.split_once('=') else { continue };
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.trim();
+        let b = v.as_bytes();
+        let v = if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[0] == b[b.len() - 1] { &v[1..v.len() - 1] } else { v };
+        found = Some(v.to_string());
+    }
+    found
 }
 
-/// Ok with a description of a supported system, Err with why not. Supported: Ubuntu 26.04 and later.
-pub fn check_os(os_release: &str) -> Result<String, String> {
-    let id = os_value(os_release, "ID").unwrap_or_default();
-    let ver = os_value(os_release, "VERSION_ID").unwrap_or_default();
-    let mut parts = ver.split('.').map(|p| p.parse::<u32>().ok());
-    let (major, minor) = (parts.next().flatten(), parts.next().flatten().unwrap_or(0));
-    let name = format!("{} {}", id, ver);
-    match (id.as_str(), major) {
-        ("ubuntu", Some(m)) if (m, minor) >= (26, 4) => Ok(name),
-        ("ubuntu", _) => Err(format!("this is {}: WebMV needs Ubuntu 26.04 or later", name)),
-        _ => Err(format!("this system ({}) is not supported: WebMV installs on Ubuntu 26.04 or later", if id.is_empty() { "unknown" } else { &id })),
+/// The system's `ID` (DB4): lower-cased; a missing or empty one is `linux`, os-release(5)'s own default.
+fn os_id(text: &str) -> String {
+    let id = os_value(text, "ID").unwrap_or_default().to_ascii_lowercase();
+    if id.is_empty() {
+        "linux".to_string()
+    } else {
+        id
     }
+}
+
+/// The words of `ID_LIKE` (DB5): lower-cased, split on any whitespace, empty words dropped.
+fn os_like(text: &str) -> Vec<String> {
+    os_value(text, "ID_LIKE").unwrap_or_default().to_ascii_lowercase().split_whitespace().map(|w| w.to_string()).collect()
+}
+
+/// A release number (DB6): `MAJOR` or `MAJOR.MINOR`, each all ASCII digits and fitting a `u32`; a missing minor is 0 (C5).
+/// Anything else (empty, `trixie`, `13.x`, `1.2.3`, an overflow) is no release number.
+fn release_number(s: &str) -> Option<(u32, u32)> {
+    let num = |p: &str| if !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()) { p.parse::<u32>().ok() } else { None };
+    let mut parts = s.split('.');
+    let major = num(parts.next()?)?;
+    let minor = match parts.next() {
+        None => 0,
+        Some(m) => num(m)?,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor))
+}
+
+/// The base release of a Debian derivative (DB7): the first line of `/etc/debian_version`, trimmed; the part before its first `.`
+/// (the whole line when there is no `.`), all ASCII digits and fitting a `u32`, is the base's major. `forky/sid`, an empty line or
+/// no file is no base.
+fn base_major(debian_version: Option<&str>) -> Option<u32> {
+    let line = debian_version?.lines().next()?.trim();
+    let head = line.split('.').next()?;
+    if head.is_empty() || !head.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    head.parse::<u32>().ok()
+}
+
+/// A name that may be printed (DB8): 1-64 characters of `[a-z0-9._-]`, else the words `an unrecognised system`.
+fn safe_name(id: &str) -> String {
+    if (1..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) {
+        id.to_string()
+    } else {
+        "an unrecognised system".to_string()
+    }
+}
+
+/// Ubuntu's releases before 26.04 (DB10e), by codename, in release order: a fixed history that never grows (every later release,
+/// `resolute` - 26.04 - included, is accepted with no change to WebMV). The first is warty (4.10), the last questing (25.10).
+const UBUNTU_BEFORE_26_04: &[&str] = &[
+    "warty", "hoary", "breezy", "dapper", "edgy", "feisty", "gutsy", "hardy", "intrepid", "jaunty", "karmic", "lucid", "maverick", "natty", "oneiric",
+    "precise", "quantal", "raring", "saucy", "trusty", "utopic", "vivid", "wily", "xenial", "yakkety", "zesty", "artful", "bionic", "cosmic", "disco",
+    "eoan", "focal", "groovy", "hirsute", "impish", "jammy", "kinetic", "lunar", "mantic", "noble", "oracular", "plucky", "questing",
+];
+
+/// Ok with a description of a supported system, Err with the one line of why not. Supported: Debian 13 or later, Ubuntu 26.04 or
+/// later, or a system based on either (`ID_LIKE` names `debian` or `ubuntu`). `os_release` is the text of `/etc/os-release` (or
+/// `/usr/lib/os-release`), `debian_version` that of `/etc/debian_version` when it could be read. The rule, in this order (names
+/// table section 2): `ID` ubuntu, `ID` debian, `ID_LIKE` has ubuntu (by `UBUNTU_CODENAME`), `ID_LIKE` has debian (by the base
+/// release), else refused. Debian and Ubuntu themselves never use `debian_version`; a derivative's own `VERSION_ID` never judges it.
+pub fn check_os(os_release: &str, debian_version: Option<&str>) -> Result<String, String> {
+    let id = os_id(os_release);
+    let like = os_like(os_release);
+    let ver_text = os_value(os_release, "VERSION_ID").unwrap_or_default();
+    let ver = release_number(&ver_text);
+    let name = safe_name(&id);
+    // `{id} {ver-or-nothing}` of a derivative's description (DB10d): one space only when there is a release number.
+    let own = if ver.is_some() { format!("{} {}", name, ver_text) } else { name.clone() };
+    if id == "ubuntu" {
+        return match ver {
+            Some(v) if v >= (26, 4) => Ok(format!("ubuntu {}", ver_text)),
+            Some(_) => Err(format!("this is ubuntu {}: WebMV needs Ubuntu 26.04 or later", ver_text)),
+            None => Err("this is Ubuntu without a release number: WebMV needs Ubuntu 26.04 or later".to_string()),
+        };
+    }
+    if id == "debian" {
+        return match ver {
+            Some((m, _)) if m >= 13 => Ok(format!("debian {}", ver_text)),
+            Some(_) => Err(format!("this is debian {}: WebMV needs Debian 13 or later", ver_text)),
+            None => Err("this is Debian without a release number (testing or unstable): WebMV needs a Debian release, 13 or later".to_string()),
+        };
+    }
+    if like.iter().any(|w| w == "ubuntu") {
+        let codename = os_value(os_release, "UBUNTU_CODENAME").unwrap_or_default().to_ascii_lowercase();
+        if !(2..=20).contains(&codename.len()) || !codename.bytes().all(|c| c.is_ascii_lowercase()) {
+            return Err(format!(
+                "this is {}, which says it is based on Ubuntu, but its os-release names no Ubuntu release (UBUNTU_CODENAME): WebMV needs a system based on Ubuntu 26.04 or later",
+                name
+            ));
+        }
+        if UBUNTU_BEFORE_26_04.contains(&codename.as_str()) {
+            return Err(format!("this is {}, based on Ubuntu {}: WebMV needs a system based on Ubuntu 26.04 or later", name, codename));
+        }
+        return Ok(format!("{} (based on Ubuntu {})", own, codename));
+    }
+    if like.iter().any(|w| w == "debian") {
+        return match base_major(debian_version) {
+            Some(b) if b >= 13 => Ok(format!("{} (based on Debian {})", own, b)),
+            Some(b) => Err(format!("this is {}, based on Debian {}: WebMV needs a system based on Debian 13 or later", name, b)),
+            None => Err(format!(
+                "this is {}, which says it is based on Debian, but /etc/debian_version does not name a Debian release: WebMV needs a system based on Debian 13 or later",
+                name
+            )),
+        };
+    }
+    Err(format!("this system ({}) is not supported: WebMV installs on Debian 13 or later, Ubuntu 26.04 or later, or a system based on either", name))
 }
 
 /// True when the group file names the group.

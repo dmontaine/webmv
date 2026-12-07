@@ -156,7 +156,8 @@ fn counter(k: &[u8], v: &[u8]) -> bool {
 }
 
 fn sys_settings(k: &[u8], v: &[u8]) -> bool {
-    settings::is_record(settings::Scope::System, k, v)
+    // the settings record, or the profile record (names table P1 R1: two keys, as CATALOG_STATE has)
+    settings::is_record(settings::Scope::System, k, v) || settings::is_profile_record(k, v)
 }
 
 fn db_settings(k: &[u8], v: &[u8]) -> bool {

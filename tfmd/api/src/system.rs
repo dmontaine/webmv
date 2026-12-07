@@ -60,16 +60,6 @@ pub(crate) fn install(api: &Arc<Api>) {
     api.heavy.set_memory_probe(Some(probe(api.dir.clone(), cost)));
 }
 
-fn pin(api: &Api, name: &str) -> Option<u64> {
-    api.sys.system_value(name).as_u64()
-}
-
-/// The value of a system setting when an administrator changed it from the delivered one; None while it is the delivered one.
-fn pin_differs(api: &Api, name: &str, delivered: Option<u64>) -> Option<u64> {
-    let now = pin(api, name);
-    (now != delivered).then_some(now).flatten()
-}
-
 impl Api {
     /// Reads the machine and the pins again and gives the heavy slots their number (and the waiters' bound: half the workers).
     pub fn refresh_capacity(&self) {
@@ -84,8 +74,7 @@ impl Api {
         self.cfg.bodies.set_allowance(d.http_body_allowance.value);
         self.held.set_cap(d.query_held_cells.value);
         // the session times follow the settings too (an administrator who lowers the idle time means it for the sessions open now)
-        let changed = |name: &str| settings::find(name).and_then(|def| pin_differs(self, name, def.default_value().as_u64()));
-        self.sessions.set_times(changed("session_idle_seconds"), changed("session_absolute_seconds"));
+        self.sessions.set_times(self.sys.system_num("session_idle_seconds"), self.sys.system_num("session_absolute_seconds"));
         // formats.locale is what programs format in (L4); a tag that no longer resolves starts the server in en-US (L4a: /system/health says so)
         if locales::set_default(&self.sys.system_value("formats.locale").to_text()).is_err() {
             let _ = locales::set_default(locales::DELIVERED);
@@ -264,6 +253,16 @@ pub fn get_health(ctx: &mut Ctx) -> ApiResult<Response> {
     let tag = ctx.api.sys.system_value("formats.locale").to_text();
     if let Err(e) = locales::resolve(&tag) {
         items.push(capacity::item("formats.locale_unknown", Some("formats.locale"), "warning", &format!("formats.locale is {tag:?}, which has no table now; programs format in en-US meanwhile ({})", e.message), "Set formats.locale to a tag `wmv locales` lists."));
+    }
+    // profiles P1, R1: a damaged profile record (or one naming a profile this build does not know) reads as the tightest column
+    if ctx.api.sys.profile_state().is_damaged() {
+        items.push(capacity::item(
+            "profile.damaged",
+            None,
+            "warning",
+            "the profile record is damaged (or names an unknown profile): read as regulated",
+            "Repair it as root at the machine: `wmv profile set standard` (it lists what loosens and asks for the name typed).",
+        ));
     }
     Ok(Response::new(200).json(jx::obj(vec![("items", Json::Arr(items)), ("next", Json::Null)]).to_text()))
 }

@@ -84,7 +84,7 @@ pub fn whoami(ctx: &mut Ctx) -> ApiResult<Response> {
     let expires_at = match &id.token {
         Some(t) if t.expires > 0 => jx::s(&timefmt::iso8601(t.expires)),
         Some(_) => Json::Null,
-        None => jx::s(&timefmt::iso8601(id.session.created_ms + api.cfg.absolute.as_millis() as u64)),
+        None => jx::s(&timefmt::iso8601(id.session.created_ms + api.sessions.absolute_ms())),
     };
     let (api_enabled, ai_enabled) = match &db {
         Some(d) => (api.sys.api_enabled(d), api.sys.ai_enabled(d)),

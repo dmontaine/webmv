@@ -46,6 +46,11 @@ const SUBCOMMANDS: &[Subcommand] = &[
         run: server::admin::run_settings,
     },
     Subcommand {
+        name: "profile",
+        about: "the security profile (learning or standard): show it, set it",
+        run: server::profilecli::run_profile,
+    },
+    Subcommand {
         name: "capacity",
         about: "what the machine is, what WebMV works out from it, and how many people can work at once (--explain, --format json); `capacity measure` measures it",
         run: server::admin::run_capacity,
@@ -153,7 +158,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
 ];
 
 /// The subcommands that go to the running server when there is one.
-const PROXIED: &[&str] = &["user", "token", "oauth", "db", "backup", "settings", "capacity", "dump", "audit", "query", "catalog", "project", "deployment", "trust", "job"];
+const PROXIED: &[&str] = &["user", "token", "oauth", "db", "backup", "settings", "profile", "capacity", "dump", "audit", "query", "catalog", "project", "deployment", "trust", "job"];
 
 /// Commands of the old grammar, each refused (exit 2) naming the new form.
 const RETIRED: &[(&str, &str)] = &[
@@ -326,6 +331,8 @@ fn main() {
                 Ok(args) => server::local::run_or_send(s.name, s.run, &args),
                 Err(code) => code,
             },
+            // `profile set` asks the server what a looser profile loosens, and the name is typed, here, before it goes anywhere
+            Some(s) if s.name == "profile" => server::profilecli::run_client(rest),
             // Through the running server when there is one, directly on the files when not.
             Some(s) if PROXIED.contains(&s.name) => server::local::run_or_send(s.name, s.run, rest),
             Some(s) => (s.run)(rest),

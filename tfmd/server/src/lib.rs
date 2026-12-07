@@ -15,6 +15,7 @@ pub mod kitcli;
 pub mod local;
 pub mod oauthcli;
 pub mod offsitecli;
+pub mod profilecli;
 pub mod progcli;
 pub mod rotcli;
 
@@ -132,11 +133,10 @@ fn file_ident(p: &Path) -> Option<(u64, u64)> {
     std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
 }
 
-/// What a failed `Server::start` undoes (DF-18 S2): armed right after `local::set_context`, disarmed at `Ok`.
+/// What a failed `Server::start` undoes (DF-18 S2): armed right after a successful `local::claim_context` (DF-19 S1: the directory
+/// is this call's alone, so there is no earlier context to put back), disarmed at `Ok`.
 struct StartUndo {
     dir: PathBuf,
-    /// The context a server already running in this process on this directory had at entry (DF-18 F3).
-    previous: Option<(Arc<System>, SecretKey)>,
     /// The socket files this call bound, each with its (device, inode) at bind time.
     sockets: Vec<(PathBuf, Option<(u64, u64)>)>,
     discovery: bool,
@@ -164,18 +164,12 @@ impl Drop for StartUndo {
             return;
         }
         self.unlink_sockets();
-        match self.previous.take() {
-            // another server in this process owns the directory: its context stays (it is put back), its files and databases are not ours
-            Some((sys, key)) => local::set_context(&self.dir, sys, key),
-            None => {
-                if self.discovery {
-                    local::remove_discovery(&self.dir);
-                }
-                local::clear_context(&self.dir);
-                // declared before `api` in `Server::start`, so the API is already dropped here
-                db::share::forget_dir(&self.dir);
-            }
+        if self.discovery {
+            local::remove_discovery(&self.dir);
         }
+        local::clear_context(&self.dir);
+        // declared before `api` in `Server::start`, so the API is already dropped here
+        db::share::forget_dir(&self.dir);
     }
 }
 
@@ -184,11 +178,13 @@ impl Server {
     pub fn start(cfg: ServerConfig, sys: Arc<System>, master: SecretKey) -> Result<Server, String> {
         // From here on this process is the one owner of every database: what it has open is shared
         // with the administration commands it carries out for local clients.
-        db::share::enable();
-        let previous = local::context_for(&cfg.data_dir);
-        local::set_context(&cfg.data_dir, sys.clone(), master.clone());
+        // One server per directory per process (DF-19 S1): the claim comes first, so a refused start makes nothing and undoes nothing.
+        if !local::claim_context(&cfg.data_dir, sys.clone(), master.clone()) {
+            return Err(format!("A server in this process already serves {}. Stop it first.", cfg.data_dir.display()));
+        }
         // Declared before `api`, so on every return it drops after it (DF-18 S2).
-        let mut undo = StartUndo { dir: cfg.data_dir.clone(), previous, sockets: Vec::new(), discovery: false, armed: true };
+        let mut undo = StartUndo { dir: cfg.data_dir.clone(), sockets: Vec::new(), discovery: false, armed: true };
+        db::share::enable();
         // the API reads and sets the very allowance and stream count the HTTP server draws from
         let mut api_cfg = cfg.api.clone();
         api_cfg.bodies = cfg.limits.bodies.clone();
@@ -613,8 +609,9 @@ mod df18_tests {
         let other = Env::new();
         let mut cfg = a.cfg();
         cfg.port = Some(port);
-        // the failing start carries ANOTHER System, so only a put-back context is the live server's own
-        let _ = err_of(Server::start(cfg, other.sys.clone(), other.master.clone()));
+        // the refused start (DF-19 S1) carries ANOTHER System: the first server's context must be the one that stays
+        let m = err_of(Server::start(cfg, other.sys.clone(), other.master.clone()));
+        assert!(m.contains("already serves"), "{}", m);
         let (sys, _) = local::context_for(&a.dir).expect("the first server's context");
         assert!(Arc::ptr_eq(&sys, &a.sys), "the context is not the live server's");
         assert!(!Arc::ptr_eq(&sys, &other.sys));
@@ -622,6 +619,56 @@ mod df18_tests {
         assert!(db::share::lookup(&a.main_db()).is_some());
         assert!(UnixStream::connect(a.dir.join("s.sock")).is_ok());
         first.stop();
+    }
+
+    fn admin_ident(dir: &Path) -> ((u64, u64), String) {
+        let p = dir.join(local::DISCOVERY_FILE);
+        (file_ident(&p).expect("wmv.admin"), std::fs::read_to_string(&p).unwrap())
+    }
+
+    #[test]
+    fn df19_a_a_second_start_on_a_served_directory_is_refused_and_touches_nothing() {
+        use std::os::unix::fs::symlink;
+        let a = Env::new();
+        let mut cfg = a.cfg();
+        cfg.socket = Some(a.dir.join("s.sock"));
+        cfg.admin_socket = Some(a.dir.join("admin.sock"));
+        let first = a.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        let before = admin_ident(&a.dir);
+        let other = Env::new();
+        // the directory as given, through a symlink, and through a `..` alias
+        std::fs::create_dir(a.dir.join("sub")).unwrap();
+        let link = other.dir.join("link-to-a");
+        symlink(&a.dir, &link).unwrap();
+        for d in [a.dir.clone(), link, a.dir.join("sub").join("..")] {
+            let mut cfg = ServerConfig::new(&d);
+            cfg.socket = Some(other.dir.join("o.sock"));
+            cfg.admin_socket = Some(other.dir.join("oadmin.sock"));
+            let m = err_of(Server::start(cfg, other.sys.clone(), other.master.clone()));
+            assert_eq!(m, format!("A server in this process already serves {}. Stop it first.", d.display()));
+            let (sys, _) = local::context_for(&a.dir).expect("the first server's context");
+            assert!(Arc::ptr_eq(&sys, &a.sys) && !Arc::ptr_eq(&sys, &other.sys));
+            assert!(db::share::lookup(&a.main_db()).is_some());
+            assert_eq!(admin_ident(&a.dir), before, "wmv.admin changed");
+            assert!(UnixStream::connect(a.dir.join("s.sock")).is_ok());
+            assert!(UnixStream::connect(a.dir.join("admin.sock")).is_ok());
+            assert!(!other.dir.join("o.sock").exists() && !other.dir.join("oadmin.sock").exists());
+        }
+        first.stop();
+    }
+
+    #[test]
+    fn df19_b_after_the_first_stops_a_start_succeeds() {
+        let a = Env::new();
+        let mut cfg = a.cfg();
+        cfg.socket = Some(a.dir.join("s.sock"));
+        let first = a.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        first.stop();
+        let mut cfg = a.cfg();
+        cfg.socket = Some(a.dir.join("s.sock"));
+        let second = a.start(cfg).unwrap_or_else(|m| panic!("{}", m));
+        assert!(local::context_for(&a.dir).is_some());
+        second.stop();
     }
 
     #[test]

@@ -32,4 +32,4 @@ basic-compile = { path = "../basic-compile" }
 [features]
 # Knobs for the test crates only (a hook at a named moment, a short bulk plan lifetime): a release
 # build does not have them.
-test-hooks = []
+test-hooks = ["auth/test-hooks"]

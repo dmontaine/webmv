@@ -59,7 +59,7 @@ mod table;
 mod users;
 
 /// True when this build has the test seams compiled in (the `test-hooks` feature, or api's own tests): such a `wmv` is not the shipped one.
-pub const TEST_HOOKS: bool = cfg!(any(test, feature = "test-hooks"));
+pub const TEST_HOOKS: bool = cfg!(any(test, feature = "test-hooks")) || auth::TEST_HOOKS;
 
 pub use dbs::{etag, DbHandle, FileInfo, Glass, MASK};
 pub use progs::{run_job_now, tick_jobs, tick_jobs_at};
@@ -92,10 +92,6 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 
 #[derive(Clone)]
 pub struct Config {
-    /// Idle timeout of a session (design: 15 minutes).
-    pub idle: Duration,
-    /// Absolute lifetime of a session (design: 12 hours).
-    pub absolute: Duration,
     /// Sign-in attempts per minute per client address.
     pub signin_per_min: u32,
     /// Requests per minute per signed-in principal.
@@ -162,8 +158,6 @@ pub const BULK_PLAN_MS: u64 = limits::BULK_PLAN_SECS * 1000;
 impl Default for Config {
     fn default() -> Config {
         Config {
-            idle: Duration::from_secs(limits::SESSION_IDLE_SECS),
-            absolute: Duration::from_secs(limits::SESSION_ABSOLUTE_SECS),
             signin_per_min: limits::SIGNIN_PER_MIN,
             api_per_min: limits::API_PER_MIN,
             addr_per_min: limits::ADDRESS_PER_MIN,
@@ -445,7 +439,8 @@ impl Api {
         let dbs = Databases::new(dir, sys.clone(), held.clone());
         #[cfg(any(test, feature = "test-hooks"))]
         dbs.set_large_records(cfg.large_records);
-        let sessions = sessions::Registry::new(cfg.idle, cfg.absolute);
+        // the session times are the settings' effective values (R8), from the first request on
+        let sessions = sessions::Registry::new(Duration::from_secs(sys.system_num("session_idle_seconds")), Duration::from_secs(sys.system_num("session_absolute_seconds")));
         let api = Arc::new_cyclic(|me| Api {
             sys,
             dbs,

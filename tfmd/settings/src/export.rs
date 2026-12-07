@@ -14,8 +14,10 @@
 //! }
 //! ```
 //!
-//! It holds only values that differ from the delivered ones.  A scope the document names is made
-//! exactly as it lists (what it leaves out is delivered); a scope it does not name is left alone.
+//! It holds the values that differ from the delivered ones, and every explicit value of a by-profile
+//! setting (even one equal to the delivered value: it is a pin).  A scope the document names is made
+//! exactly as it lists (what it leaves out is delivered, or follows the profile for a by-profile
+//! setting); a scope it does not name is left alone.
 
 use crate::{lookup, Overrides, Scope};
 use std::collections::BTreeMap;

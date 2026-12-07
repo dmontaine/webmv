@@ -663,8 +663,6 @@ fn serve_once(a: &Args) -> Result<bool, String> {
     }
     // The system settings (the registry's: `wmv settings list`) are what the server runs with; no
     // setting is needed to run (each is delivered with a value).
-    cfg.api.idle = std::time::Duration::from_secs(sys.system_num("session_idle_seconds"));
-    cfg.api.absolute = std::time::Duration::from_secs(sys.system_num("session_absolute_seconds"));
     cfg.limits.max_body = sys.system_num("http_max_body") as usize;
     // The workers and the queue of waiting connections are worked out from the machine (or pinned: they take effect at a start, so here).
     // The open-files limit is raised to the hard one first: a connection is a file.
@@ -1032,7 +1030,7 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
     let r = (|| -> Result<i32, String> {
         match cmd {
             "table" => {
-                oslayer::out!("{}", settings::docs_table());
+                oslayer::out!("{}", settings::docs_tables());
                 return Ok(0);
             }
             "list" | "get" | "set" | "reset" | "export" | "apply" => {}
@@ -1056,6 +1054,16 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
                 format!("{} (delivered {})", t, settings::docs_default(d))
             }
         };
+        // names table R5 / C-15: a by-profile setting reads its effective value, with its source and whether it is held to the bound
+        let by_profile_words = |e: &settings::Effective| -> String { format!("{} ({}){}", e.value.to_text(), if e.set { "set" } else { "the profile's" }, if e.held { " held to the bound" } else { "" }) };
+        let by_profile_json = |d: &settings::Def, e: &settings::Effective| {
+            auth::jx::obj(vec![
+                ("name", auth::jx::s(d.name)),
+                ("value", auth::jx::s(&e.value.to_text())),
+                ("source", auth::jx::s(e.source())),
+                ("held", text::json::Json::Bool(e.held)),
+            ])
+        };
         match cmd {
             "list" if json_format(&a)? => {
                 let mut items: Vec<text::json::Json> = Vec::new();
@@ -1070,6 +1078,18 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
                     ])
                 };
                 for d in settings::defs(settings::Scope::System) {
+                    if d.is_by_profile() {
+                        let e = sys.effective(d);
+                        items.push(auth::jx::obj(vec![
+                            ("name", auth::jx::s(d.name)),
+                            ("scope", auth::jx::s("system")),
+                            ("database", text::json::Json::Null),
+                            ("value", auth::jx::s(&e.value.to_text())),
+                            ("source", auth::jx::s(e.source())),
+                            ("held", text::json::Json::Bool(e.held)),
+                        ]));
+                        continue;
+                    }
                     items.push(one(d, &o.value(d), None));
                 }
                 for name in sys.database_names() {
@@ -1085,6 +1105,10 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
             "get" if json_format(&a)? => {
                 let name = a.pos.get(1).ok_or("name the setting")?;
                 let (scope, d) = scope_of(name)?;
+                if d.is_by_profile() {
+                    oslayer::outln!("{}", by_profile_json(d, &sys.effective(d)).to_text());
+                    return Ok(0);
+                }
                 let v = match scope {
                     settings::Scope::System => sys.system_overrides()?.value(d),
                     settings::Scope::Database => sys.db_overrides(a.opt("db").unwrap_or(""))?.value(d),
@@ -1100,8 +1124,12 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
                 for d in settings::defs(settings::Scope::System) {
                     match derived_entry(&derived, d.name) {
                         Some(e) => oslayer::outln!("{}", api::capacity::settings_line(d.name, e)),
+                        None if d.is_by_profile() => oslayer::outln!("  {} = {}", d.name, by_profile_words(&sys.effective(d))),
                         None => oslayer::outln!("  {} = {}", d.name, show(d, &o.value(d))),
                     }
+                }
+                if sys.profile_state().is_damaged() {
+                    oslayer::outln!("the profile record is damaged (or names an unknown profile): read as regulated");
                 }
                 for name in sys.database_names() {
                     match sys.db_overrides(&name) {
@@ -1126,6 +1154,10 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
             "get" => {
                 let name = a.pos.get(1).ok_or("name the setting")?;
                 let (scope, d) = scope_of(name)?;
+                if d.is_by_profile() {
+                    oslayer::outln!("{}", by_profile_words(&sys.effective(d)));
+                    return Ok(0);
+                }
                 let v = match scope {
                     settings::Scope::System => sys.system_overrides()?.value(d),
                     settings::Scope::Database => sys.db_overrides(a.opt("db").unwrap_or(""))?.value(d),
@@ -1139,6 +1171,20 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
             "set" | "reset" => {
                 let name = a.pos.get(1).ok_or("name the setting")?;
                 let (scope, d) = scope_of(name)?;
+                if cmd == "reset" && d.is_by_profile() {
+                    // names table R6 / C-16: reset REMOVES the explicit value; the value follows the profile again
+                    if a.pos.len() != 2 {
+                        return Err("`reset` takes the name only".into());
+                    }
+                    let change = sys.reset_system_setting(name, &who, "local")?;
+                    if let Some(api) = api::current_api() {
+                        api.refresh_capacity();
+                    }
+                    if let Some(c) = change {
+                        oslayer::outln!("{}", c.line());
+                    }
+                    return Ok(0);
+                }
                 let text = if cmd == "reset" {
                     if a.pos.len() != 2 {
                         return Err("`reset` takes the name only".into());
@@ -1165,6 +1211,7 @@ pub fn run_settings(raw: &[Vec<u8>]) -> i32 {
                     }
                     Some(c) if matches!(c.def.name, "http_workers" | "http_wait_queue") => oslayer::outln!("{} - takes effect at restart", c.line()),
                     Some(c) => oslayer::outln!("{}", c.line()),
+                    None if d.is_by_profile() => oslayer::outln!("{} is {} (set) already: nothing was changed", name, d.parse(&text)?.to_text()),
                     None => oslayer::outln!("{} is {} already: nothing was changed", name, show(d, &d.parse(&text)?)),
                 }
                 Ok(0)

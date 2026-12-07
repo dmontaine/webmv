@@ -2,7 +2,7 @@ Copyright (c) Donald Montaine. Licensed under CC BY-SA 4.0.
 
 # Running WebMV in the cloud
 
-WebMV runs the same on a rented server (a VPS, a cloud virtual machine) as on a machine under your desk: one Ubuntu 26.04 server,
+WebMV runs the same on a rented server (a VPS, a cloud virtual machine) as on a machine under your desk: one Debian 13 (or Ubuntu 26.04) server,
 `sudo wmv install DOMAIN`, done. This page is about the one thing that changes - **backups and the master key** - when your provider
 also offers its own snapshots of the whole machine.
 
@@ -31,7 +31,7 @@ A snapshot brings back the whole machine as it was. It cannot:
   (`wmv backup restore DB --to TIME`, see [Backups](backups.md#restoring-to-a-backup-or-to-a-moment));
 - **prove** it can be restored - WebMV's weekly drill restores the newest backup into a scratch folder and compares it with the live
   database, every Sunday, and says so in `wmv backup status`;
-- move you to **another provider** - WebMV's backups and the recovery kit bring an installation back on any Ubuntu 26.04 machine
+- move you to **another provider** - WebMV's backups and the recovery kit bring an installation back on any Debian 13 or Ubuntu 26.04 machine
   (`sudo wmv install DOMAIN --restore DIR --recovery-key-stdin`).
 
 Keep both: the snapshots for getting the machine back fast, WebMV's nightly backups for everything else. They are on as delivered.

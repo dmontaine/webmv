@@ -172,7 +172,8 @@ fn serve_started_with_a_credential_listens() {
 fn debian_root(tag: &str) -> PathBuf {
     let r = scratch(tag);
     for (f, t) in [
-        ("etc/os-release", "ID=ubuntu\nVERSION_ID=\"26.04\"\n"),
+        ("etc/os-release", "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n"),
+        ("etc/debian_version", "13.2\n"),
         ("etc/group", "root:x:0:\ncaddy:x:998:\n"),
         ("etc/caddy/Caddyfile", ":80 {\n\tfile_server\n}\n"),
     ] {
@@ -180,6 +181,8 @@ fn debian_root(tag: &str) -> PathBuf {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, t).unwrap();
     }
+    // The directory systemd makes at boot (names table DB22: the installer refuses where it is missing).
+    std::fs::create_dir_all(r.join("run/systemd/system")).unwrap();
     r
 }
 
@@ -227,6 +230,18 @@ fn install_and_uninstall_rehearsed_under_a_scratch_root() {
     let (code, so, _) = run_with_stdin(&["uninstall", "--purge"], &r, phrase);
     assert_eq!(code, 0, "{}", so);
     assert!(!r.join("var/lib/wmv").exists());
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// Names table DB22 and E18 through the real command: a root without `run/systemd/system` is refused with the line, and nothing is made.
+#[test]
+fn deb13_install_refuses_where_systemd_is_not_running() {
+    let r = debian_root("deb13nosystemd");
+    std::fs::remove_dir_all(r.join("run")).unwrap();
+    let (code, _, se) = run_with_stdin(&["install", "--local", "--user", "alice"], &r, "");
+    assert_eq!(code, 1, "{}", se);
+    assert!(se.contains("systemd is not running on this machine (/run/systemd/system is missing): WebMV runs as a systemd service"), "{}", se);
+    assert!(!r.join("etc/systemd/system/wmv.service").exists());
     let _ = std::fs::remove_dir_all(&r);
 }
 

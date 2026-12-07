@@ -37,7 +37,10 @@ fn put(root: &Path, logical: &str, text: &str) {
 /// A scratch root that looks like a fresh Debian 13 with caddy installed.
 fn debian(tag: &str) -> (Scratch, RehearsalHost) {
     let s = Scratch::new(tag);
-    put(&s.0, "/etc/os-release", "PRETTY_NAME=\"Ubuntu 26.04 LTS\"\nID=ubuntu\nVERSION_ID=\"26.04\"\n");
+    put(&s.0, "/etc/os-release", "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n");
+    put(&s.0, "/etc/debian_version", "13.2\n");
+    // The directory systemd makes at boot (DB22); a directory, so the lists of files do not see it.
+    std::fs::create_dir_all(s.0.join("run/systemd/system")).unwrap();
     put(&s.0, "/etc/group", "root:x:0:\ncaddy:x:998:\n");
     put(&s.0, "/etc/caddy/Caddyfile", ":80 {\n\troot * /usr/share/caddy\n\tfile_server\n}\n");
     let h = RehearsalHost::new(&s.0);
@@ -207,7 +210,7 @@ fn a_caddy_that_refuses_stops_the_install_before_anything_is_made() {
     all_files(&s.0, &mut files);
     let mut names: Vec<String> = files.iter().map(|f| f.strip_prefix(&s.0).unwrap().display().to_string()).collect();
     names.sort();
-    assert_eq!(names, ["etc/caddy/Caddyfile", "etc/group", "etc/os-release"], "only what the test put there remains");
+    assert_eq!(names, ["etc/caddy/Caddyfile", "etc/debian_version", "etc/group", "etc/os-release"], "only what the test put there remains");
     assert!(!h.users.contains("wmv"));
     // The Caddyfile that was validated held our import, pointing at the temporary snippet.
     let main_write = h.log.iter().find(|l| l.contains(".wmv-check-") && l.contains("Caddyfile")).unwrap();
@@ -409,7 +412,7 @@ fn refuses_when_not_root() {
 fn refuses_unsupported_systems() {
     for (os, why) in [
         ("ID=fedora\nVERSION_ID=\"41\"\n", "not supported"),
-        ("ID=debian\nVERSION_ID=\"13\"\n", "not supported"),
+        ("ID=debian\nVERSION_ID=\"12\"\n", "WebMV needs Debian 13 or later"),
         ("ID=ubuntu\nVERSION_ID=\"24.04\"\n", "Ubuntu 26.04 or later"),
         ("ID=arch\n", "not supported"),
     ] {
@@ -423,10 +426,379 @@ fn refuses_unsupported_systems() {
         ("ID=ubuntu\nVERSION_ID=\"26.10\"\n", true),
         ("ID=ubuntu\nVERSION_ID=\"28.04\"\n", true),
         ("ID=ubuntu\nVERSION_ID=\"25.10\"\n", false),
-        ("ID=debian\nVERSION_ID=\"14\"\n", false),
+        ("ID=debian\nVERSION_ID=\"13\"\n", true),
+        ("ID=debian\nVERSION_ID=\"14\"\n", true),
     ] {
-        assert_eq!(check_os(os).is_ok(), ok, "{}", os);
+        assert_eq!(check_os(os, None).is_ok(), ok, "{}", os);
     }
+}
+
+const NEEDS_DEB: &str = "WebMV needs a system based on Debian 13 or later";
+const NEEDS_UBU: &str = "WebMV needs a system based on Ubuntu 26.04 or later";
+
+/// Names table section 6 (E1-E17, E21-E24) and C4-C6: each example's answer, the refusals word for word, the Ok text for E1-E3 only.
+#[test]
+fn deb13_the_os_table_answers_every_example() {
+    // E1, E2, E3: the exact Ok description (DB10d).
+    assert_eq!(check_os("ID=debian\nVERSION_ID=\"13\"\n", Some("13.2\n")).unwrap(), "debian 13");
+    assert_eq!(check_os("ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"26.04\"\n", Some("forky/sid\n")).unwrap(), "ubuntu 26.04");
+    assert_eq!(check_os("ID=\"Lilidog\"\nID_LIKE=\"debian\"\nVERSION_ID=\"13\"\n", Some("13.8\n")).unwrap(), "lilidog 13 (based on Debian 13)");
+    // E4 DB11.
+    assert_eq!(check_os("ID=debian\nVERSION_ID=\"12\"\n", Some("12.9")).unwrap_err(), "this is debian 12: WebMV needs Debian 13 or later");
+    // E5 DB14: the derivative's own 23 never counts.
+    assert_eq!(check_os("ID=examplos\nID_LIKE=debian\nVERSION_ID=\"23\"\n", Some("12.7")).unwrap_err(), format!("this is examplos, based on Debian 12: {}", NEEDS_DEB));
+    // E6 DB13b (DB10a before DB10b).
+    assert_eq!(
+        check_os("ID=mintlike\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"22\"\nUBUNTU_CODENAME=noble\n", Some("trixie/sid")).unwrap_err(),
+        format!("this is mintlike, based on Ubuntu noble: {}", NEEDS_UBU)
+    );
+    // E7 DB16.
+    let unsupported = |id: &str| format!("this system ({}) is not supported: WebMV installs on Debian 13 or later, Ubuntu 26.04 or later, or a system based on either", id);
+    assert_eq!(check_os("ID=fedora\nVERSION_ID=43\n", None).unwrap_err(), unsupported("fedora"));
+    // E9 rule only, E10 DB15 (Ubuntu never reads the base).
+    assert!(check_os("ID=raspbian\nID_LIKE=debian\nVERSION_ID=\"13\"\n", Some("13.1")).is_ok());
+    assert_eq!(check_os("ID=ubuntu\nVERSION_ID=\"24.04\"\n", Some("13")).unwrap_err(), "this is ubuntu 24.04: WebMV needs Ubuntu 26.04 or later");
+    // E11 DB13a.
+    let no_codename = |id: &str| {
+        format!("this is {}, which says it is based on Ubuntu, but its os-release names no Ubuntu release (UBUNTU_CODENAME): {}", id, NEEDS_UBU)
+    };
+    assert_eq!(check_os("ID=zorinlike\nID_LIKE=ubuntu\n", Some("trixie/sid")).unwrap_err(), no_codename("zorinlike"));
+    // E12: no VERSION_ID, a bare base "13"; the description has one space only.
+    assert_eq!(check_os("ID=nodotos\nID_LIKE=debian\n", Some("13")).unwrap(), "nodotos (based on Debian 13)");
+    // E13: no ID is `linux` (DB4), then DB10b.
+    assert_eq!(check_os("ID_LIKE=debian\n", Some("13.2")).unwrap(), "linux (based on Debian 13)");
+    // E14 DB12.
+    assert_eq!(
+        check_os("ID=debian\nVERSION_ID=\"\"\n", Some("forky/sid")).unwrap_err(),
+        "this is Debian without a release number (testing or unstable): WebMV needs a Debian release, 13 or later"
+    );
+    // E15 is the caller's fallback (see the next tests); E16: the last assignment wins.
+    assert_eq!(check_os("ID=debian\nVERSION_ID=\"13\"\nID=fedora\n", Some("13.2")).unwrap_err(), unsupported("fedora"));
+    // E17 DB8: nothing from the file reaches the message.
+    assert_eq!(
+        check_os("ID=\"bad$(echo)id\"\nID_LIKE=debian\n", Some("12.1")).unwrap_err(),
+        format!("this is an unrecognised system, based on Debian 12: {}", NEEDS_DEB)
+    );
+    // E21, E22: accepted by codename; a release newer than WebMV knows too.
+    assert_eq!(
+        check_os("ID=mintlike\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"23\"\nUBUNTU_CODENAME=resolute\n", Some("forky/sid")).unwrap(),
+        "mintlike 23 (based on Ubuntu resolute)"
+    );
+    assert!(check_os("ID=poplike\nID_LIKE=\"ubuntu debian\"\nUBUNTU_CODENAME=zzzfuture\n", Some("forky/sid")).is_ok());
+    // E23 DB13a (not 2-20 letters), E24 DB13b.
+    assert_eq!(check_os("ID=poplike\nID_LIKE=ubuntu\nUBUNTU_CODENAME=\"Bad Name\"\n", None).unwrap_err(), no_codename("poplike"));
+    assert_eq!(check_os("ID=oldmint\nID_LIKE=ubuntu\nUBUNTU_CODENAME=xenial\n", None).unwrap_err(), format!("this is oldmint, based on Ubuntu xenial: {}", NEEDS_UBU));
+    // DB13: a derivative with no base (no file, not numeric).
+    for dv in [None, Some("forky/sid"), Some(""), Some("kali-rolling"), Some("\u{feff}13.2")] {
+        assert_eq!(
+            check_os("ID=lilidog\nID_LIKE=debian\n", dv).unwrap_err(),
+            format!("this is lilidog, which says it is based on Debian, but /etc/debian_version does not name a Debian release: {}", NEEDS_DEB),
+            "{:?}",
+            dv
+        );
+    }
+    // DB7: a trailing CR goes; `13.0` is 13; DB6 / C4: the text printed as written.
+    assert!(check_os("ID=x\nID_LIKE=debian\n", Some("13.0\r\n")).is_ok());
+    assert_eq!(check_os("ID=debian\nVERSION_ID=\"013\"\n", None).unwrap(), "debian 013");
+    // C5: `26` is 26.0, below 26.04; `26.04.1` has no release number (DB15a).
+    assert_eq!(check_os("ID=ubuntu\nVERSION_ID=\"26\"\n", None).unwrap_err(), "this is ubuntu 26: WebMV needs Ubuntu 26.04 or later");
+    assert_eq!(check_os("ID=ubuntu\nVERSION_ID=\"26.04.1\"\n", None).unwrap_err(), "this is Ubuntu without a release number: WebMV needs Ubuntu 26.04 or later");
+    // DB6 on Debian: not numeric, an overflow.
+    for v in ["trixie", "13.x", "1.2.3", "99999999999"] {
+        let os = format!("ID=debian\nVERSION_ID={}\n", v);
+        assert!(check_os(&os, None).unwrap_err().starts_with("this is Debian without a release number"), "{}", v);
+    }
+    // C6: comments, blank lines, whitespace around the key and `=`, tab-separated ID_LIKE (DB5), one matching quote pair (DB3).
+    assert_eq!(check_os("# ID=fedora\n\n  ID = debian  \n\t# a comment\n VERSION_ID =\t\"13\"\n", None).unwrap(), "debian 13");
+    assert_eq!(check_os("ID=x\nID_LIKE=\"ubuntu\tdebian\"\nUBUNTU_CODENAME=resolute\n", None).unwrap(), "x (based on Ubuntu resolute)");
+    assert_eq!(check_os("ID=\"debian'\nVERSION_ID=13\n", None).unwrap_err(), unsupported("an unrecognised system"));
+    // DB10e: 43 names, the first and the last.
+    let ok_after = check_os("ID=x\nID_LIKE=ubuntu\nUBUNTU_CODENAME=resolute\n", None);
+    assert!(ok_after.is_ok());
+    for old in ["warty", "questing"] {
+        assert!(check_os(&format!("ID=x\nID_LIKE=ubuntu\nUBUNTU_CODENAME={}\n", old), None).is_err(), "{}", old);
+    }
+}
+
+/// E8, E15, E18 and DB2, DB17, DB22 through `preflight`: which files are read, and every problem listed (C1, C2).
+#[test]
+fn deb13_preflight_reads_the_files_and_lists_every_problem() {
+    // E8 DB17: neither os-release file; DB22 is still listed after it when the directory is missing (C1, C2).
+    let (s, h) = debian("deb13-noosrelease");
+    std::fs::remove_file(s.0.join("etc/os-release")).unwrap();
+    let p = preflight(&h, &domain());
+    assert_eq!(p, ["cannot read /etc/os-release or /usr/lib/os-release: this does not look like Debian or Ubuntu"]);
+    std::fs::remove_dir_all(s.0.join("run")).unwrap();
+    let p = preflight(&h, &domain());
+    assert_eq!(p.len(), 2, "{:?}", p);
+    assert!(p[0].starts_with("cannot read /etc/os-release") && p[1].starts_with("systemd is not running"), "{:?}", p);
+    // E15: only /usr/lib/os-release.
+    let (s, h) = debian("deb13-usrlib");
+    std::fs::remove_file(s.0.join("etc/os-release")).unwrap();
+    put(&s.0, "/usr/lib/os-release", "ID=debian\nVERSION_ID=\"13\"\n");
+    assert!(preflight(&h, &domain()).is_empty());
+    // /etc/os-release wins over /usr/lib/os-release when both are there.
+    put(&s.0, "/etc/os-release", "ID=fedora\n");
+    assert!(preflight(&h, &domain())[0].contains("(fedora)"));
+    // E18 DB22: E1's files, no run/systemd/system: exactly the one line.
+    let (s, h) = debian("deb13-nosystemd");
+    std::fs::remove_dir_all(s.0.join("run")).unwrap();
+    assert_eq!(preflight(&h, &domain()), ["systemd is not running on this machine (/run/systemd/system is missing): WebMV runs as a systemd service"]);
+    // C2: fedora without systemd gives DB16's line, then DB22's.
+    put(&s.0, "/etc/os-release", "ID=fedora\nVERSION_ID=43\n");
+    let p = preflight(&h, &domain());
+    assert_eq!(p.len(), 2);
+    assert!(p[0].starts_with("this system (fedora) is not supported") && p[1].starts_with("systemd is not running"), "{:?}", p);
+    // With the directory, DB22 passes.
+    let (_s, h) = debian("deb13-systemd");
+    assert!(preflight(&h, &domain()).is_empty());
+    // DB2: an unreadable (a directory), an over-long or a non-UTF-8 /etc/debian_version is None - a derivative then refuses (DB13), Debian does not care.
+    let (s, h) = debian("deb13-dv");
+    put(&s.0, "/etc/os-release", "ID=lilidog\nID_LIKE=debian\n");
+    assert!(preflight(&h, &domain()).is_empty());
+    put(&s.0, "/etc/debian_version", &format!("13.2\n{}", "x".repeat(4100)));
+    assert!(preflight(&h, &domain())[0].contains("does not name a Debian release"));
+    std::fs::write(s.0.join("etc/debian_version"), b"13.2\n\xff").unwrap();
+    assert!(preflight(&h, &domain())[0].contains("does not name a Debian release"));
+    std::fs::remove_file(s.0.join("etc/debian_version")).unwrap();
+    std::fs::create_dir(s.0.join("etc/debian_version")).unwrap();
+    assert!(preflight(&h, &domain())[0].contains("does not name a Debian release"));
+    // Debian itself never uses it.
+    put(&s.0, "/etc/os-release", "ID=debian\nVERSION_ID=\"13\"\n");
+    assert!(preflight(&h, &domain()).is_empty());
+}
+
+/// The old Ubuntu fixtures keep their answer on a Debian 13 machine (the Caddy policy reader looks only for dl.cloudsmith.io).
+#[test]
+fn deb13_the_policy_reader_gives_the_same_answer_for_debians_archive() {
+    let from_repo = "caddy:\n  Installed: 2.10.0\n  Version table:\n *** 2.10.0 500\n        500 https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version/main amd64 Packages\n        100 /var/lib/dpkg/status\n     2.6.2 500\n        500 http://deb.debian.org/debian trixie/main amd64 Packages\n";
+    assert!(caddy_installed_from_repository(from_repo));
+    let other = "caddy:\n  Installed: 2.6.2\n  Version table:\n     2.10.0 500\n        500 https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version/main amd64 Packages\n *** 2.6.2 500\n        500 http://deb.debian.org/debian trixie/main amd64 Packages\n        100 /var/lib/dpkg/status\n";
+    assert!(!caddy_installed_from_repository(other));
+}
+
+// ---- the TPM libraries (DB23-DB25e) ----------------------------------------------------------------------
+
+use install::host::Output;
+use std::collections::VecDeque;
+
+/// dsk's measured `systemd-creds has-tpm2` (7 Dec 2026): partial, the libraries missing.
+const PARTIAL: &str = "partial\n+firmware\n+driver\n-libraries\n+system\n+subsystem\n";
+const FULL: &str = "yes\n+firmware\n+driver\n+libraries\n+system\n+subsystem\n";
+/// dsk's names (`apt-cache pkgnames libtss2-`), with a -dev, a -doc and a -dbgsym that must be ignored.
+const NAMES: &str = "libtss2-esys-3.0.2-0t64\nlibtss2-esys-3.0.2-0t64-dbgsym\nlibtss2-dev\nlibtss2-doc\nlibtss2-rc0t64\nlibtss2-rc-dev\nlibtss2-mu-4.0.1-0t64\nlibtss2-tcti-device0t64\nlibtss2-mu-dev\n";
+
+/// The rehearsal host with `systemd-creds has-tpm2` and `apt-cache pkgnames` answered from scripts, one entry per call (DB25e); every
+/// other command, and every call once a script has run out, is the rehearsal's own.
+struct TpmHost {
+    inner: RehearsalHost,
+    tpm: VecDeque<(i32, String)>,
+    names: VecDeque<(i32, String)>,
+    /// The exit code of `apt-get install -y libtss2...`.
+    apt_code: i32,
+    /// Every `has-tpm2` call, in order with the position in the host's log, and the order of the sealing.
+    tpm_calls: usize,
+}
+
+impl TpmHost {
+    fn new(inner: RehearsalHost, tpm: &[(i32, &str)], names: &[(i32, &str)]) -> TpmHost {
+        let f = |v: &[(i32, &str)]| v.iter().map(|(c, t)| (*c, t.to_string())).collect();
+        TpmHost { inner, tpm: f(tpm), names: f(names), apt_code: 0, tpm_calls: 0 }
+    }
+}
+
+impl Host for TpmHost {
+    fn path(&self, l: &str) -> PathBuf {
+        self.inner.path(l)
+    }
+    fn is_root(&self) -> bool {
+        self.inner.is_root()
+    }
+    fn have_tool(&self, n: &str) -> bool {
+        self.inner.have_tool(n)
+    }
+    fn exists(&self, l: &str) -> bool {
+        self.inner.exists(l)
+    }
+    fn read(&self, l: &str) -> std::io::Result<Vec<u8>> {
+        self.inner.read(l)
+    }
+    fn write_file(&mut self, l: &str, d: &[u8], m: u32, o: &install::host::Owner) -> std::io::Result<()> {
+        self.inner.write_file(l, d, m, o)
+    }
+    fn rewrite_file(&mut self, l: &str, d: &[u8]) -> std::io::Result<()> {
+        self.inner.rewrite_file(l, d)
+    }
+    fn make_dir(&mut self, l: &str, m: u32, o: &install::host::Owner) -> std::io::Result<()> {
+        self.inner.make_dir(l, m, o)
+    }
+    fn chmod(&mut self, l: &str, m: u32) -> std::io::Result<()> {
+        self.inner.chmod(l, m)
+    }
+    fn chown_tree(&mut self, l: &str, o: &install::host::Owner) -> std::io::Result<()> {
+        self.inner.chown_tree(l, o)
+    }
+    fn remove_file(&mut self, l: &str) -> std::io::Result<()> {
+        self.inner.remove_file(l)
+    }
+    fn remove_tree(&mut self, l: &str) -> std::io::Result<()> {
+        self.inner.remove_tree(l)
+    }
+    fn install_self(&mut self, l: &str) -> std::io::Result<()> {
+        self.inner.install_self(l)
+    }
+    fn run(&mut self, cmd: &str, args: &[&str], stdin: Option<&[u8]>) -> std::io::Result<Output> {
+        let scripted = match (cmd, args) {
+            ("systemd-creds", ["has-tpm2"]) => {
+                self.tpm_calls += 1;
+                self.tpm.pop_front()
+            }
+            ("apt-cache", ["pkgnames", "libtss2-"]) => self.names.pop_front(),
+            _ => None,
+        };
+        if let Some((code, text)) = scripted {
+            // Logged as the rehearsal logs, so the order of the steps can be read from `inner.log`.
+            self.inner.log.push(format!("run {} {}", cmd, args.join(" ")));
+            return Ok(Output { code, stdout: text.into_bytes(), stderr: String::new() });
+        }
+        if cmd == "apt-get" && args.len() == 4 && args[0] == "install" && args[2].starts_with("libtss2-") {
+            self.inner.log.push(format!("run {} {}", cmd, args.join(" ")));
+            return Ok(Output { code: self.apt_code, stdout: Vec::new(), stderr: "apt said no".to_string() });
+        }
+        self.inner.run(cmd, args, stdin)
+    }
+    fn wait_health(&mut self, s: &str) -> bool {
+        self.inner.wait_health(s)
+    }
+}
+
+fn tpm_install(h: &mut TpmHost) -> (Result<steps::Report, String>, String) {
+    let mut out = Vec::new();
+    let r = install(h, &domain(), "alice", &mut out);
+    (r, String::from_utf8(out).unwrap())
+}
+
+const TPM_APT: &str = "run apt-get install -y libtss2-esys-3.0.2-0t64 libtss2-rc0t64";
+
+/// E19: the libraries are installed once, after Caddy and before the key is sealed, and the install goes on.
+#[test]
+fn deb13_e19_the_tpm_libraries_are_installed_before_the_key_is_sealed() {
+    let (_s, rh) = debian("deb13-e19");
+    // the probe, the re-probe, and seal_key's own probe
+    let mut h = TpmHost::new(rh, &[(16, PARTIAL), (0, FULL), (0, FULL)], &[(0, NAMES)]);
+    let (r, said) = tpm_install(&mut h);
+    let r = r.unwrap();
+    assert!(r.tpm, "the key was sealed with the TPM");
+    assert_eq!(h.tpm_calls, 3);
+    let log = &h.inner.log;
+    assert_eq!(log.iter().filter(|l| *l == TPM_APT).count(), 1);
+    let at = |n: &str| log.iter().position(|l| l.contains(n)).unwrap_or_else(|| panic!("{} missing:\n{}", n, log.join("\n")));
+    let caddy_policy = at("run apt-cache policy caddy");
+    let pkgnames = at("run apt-cache pkgnames libtss2-");
+    let apt = at(TPM_APT);
+    let encrypt = at("run systemd-creds encrypt");
+    let user = at("run useradd");
+    assert!(caddy_policy < pkgnames && pkgnames < apt && apt < user && user < encrypt,"{}", log.join("\n"));
+    assert!(said.contains("  the TPM libraries: installing libtss2-esys-3.0.2-0t64 libtss2-rc0t64 (this machine has a TPM, and systemd needs them to bind the master key to it)\n"), "{}", said);
+    assert!(said.contains("  the TPM libraries: installed\n"), "{}", said);
+    assert!(said.contains("bound to this machine's TPM"), "{}", said);
+    // uninstall never removes them (DB25).
+    let apt_before = h.inner.log.iter().filter(|l| l.starts_with("run apt-get")).count();
+    let mut out = Vec::new();
+    uninstall(&mut h, true, &mut Cursor::new(format!("{}\n", purge_phrase()).into_bytes()), &mut out).unwrap();
+    assert_eq!(h.inner.log.iter().filter(|l| l.starts_with("run apt-get")).count(), apt_before, "uninstall runs no apt-get");
+    assert!(!String::from_utf8(out).unwrap().contains("libtss2"));
+}
+
+/// E20 and DB23: any answer but `+firmware` with `-libraries` and no other `-` line changes nothing.
+#[test]
+fn deb13_e20_other_tpm_answers_install_nothing() {
+    let cases: [(i32, &str); 6] = [
+        (1, "no\n-firmware\n-driver\n-libraries\n"),
+        (0, FULL),
+        (16, "partial\n+firmware\n-driver\n-libraries\n+system\n+subsystem\n"), // a -driver machine: packages cannot help (DB23)
+        (16, "partial\n+firmware\n+driver\n-libraries\n+system\n-subsystem\n"),
+        (16, "partial\n-firmware\n+driver\n-libraries\n"),
+        (16, ""),
+    ];
+    for (i, (code, text)) in cases.iter().enumerate() {
+        let (_s, rh) = debian(&format!("deb13-e20-{}", i));
+        let mut h = TpmHost::new(rh, &[(*code, text), (1, "no\n")], &[(0, NAMES)]);
+        let (r, _) = tpm_install(&mut h);
+        r.unwrap_or_else(|e| panic!("case {}: {}", i, e));
+        assert!(!h.inner.log.iter().any(|l| l.contains("libtss2")), "case {}: {}", i, h.inner.log.join("\n"));
+    }
+    // The rehearsal's own answer (`no`, exit 1): no TPM was found, as before.
+    let (_s, rh) = debian("deb13-e20-stub");
+    let mut h = rh;
+    let mut out = Vec::new();
+    let r = install(&mut h, &domain(), "alice", &mut out).unwrap();
+    assert!(!r.tpm);
+    assert!(String::from_utf8(out).unwrap().contains("no TPM was found"));
+    assert!(!h.log.iter().any(|l| l.contains("libtss2")));
+}
+
+fn nothing_of_wmv(s: &Scratch, h: &TpmHost) {
+    for p in ["var/lib/wmv", "etc/credstore.encrypted", "etc/systemd/system/wmv.service", "etc/caddy/wmv.caddy", "usr/local/bin/wmv"] {
+        assert!(!s.0.join(p).exists(), "{} was made", p);
+    }
+    assert!(!h.inner.log.iter().any(|l| l.starts_with("run useradd") || l.starts_with("run systemd-creds encrypt")), "{}", h.inner.log.join("\n"));
+}
+
+/// E19a, DB25c: still `-libraries` afterwards.
+#[test]
+fn deb13_e19a_libraries_installed_but_still_unusable_stops() {
+    let (s, rh) = debian("deb13-e19a");
+    let mut h = TpmHost::new(rh, &[(16, PARTIAL), (16, PARTIAL)], &[(0, NAMES)]);
+    let (r, _) = tpm_install(&mut h);
+    let e = r.unwrap_err();
+    assert_eq!(
+        e,
+        "the TPM libraries were installed, but systemd still cannot use this machine's TPM (systemd-creds has-tpm2). This run made nothing of WebMV's but Caddy's repository and Caddy (wmv uninstall --purge removes the repository)"
+    );
+    assert!(!e.contains("What was done stays"), "DB25d");
+    nothing_of_wmv(&s, &h);
+    // a re-probe with no `+libraries` line at all stops too
+    let (s, rh) = debian("deb13-e19a2");
+    let mut h = TpmHost::new(rh, &[(16, PARTIAL), (1, "no\n-firmware\n")], &[(0, NAMES)]);
+    assert!(tpm_install(&mut h).0.unwrap_err().starts_with("the TPM libraries were installed, but"));
+    nothing_of_wmv(&s, &h);
+}
+
+/// E19b, DB24, DB25b: not exactly one of each, never a guess; apt-get never run for them.
+#[test]
+fn deb13_e19b_names_that_cannot_be_told_apart_stop_before_apt() {
+    let stop = "this machine has a TPM, but its TPM libraries are not installed and WebMV could not tell which packages hold them (apt-cache pkgnames libtss2-). Install the libtss2-esys and libtss2-rc packages, then run wmv install again. This run made nothing of WebMV's but Caddy's repository and Caddy (wmv uninstall --purge removes the repository)";
+    let lists: [(i32, &str); 5] = [
+        (0, "libtss2-esys-3.0.2-0t64\nlibtss2-mu-4.0.1-0t64\n"),                                    // no rc
+        (0, "libtss2-rc0t64\n"),                                                                    // no esys
+        (0, "libtss2-esys-3.0.2-0t64\nlibtss2-esys-4.0-0t64\nlibtss2-rc0t64\n"),                    // two esys
+        (0, "libtss2-esys-3.0.2-0t64\nlibtss2-rc0t64\nlibtss2-rc1t64\n"),                           // two rc
+        (100, ""),                                                                                  // apt-cache failed
+    ];
+    for (i, l) in lists.iter().enumerate() {
+        let (s, rh) = debian(&format!("deb13-e19b-{}", i));
+        let mut h = TpmHost::new(rh, &[(16, PARTIAL)], &[*l]);
+        let e = tpm_install(&mut h).0.unwrap_err();
+        assert_eq!(e, stop, "case {}", i);
+        assert!(!h.inner.log.iter().any(|l| l.contains("libtss2-esys") || l.starts_with("run apt-get install -y libtss2")), "case {}", i);
+        nothing_of_wmv(&s, &h);
+    }
+}
+
+/// DB25a: apt-get fails.
+#[test]
+fn deb13_apt_failure_for_the_tpm_libraries_stops_with_the_code() {
+    let (s, rh) = debian("deb13-apt");
+    let mut h = TpmHost::new(rh, &[(16, PARTIAL)], &[(0, NAMES)]);
+    h.apt_code = 100;
+    let e = tpm_install(&mut h).0.unwrap_err();
+    assert_eq!(
+        e,
+        "the TPM libraries (libtss2-esys-3.0.2-0t64 libtss2-rc0t64) could not be installed (apt-get exit 100); the master key would not be bound to this machine's TPM. This run made nothing of WebMV's but Caddy's repository and Caddy (wmv uninstall --purge removes the repository)"
+    );
+    assert!(!e.contains("What was done stays"));
+    nothing_of_wmv(&s, &h);
 }
 
 #[test]
@@ -669,7 +1041,7 @@ fn assert_nothing_created(s: &Scratch, h: &RehearsalHost) {
     all_files(&s.0, &mut files);
     let mut names: Vec<String> = files.iter().map(|f| f.strip_prefix(&s.0).unwrap().display().to_string()).collect();
     names.sort();
-    assert_eq!(names, ["etc/caddy/Caddyfile", "etc/group", "etc/os-release"], "only what the test put there remains");
+    assert_eq!(names, ["etc/caddy/Caddyfile", "etc/debian_version", "etc/group", "etc/os-release"], "only what the test put there remains");
     assert!(!h.log.iter().any(|l| l.starts_with("run useradd") || l.starts_with("run apt-get") || (l.starts_with("mkdir ") && !l.contains("wmv-gpg-")) || l.starts_with("write ")), "{}", h.log.join("\n"));
 }
 

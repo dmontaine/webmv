@@ -359,7 +359,7 @@ pub struct RehearsalHost {
     /// The primary-key fingerprints the stubbed `gpg --show-keys` finds in that file, in order.
     pub key_fingerprints: Vec<String>,
     /// What the stubbed `apt-cache policy caddy` reports: the installed version from Caddy's
-    /// repository (true) or from Ubuntu's archive (false).
+    /// repository (true) or from the system's own archive (false).
     pub policy_from_repository: bool,
 }
 
@@ -522,6 +522,8 @@ impl Host for RehearsalHost {
                 self.tools.insert("caddy".to_string());
                 ok
             }
+            // Harmless if ever asked (the `has-tpm2` answer `no` means the TPM step never asks): no package names.
+            ("apt-cache", Some("pkgnames")) => ok,
             ("apt-cache", Some("policy")) => {
                 let origin = if self.policy_from_repository {
                     "        500 https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version/main amd64 Packages"

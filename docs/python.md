@@ -3,7 +3,7 @@ Copyright (c) Donald Montaine. Licensed under CC BY-SA 4.0.
 # The Python client
 
 A small client for the [HTTP API](api.md), for scripts and for AI tools that write Python. It is **one folder, standard library only**
-(Python 3.12 or later; nothing to install from the internet), so it runs on the system `python3` of Ubuntu 26.04 as it is. It lives in
+(Python 3.12 or later; nothing to install from the internet), so it runs on the system `python3` of Debian 13 and of Ubuntu 26.04 as it is. It lives in
 `clients/python/` of the WebMV source. It is for programs: a person signs in through the studio ([studio.md](studio.md)) and makes
 a token there. It speaks `/api/v1` only; what changed from the first release is in [changelog.md](changelog.md).
 

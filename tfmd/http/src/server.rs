@@ -50,6 +50,15 @@ static REFUSING: AtomicUsize = AtomicUsize::new(0);
 
 impl Server {
     pub fn start(handler: Arc<dyn Handler>, listeners: Vec<Listener>, limits: Limits) -> io::Result<Running> {
+        Self::start_with(handler, listeners, limits, |b, f| b.spawn(f))
+    }
+
+    /// `start` with the thread spawner a parameter (DF-19 S2): a unit test makes one spawn fail and counts the threads left.
+    /// A failure after the first thread goes through `Running::stop`, the one stop path, so no thread of this start is left.
+    fn start_with<S>(handler: Arc<dyn Handler>, listeners: Vec<Listener>, limits: Limits, mut spawn: S) -> io::Result<Running>
+    where
+        S: FnMut(std::thread::Builder, Box<dyn FnOnce() + Send + 'static>) -> io::Result<JoinHandle<()>>,
+    {
         let stop = Arc::new(AtomicBool::new(false));
         let limits = Arc::new(limits);
         // the streams open are counted in the gate the limits carry (the API asks it before a route that answers a stream runs)
@@ -57,22 +66,23 @@ impl Server {
         streams.set_max(limits.max_streams);
         let (tx, rx) = sync_channel::<Box<dyn Conn>>(limits.queue);
         let rx = Arc::new(Mutex::new(rx));
-        let mut workers = Vec::new();
         let (htx, hrx) = sync_channel::<Box<dyn Conn>>(8);
+        let admin_threads: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut running = Running { stop: stop.clone(), acceptors: Vec::new(), workers: Vec::new(), wakers: Vec::new(), streams: streams.clone(), admin_threads: admin_threads.clone() };
+        // `tx` and `htx` are moved into this closure and dropped when it returns, on every path: the workers and the health thread
+        // end when every sender is gone, so they must not be held while `Running::stop` joins them.
+        let built = (|| -> io::Result<()> {
         {
             let (limits, stop) = (limits.clone(), stop.clone());
-            workers.push(std::thread::Builder::new().name("http-health".into()).spawn(move || health_thread(hrx, limits, stop))?);
+            running.workers.push(spawn(std::thread::Builder::new().name("http-health".into()), Box::new(move || health_thread(hrx, limits, stop)))?);
         }
         for i in 0..limits.workers {
             let (rx, handler, limits, stop, streams) = (rx.clone(), handler.clone(), limits.clone(), stop.clone(), streams.clone());
             // A worker runs the parsers (the query language, BASIC) on input from outside.  Each holds its own nesting limit
             // (`limits::QUERY_DEPTH`, `limits::BASIC_DEPTH`) and counts it on the way down; the stack is the room those limits are
             // sized for, a debug build included (address space only: pages are used as they are touched).
-            workers.push(std::thread::Builder::new().name(format!("http-worker-{}", i)).stack_size(WORKER_STACK_BYTES).spawn(move || worker(rx, handler, limits, stop, streams))?);
+            running.workers.push(spawn(std::thread::Builder::new().name(format!("http-worker-{}", i)).stack_size(WORKER_STACK_BYTES), Box::new(move || worker(rx, handler, limits, stop, streams)))?);
         }
-        let mut acceptors = Vec::new();
-        let mut wakers: Vec<Box<dyn Fn() + Send>> = Vec::new();
-        let admin_threads: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
         for l in listeners {
             let tx = tx.clone();
             let htx = htx.clone();
@@ -82,10 +92,7 @@ impl Server {
             match l {
                 Listener::Unix(l, path) | Listener::UnixAdmin(l, path) => {
                     let admin = is_admin;
-                    wakers.push(Box::new(move || {
-                        let _ = UnixStream::connect(&path);
-                    }));
-                    acceptors.push(std::thread::Builder::new().name("http-accept-unix".into()).spawn(move || {
+                    running.acceptors.push(spawn(std::thread::Builder::new().name("http-accept-unix".into()), Box::new(move || {
                         for c in l.incoming() {
                             if stop2.load(Ordering::SeqCst) {
                                 break;
@@ -109,14 +116,15 @@ impl Server {
                                 }
                             }
                         }
-                    })?);
+                    }))?);
+                    // the waker only after its acceptor exists (DF-19 S2)
+                    running.wakers.push(Box::new(move || {
+                        let _ = UnixStream::connect(&path);
+                    }));
                 }
                 Listener::Tcp(l) => {
                     let addr = l.local_addr()?;
-                    wakers.push(Box::new(move || {
-                        let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
-                    }));
-                    acceptors.push(std::thread::Builder::new().name("http-accept-tcp".into()).spawn(move || {
+                    running.acceptors.push(spawn(std::thread::Builder::new().name("http-accept-tcp".into()), Box::new(move || {
                         for c in l.incoming() {
                             if stop2.load(Ordering::SeqCst) {
                                 break;
@@ -125,13 +133,24 @@ impl Server {
                                 hand_over(&tx, &htx, Box::new(c));
                             }
                         }
-                    })?);
+                    }))?);
+                    running.wakers.push(Box::new(move || {
+                        let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
+                    }));
                 }
             }
         }
         drop(tx);
         drop(htx);
-        Ok(Running { stop, acceptors, workers, wakers, streams, admin_threads })
+        Ok(())
+        })();
+        match built {
+            Ok(()) => Ok(running),
+            Err(e) => {
+                running.stop();
+                Err(e)
+            }
+        }
     }
 }
 
@@ -391,4 +410,78 @@ fn serve(mut conn: Box<dyn Conn>, handler: &Arc<dyn Handler>, lim: &Arc<Limits>,
         }
     }
     conn.shutdown_both();
+}
+
+/// DF-19 S2: a spawn that fails leaves no thread of the start behind.
+#[cfg(test)]
+mod df19_tests {
+    use super::*;
+    use crate::Request;
+
+    struct Nil;
+    impl Handler for Nil {
+        fn handle(&self, _req: &Request) -> Response {
+            Response::problem(404, "none", "none")
+        }
+    }
+
+    /// Counts the threads of one start that are alive: a guard moves into each thread's closure and goes with it, run or not.
+    struct Live(Arc<AtomicUsize>);
+    impl Live {
+        fn new(n: &Arc<AtomicUsize>) -> Live {
+            n.fetch_add(1, Ordering::SeqCst);
+            Live(n.clone())
+        }
+    }
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// One health thread, two workers, a Unix and two TCP acceptors: six spawns.
+    fn listeners(sock: &std::path::Path) -> (Vec<Listener>, Vec<std::net::SocketAddr>) {
+        let (a, b) = (TcpListener::bind(("127.0.0.1", 0)).unwrap(), TcpListener::bind(("127.0.0.1", 0)).unwrap());
+        let addrs = vec![a.local_addr().unwrap(), b.local_addr().unwrap()];
+        let _ = std::fs::remove_file(sock);
+        (vec![Listener::Unix(UnixListener::bind(sock).unwrap(), sock.to_path_buf()), Listener::Tcp(a), Listener::Tcp(b)], addrs)
+    }
+
+    #[test]
+    fn df19_c_a_spawn_failing_at_any_position_leaves_no_thread_and_frees_the_port() {
+        let sock = std::env::temp_dir().join(format!("wmv-df19-{}.sock", std::process::id()));
+        for k in 1..=7usize {
+            let (ls, addrs) = listeners(&sock);
+            let live = Arc::new(AtomicUsize::new(0));
+            let mut calls = 0usize;
+            let mut limits = Limits::default();
+            limits.workers = 2;
+            let counter = live.clone();
+            let r = Server::start_with(Arc::new(Nil), ls, limits, |b, f| {
+                calls += 1;
+                if calls == k {
+                    return Err(io::Error::other("injected spawn failure"));
+                }
+                let g = Live::new(&counter);
+                b.spawn(move || {
+                    let _g = g;
+                    f()
+                })
+            });
+            if k <= 6 {
+                assert!(r.is_err(), "K={}: the start was expected to fail", k);
+                assert_eq!(live.load(Ordering::SeqCst), 0, "K={}: a thread of the failed start is left", k);
+                for a in &addrs {
+                    drop(TcpListener::bind(a).unwrap_or_else(|e| panic!("K={}: the port is not free: {}", k, e)));
+                }
+            } else {
+                // no failure: the start works and stops clean
+                let run = r.unwrap_or_else(|e| panic!("K={}: {}", k, e));
+                assert!(live.load(Ordering::SeqCst) > 0);
+                run.stop();
+                assert_eq!(live.load(Ordering::SeqCst), 0);
+            }
+        }
+        let _ = std::fs::remove_file(&sock);
+    }
 }

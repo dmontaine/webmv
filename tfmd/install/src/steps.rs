@@ -32,13 +32,20 @@ pub fn preflight(host: &dyn Host, target: &Target) -> Vec<String> {
     if !host.is_root() {
         p.push("wmv install must be run as root (for example with sudo); it is the only time WebMV runs as root".to_string());
     }
-    match host.read("/etc/os-release") {
+    // os-release(5): /etc/os-release, and only if that cannot be read /usr/lib/os-release. /etc/debian_version is always read (an
+    // unreadable, non-UTF-8 or over-4096-byte file is None); which of them is USED is check_os's order.
+    match host.read("/etc/os-release").or_else(|_| host.read("/usr/lib/os-release")) {
         Ok(b) => {
-            if let Err(m) = check_os(&String::from_utf8_lossy(&b)) {
+            let debian_version = host.read("/etc/debian_version").ok().filter(|v| v.len() <= 4096).and_then(|v| String::from_utf8(v).ok());
+            if let Err(m) = check_os(&String::from_utf8_lossy(&b), debian_version.as_deref()) {
                 p.push(m);
             }
         }
-        Err(_) => p.push("cannot read /etc/os-release: this does not look like Ubuntu".to_string()),
+        Err(_) => p.push("cannot read /etc/os-release or /usr/lib/os-release: this does not look like Debian or Ubuntu".to_string()),
+    }
+    // sd_booted(3)'s own test: WebMV runs as a systemd service.
+    if !host.exists("/run/systemd/system") {
+        p.push("systemd is not running on this machine (/run/systemd/system is missing): WebMV runs as a systemd service".to_string());
     }
     if !host.have_tool("curl") && !host.have_tool("wget") {
         p.push("neither curl nor wget was found: one of them fetches Caddy's signing key (apt install curl)".to_string());
@@ -270,6 +277,72 @@ fn install_repository_and_caddy(host: &mut dyn Host, plan: &RepoPlan, out: &mut 
     Ok(())
 }
 
+/// What `systemd-creds has-tpm2` printed, as its trimmed lines (its exit code is ignored: Debian 13 exits 16 for `partial`).
+/// None when the command could not be run at all.
+fn tpm_lines(host: &mut dyn Host) -> Option<Vec<String>> {
+    let o = host.run("systemd-creds", &["has-tpm2"], None).ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
+}
+
+/// The sentence every stop of `install_tpm_libraries` ends with: what this run made, and the way to remove it (names table DB25a-c).
+const TPM_STOP_TAIL: &str = "This run made nothing of WebMV's but Caddy's repository and Caddy (wmv uninstall --purge removes the repository)";
+
+/// Names table DB24: from `apt-cache pkgnames libtss2-`, the one ESYS package (`libtss2-esys-` and a digit) and the one RC package
+/// (`libtss2-rc` and a digit), never a `-dev`, `-doc` or `-dbgsym` one. Not exactly one of each is None: never a guess.
+fn tpm_packages(names: &str) -> Option<(String, String)> {
+    let starts_digit = |n: &str, prefix: &str| n.strip_prefix(prefix).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    let mut esys = Vec::new();
+    let mut rc = Vec::new();
+    for n in names.lines().map(|l| l.trim()) {
+        if n.ends_with("-dev") || n.ends_with("-doc") || n.ends_with("-dbgsym") {
+            continue;
+        }
+        if starts_digit(n, "libtss2-esys-") {
+            esys.push(n.to_string());
+        } else if starts_digit(n, "libtss2-rc") {
+            rc.push(n.to_string());
+        }
+    }
+    if esys.len() == 1 && rc.len() == 1 {
+        Some((esys.remove(0), rc.remove(0)))
+    } else {
+        None
+    }
+}
+
+/// Names table DB23-DB25d. On a machine whose TPM systemd could use but for its missing libraries (`systemd-creds has-tpm2` says
+/// `+firmware` and `-libraries` and no other `-` line), installs the system's own two packages for them before the master key is
+/// sealed, so the key is bound to the TPM. Any other answer changes nothing. The three stops are returned as they are, for the caller
+/// to pass on without the general "What was done stays" sentence.
+fn install_tpm_libraries(host: &mut dyn Host, out: &mut dyn Write) -> Result<(), String> {
+    let Some(lines) = tpm_lines(host) else { return Ok(()) };
+    let has = |w: &str| lines.iter().any(|l| l == w);
+    if !has("+firmware") || !has("-libraries") || lines.iter().any(|l| l.starts_with('-') && l != "-libraries") {
+        return Ok(());
+    }
+    let names = host.run("apt-cache", &["pkgnames", "libtss2-"], None).ok().filter(|o| o.code == 0);
+    let Some((esys, rc)) = names.and_then(|o| tpm_packages(&String::from_utf8_lossy(&o.stdout))) else {
+        return Err(format!(
+            "this machine has a TPM, but its TPM libraries are not installed and WebMV could not tell which packages hold them (apt-cache pkgnames libtss2-). Install the libtss2-esys and libtss2-rc packages, then run wmv install again. {}",
+            TPM_STOP_TAIL
+        ));
+    };
+    let _ = writeln!(out, "  the TPM libraries: installing {} {} (this machine has a TPM, and systemd needs them to bind the master key to it)", esys, rc);
+    let code = host.run("apt-get", &["install", "-y", &esys, &rc], None).map(|o| o.code).unwrap_or(-1);
+    if code != 0 {
+        return Err(format!(
+            "the TPM libraries ({} {}) could not be installed (apt-get exit {}); the master key would not be bound to this machine's TPM. {}",
+            esys, rc, code, TPM_STOP_TAIL
+        ));
+    }
+    let usable = tpm_lines(host).is_some_and(|l| l.iter().any(|x| x == "+libraries") && !l.iter().any(|x| x.starts_with('-')));
+    if !usable {
+        return Err(format!("the TPM libraries were installed, but systemd still cannot use this machine's TPM (systemd-creds has-tpm2). {}", TPM_STOP_TAIL));
+    }
+    let _ = writeln!(out, "  the TPM libraries: installed");
+    Ok(())
+}
+
 /// Installs. `out` receives the progress lines (never a secret). On Err, nothing is rolled back
 /// except the Caddy edits; the message says how to start over.
 pub fn install(host: &mut dyn Host, target: &Target, admin_user: &str, out: &mut dyn Write) -> Result<Report, String> {
@@ -318,6 +391,8 @@ pub fn install_with(host: &mut dyn Host, target: &Target, admin_user: &str, adop
         // Caddy came with the package just installed; nothing of WebMV's was made yet but the repository.
         check_caddy_first(host, target)?;
     }
+    // Before the key is sealed, so it is bound to a TPM systemd could not otherwise use (DB23-DB25d: its stops carry no "stays" sentence).
+    install_tpm_libraries(host, out)?;
     let r = install_steps(host, target, admin_user, adopt.as_ref(), out);
     r.map_err(|m| format!("{}\nThe installation stopped. What was done stays; run `wmv uninstall --purge` to remove it before trying again.", m))
 }

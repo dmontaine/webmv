@@ -91,6 +91,7 @@ const NEEDS: &[(&str, Need)] = &[
     ("systemCapacity", Admin),
     ("systemUsage", Admin),
     ("systemHealth", Admin),
+    ("getSystemProfile", Admin),
     ("getSystemSettings", Admin),
     ("getSettingsRegistry", Admin),
     ("getSystemLimits", Signed),

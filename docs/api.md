@@ -1510,9 +1510,9 @@ ones, and **setting the delivered value removes the override**. A duration is al
 | Setting | Scope | Type | Delivered | Allowed | Tighter | What it is |
 |---|---|---|---|---|---|---|
 | `elevate_window_seconds` | system | seconds | `900` | 1 to 86400 | lower | How long admin mode lasts once it is entered. |
-| `password_min_length` | system | count (characters) | `12` | 12 to 64 | higher | The fewest characters a new password may have (it may not be the person's name either). |
+| `password_min_length` | system | count (characters) | `12` | 12 to 64 (8 under learning on this computer or a local network) | higher | The fewest characters a new password may have (it may not be the person's name either). |
 | `lockout_failures` | system | count (failures) | `5` | 3 to 5 | lower | Failed sign-ins in a row that lock the person out (the same count for entering admin mode). |
-| `lockout_seconds` | system | seconds | `900` | 900 to 86400 | higher | How long a lock-out lasts, after sign-in failures or admin-mode failures. |
+| `lockout_seconds` | system | seconds | `900` | 900 to 86400 (60 under learning on this computer) | higher | How long a lock-out lasts, after sign-in failures or admin-mode failures. |
 | `session_idle_seconds` | system | seconds | `900` | 1 to 604800 | lower | How long a signed-in session may be idle before it ends. |
 | `session_absolute_seconds` | system | seconds | `43200` | 1 to 2592000 | lower | The longest a session lasts, however busy it is. |
 | `http_max_body` | system | bytes | `67108864` | 1024 to 4294967296 | lower | The largest request body the server accepts. |
@@ -1575,7 +1575,25 @@ ones, and **setting the delivered value removes the override**. A duration is al
 | `time_zone` | database | time zone | `UTC` | UTC, an offset such as +02:00, or a zone name such as Europe/Paris | neither | The database's time zone: how its dates, times and schedules are read. |
 <!-- settings-table:end -->
 
-(`wmv settings table` prints exactly this table.) **Tighter** says which way narrows what WebMV allows: `lower` (a smaller number), `higher`, `off`
+**Values by profile.** Five settings differ by the security profile (`GET /system/profile`, `wmv profile show`): each profile gives a value
+the setting STARTS with and a **bound**, the loosest value the administrator may choose; an explicit value is never looser than the bound.
+Today the way of use is "not yet declared" and reads as the internet, so `learning` means the "Learning, internet" column.
+
+<!-- settings-profile-table:begin -->
+| Setting | Learning, this computer | Learning, local network | Learning, internet | Standard | Regulated |
+|---|---|---|---|---|---|
+| `elevate_window_seconds` | 3600 (bound 86400) | 900 (bound 86400) | 900 (bound 86400) | 900 (bound 86400) | 600 (bound 600) |
+| `password_min_length` | 8 (bound 8) | 8 (bound 8) | 12 (bound 12) | 12 (bound 12) | 12 (bound 12) |
+| `lockout_seconds` | 60 (bound 60) | 900 (bound 900) | 900 (bound 900) | 900 (bound 900) | 1800 (bound 1800) |
+| `session_idle_seconds` | 28800 (bound 604800) | 28800 (bound 604800) | 3600 (bound 604800) | 900 (bound 604800) | 900 (bound 900) |
+| `session_absolute_seconds` | 86400 (bound 2592000) | 86400 (bound 2592000) | 43200 (bound 2592000) | 43200 (bound 2592000) | 43200 (bound 43200) |
+<!-- settings-profile-table:end -->
+
+(`wmv settings table` prints exactly these two tables, a blank line between.) A value beyond the bound is refused (422 `settings.invalid`,
+`password_min_length may not be below 12 under standard on the internet.`); `PATCH /system/settings` with the member `null` removes the
+explicit value of one of these five so it follows the profile again (for any other setting `null` is refused); `wmv settings reset NAME` does
+the same. `GET /system/settings/registry` gives a by-profile setting's `min`, `max` and `allowed` of the CURRENT column, and
+`by_profile: {learning_this_computer, learning_local_network, learning_internet, standard, regulated}`, each `{value, bound}`. **Tighter** says which way narrows what WebMV allows: `lower` (a smaller number), `higher`, `off`
 (a switch turned off), `on`, `empty` (naming nothing: a provider or printer named opens something), `neither` (a matter of taste, not of security). A change
 the other way is a **loosening**: every switch that opens something is delivered closed, and turning it on is a deliberate, audited act of an admin in
 admin mode. The text a studio page or an audit entry shows for a value comes from the registry; nothing guesses from a key's name.
@@ -1607,7 +1625,9 @@ written). Each change is **one audit entry** with the old and the new value (`el
 wmv settings show                              every setting, its value, and the value it is delivered with
 wmv settings show NAME [--db DATABASE]
 wmv settings set NAME VALUE [--db DATABASE]    refused, changing nothing, for a misspelt name or a value out of range
-wmv settings reset NAME [--db DATABASE]        back to the delivered value
+wmv settings reset NAME [--db DATABASE]        back to the delivered value (for a setting that differs by profile: removes the explicit value, so it follows the profile)
+wmv profile show [--format json]                the security profile, who set it, and each by-profile setting's value, source and bound
+wmv profile set learning|standard [--confirm NAME]   root at the machine; a looser profile is confirmed by its name typed
 wmv settings table                             the table above
 wmv settings export [--out FILE]               the overrides of the system and of each database, as a settings/1 file
 wmv settings apply FILE [--apply]              the plan, each change called tighter or looser; with --apply it is applied
@@ -1700,7 +1720,8 @@ The table below is generated from the routing table that also serves the API and
 | `systemUsage` | `GET /api/v1/system/usage` | read | the admin role, in admin mode (elevated) | What is in use now: the heavy slots, the live sessions, the request bodies in memory, the held results and tables, and the open streams. Live figures, never stored; polling it does not renew the session's idle time. Admin mode. |
 | `systemHealth` | `GET /api/v1/system/health` | read | the admin role, in admin mode (elevated) | What needs an administrator's attention about the machine and its sizing: each item has a code, the setting it concerns, a severity, plain words and a remedy. Admin mode. |
 | `getSystemSettings` | `GET /api/v1/system/settings` | read | the admin role, in admin mode (elevated) | The system settings an admin may change, each with its value now (the registry says which there are: GET /system/settings/registry; the docs table is made from it). |
-| `patchSystemSettings` | `PATCH /api/v1/system/settings` | update | the admin role, in admin mode (elevated) | Change system settings: a name that is not a setting, a value that does not read and a value out of range are refused (422) and nothing changes; setting the delivered value removes the override; each change is one audit entry with the old and the new value. |
+| `getSystemProfile` | `GET /api/v1/system/profile` | read | the admin role, in admin mode (elevated) | The security profile, who set it and when, and each setting that differs by profile: effective value, source (set or profile), the profile's value and bound, held or not. Read-only: root sets the profile at the machine (`wmv profile set`). |
+| `patchSystemSettings` | `PATCH /api/v1/system/settings` | update | the admin role, in admin mode (elevated) | Change system settings: a bad name, a value that does not read, is out of range or beyond the profile's bound is refused (422), nothing changes; the delivered value removes the override (a by-profile setting keeps an explicit value, null removes it); each change is one audit entry. |
 | `getDbSettings` | `GET /api/v1/dbs/{db}/settings` | read | the admin role, in admin mode (elevated); the database must exist | The settings of a database, each with its value now: switches (off as delivered), the time zone, the helper's settings, the report printers. Kept in the database itself; GET /system/settings/registry says what each is. |
 | `patchDbSettings` | `PATCH /api/v1/dbs/{db}/settings` | update | the admin role, in admin mode (elevated); the database must exist | Change a database's settings; only an admin in admin mode may.  A name that is not a setting, a value that does not read and a value out of range are refused (422) and nothing changes; each change is one audit entry with the old and the new value. |
 | `getSettingsRegistry` | `GET /api/v1/system/settings/registry` | read | the admin role, in admin mode (elevated) | The registry of settings: every setting with its scope (system or database), type, allowed range, delivered value, the tighter direction, whether an audit entry shows its value, and what it means.  The studio's Settings page and the documentation table are made from it. |

@@ -406,7 +406,7 @@ fn a_record_lock_blocks_other_sessions_and_goes_when_its_session_ends() {
 
 #[test]
 fn locks_are_released_when_the_session_times_out() {
-    let env = Env::with(Opts { cfg: Box::new(|c| c.api.idle = Duration::from_millis(800)), ..Opts::default() });
+    let env = Env::with(Opts { settings: vec![("session_idle_seconds", "1")], ..Opts::default() });
     let d = dev(&env);
     mk(&d, "f", &["A"]);
     let mut b = env.client();
@@ -415,7 +415,7 @@ fn locks_are_released_when_the_session_times_out() {
     let dbh = env.server.as_ref().unwrap().api().dbs.get("main").unwrap().unwrap();
     assert_eq!(dbh.db.locks().list().len(), 1);
     // `d` keeps working (its own session is refreshed); b goes idle and its lock goes with it.
-    for _ in 0..8 {
+    for _ in 0..12 {
         std::thread::sleep(Duration::from_millis(250));
         d.get("/api/v1/dbs");
     }

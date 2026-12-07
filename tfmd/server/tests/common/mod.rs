@@ -29,11 +29,13 @@ pub struct Opts {
     pub lockout_ms: Option<u64>,
     /// The same for the admin-mode lock.
     pub elevate_lockout_ms: Option<u64>,
+    /// System settings (name, value) set BEFORE the server starts, so it starts with them (the session times are read from them).
+    pub settings: Vec<(&'static str, &'static str)>,
 }
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { cfg: Box::new(|_| {}), lockout_ms: None, elevate_lockout_ms: None }
+        Opts { cfg: Box::new(|_| {}), lockout_ms: None, elevate_lockout_ms: None, settings: Vec::new() }
     }
 }
 
@@ -86,6 +88,9 @@ impl Env {
         for name in ["admin1", "admin2"] {
             sys.set_totp(name, &secret_of(name), "test").unwrap();
             sys.set_admin_password(name, ADMIN_PW, "test").unwrap();
+        }
+        for (name, value) in &o.settings {
+            sys.set_system_setting(name, value, "test", "local").unwrap();
         }
         let sock = dir.join("s.sock");
         let mut scfg = ServerConfig::new(&dir);

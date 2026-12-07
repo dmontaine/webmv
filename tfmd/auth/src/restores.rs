@@ -543,7 +543,25 @@ impl System {
         };
         let l_set = self.system_overrides()?;
         let mut merged = r_set.clone();
+        // R9: the LIVE profile always wins; the comparison is on effective values in the live column
+        let live_profile = self.db.store().get(ks::SYS_SETTINGS, settings::PROFILE_KEY).map_err(|e| e.to_string())?;
+        let restored_profile = st.get(ks::SYS_SETTINGS, settings::PROFILE_KEY).map_err(|e| e.to_string())?;
+        let col = settings::ProfileState::decode(live_profile.as_deref()).column();
         for def in settings::defs(Scope::System) {
+            if def.is_by_profile() {
+                let (le, re) = (settings::effective(def, l_set.stored(def), col), settings::effective(def, r_set.stored(def), col));
+                if le.value != re.value && def.direction(&le.value, &re.value) == settings::Direction::Looser {
+                    set_diff.push(jx::obj(vec![("name", jx::s(def.name)), ("live", jx::s(&le.value.to_text())), ("restored", jx::s(&re.value.to_text()))]));
+                    // P1D-4: the live STORED state is copied (its explicit value, or none), never the effective value, which would pin it
+                    match l_set.stored(def) {
+                        Some(v) => merged.set(def, v),
+                        None => {
+                            merged.remove(def.name);
+                        }
+                    }
+                }
+                continue;
+            }
             let (lv, rv) = (l_set.value(def), r_set.value(def));
             if lv != rv && def.direction(&lv, &rv) == settings::Direction::Looser {
                 set_diff.push(jx::obj(vec![("name", jx::s(def.name)), ("live", jx::s(&lv.to_text())), ("restored", jx::s(&rv.to_text()))]));
@@ -555,6 +573,19 @@ impl System {
         } else {
             batch.put(ks::SYS_SETTINGS, settings::KEY, &merged.encode(Scope::System));
         }
+        // the profile record: the restored copy's is replaced by the live one (or deleted when the live has none)
+        match &live_profile {
+            Some(v) => batch.put(ks::SYS_SETTINGS, settings::PROFILE_KEY, v),
+            None => batch.delete(ks::SYS_SETTINGS, settings::PROFILE_KEY),
+        };
+        let profile_note = {
+            let (l, r) = (settings::ProfileState::decode(live_profile.as_deref()), settings::ProfileState::decode(restored_profile.as_deref()));
+            if l.name() != r.name() {
+                Some(format!("the backup was made under {}; the system stays {}", r.name(), l.name()))
+            } else {
+                None
+            }
+        };
         // the rotation records: the live ones are newer and win - a rotation's history never goes back with a restore (section 12 item 4)
         for prefix in [crate::rotation::PREFIX, crate::rekey::PREFIX, "after_theft/"] {
             let end = store::prefix_end(prefix.as_bytes());
@@ -574,7 +605,7 @@ impl System {
                 batch.put(k, &key, &v);
             }
         }
-        let diff = jx::obj(vec![
+        let mut diff_items = vec![
             ("people", Json::Arr(people)),
             ("grants", Json::Arr(grants)),
             ("tokens", Json::Arr(tokens)),
@@ -583,7 +614,11 @@ impl System {
                 "kept_live",
                 jx::obj(vec![("tokens_revoked", jx::n(tokens_revoked)), ("people_disabled", jx::n(people_disabled)), ("passwords", jx::n(passwords)), ("second_factors", jx::n(second_factors))]),
             ),
-        ]);
+        ];
+        if let Some(n) = &profile_note {
+            diff_items.push(("profile", jx::s(n)));
+        }
+        let diff = jx::obj(diff_items);
         Ok((diff, batch))
     }
 

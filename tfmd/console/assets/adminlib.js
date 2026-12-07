@@ -301,6 +301,14 @@ export function settingPlan(def, db, from, to) {
   return plan(t('admin.plan.setting.title_change', { label: def.label }), [t('admin.plan.setting.number', { label: def.label, from, to }), def.help], 'PATCH', path, { [def.key]: to }, t('admin.plan.setting.confirm_change'), null);
 }
 
+/**
+ * The plan of making a system setting that differs by profile FOLLOW the profile again (names table R6, P1D-5): it sends `null` for that
+ * one setting, which removes the explicit value.  `profileValue` is what it will read afterwards.
+ */
+export function settingResetPlan(def, from, profileValue) {
+  return plan(t('admin.plan.setting.title_reset', { label: def.label }), [t('admin.plan.setting.reset_line', { label: def.label, from, to: profileValue }), def.help], 'PATCH', '/system/settings', { [def.key]: null }, t('admin.plan.setting.confirm_reset'), null);
+}
+
 // ---- the audit viewer --------------------------------------------------------------------------------------------------
 
 /** One field of a stored record as plain words: "north", (empty), 3 values: "a", "b", "c". */

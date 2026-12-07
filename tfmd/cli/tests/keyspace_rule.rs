@@ -147,6 +147,10 @@ fn a_record_of_one_kind_put_into_a_keyspace_of_another_is_refused() {
         (ks::SYS_SETTINGS, &b"setting.elevate.window_secs"[..], &b"600"[..]),
         (ks::SYS_SETTINGS, b"settings", br#"{"tfmd":"settings/1","scope":"database","overrides":{}}"#),
         (ks::DB_SETTINGS, b"settings", br#"{"tfmd":"settings/1","scope":"system","overrides":{}}"#),
+        // the profile record belongs under its own key in SYS_SETTINGS only
+        (ks::SYS_SETTINGS, b"profile", br#"{"tfmd":"settings/1","scope":"system","overrides":{}}"#),
+        (ks::SYS_SETTINGS, b"settings", br#"{"tfmd":"profile/1","profile":"standard","set_by_uid":0,"at":1}"#),
+        (ks::DB_SETTINGS, b"profile", br#"{"tfmd":"profile/1","profile":"standard","set_by_uid":0,"at":1}"#),
         (ks::DB_SETTINGS, b"catalog.timezone", b"+02:00"),
         (ks::CATALOG_STATE, b"archive.seq", &[0, 0, 0, 0, 0, 0, 0, 7]),
         (ks::CATALOG_STATE, b"state", &[0, 0, 0, 0, 0, 0, 0, 7]),
@@ -162,6 +166,7 @@ fn a_record_of_one_kind_put_into_a_keyspace_of_another_is_refused() {
         let e = rec(space, key, value);
         assert!(e.contains("one kind of record in each keyspace"), "{}", e);
     }
+    assert!(ks::check_put(ks::SYS_SETTINGS, b"profile", br#"{"tfmd":"profile/1","profile":"standard","set_by_uid":0,"at":1}"#).is_ok(), "the profile record is taken by SYS_SETTINGS");
     // The old positional catalog row is not a file.
     assert!(ks::check_put(ks::FILES, b"orders", b"16\x1d0\x1d0\x1d0\x1d").is_err());
     // A value that is not the kind: a counter is 8 bytes; a quarantine record says what it is.

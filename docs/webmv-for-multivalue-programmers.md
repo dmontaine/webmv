@@ -1547,7 +1547,7 @@ bypasses every application's narrowing). Read more: [security.md](security.md).
 
 **In multivalue.** A password is the operating system's, or one in a file or a VOC record in plain text.
 
-**In WebMV.** Passwords are hashed with Argon2id, at least 12 characters (the setting `password_min_length`, 12 to 64). Sign-in has a second factor (an authenticator app); passkeys
+**In WebMV.** Passwords are hashed with Argon2id, at least 12 characters (the setting `password_min_length`, 12 to 64 under the standard profile; the learning profile changes only the idle sign-out time, so its bound is the same until a system can say it is used on this computer only). Sign-in has a second factor (an authenticator app); passkeys
 are not built. An API token is shown once and only a keyed hash is kept; it expires, belongs to one person and one database, and is
 never admin. A token needs two switches, both off as delivered: the person's `api` flag and the database's `api_enabled`
 (`wmv user api NAME on`, `wmv db api DB on`). Five wrong tries lock admin mode for 15 minutes as delivered (the settings `lockout_failures`, `lockout_seconds`).

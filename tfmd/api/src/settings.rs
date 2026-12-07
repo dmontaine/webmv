@@ -23,8 +23,11 @@ fn value_json(v: &Value) -> Json {
 }
 
 fn system_body(ctx: &Ctx, warnings: Vec<Json>) -> ApiResult<String> {
+    // names table R5: a by-profile setting reads its EFFECTIVE value; a damaged record gives the column's / delivered values
     let o = ctx.api.sys.system_overrides().map_err(ApiError::internal)?;
-    let mut items: Vec<(String, Json)> = settings::defs(Scope::System).map(|d| (d.name.to_string(), value_json(&o.value(d)))).collect();
+    let mut items: Vec<(String, Json)> = settings::defs(Scope::System)
+        .map(|d| (d.name.to_string(), value_json(&if d.is_by_profile() { ctx.api.sys.effective(d).value } else { o.value(d) })))
+        .collect();
     items.push(("version".to_string(), jx::s(env!("CARGO_PKG_VERSION"))));
     // an accepted change that deserves a word (L4, clarification 10): the answer carries `warnings`
     if !warnings.is_empty() {
@@ -42,7 +45,7 @@ fn db_body(ctx: &Ctx) -> ApiResult<String> {
 /// delivered value, tighter direction and the catalog code of its words.
 pub fn get_registry(ctx: &mut Ctx) -> ApiResult<Response> {
     // The registry is small and fixed: one page holds all of it (`next` is null).
-    let Json::Arr(items) = registry_items() else { unreachable!("an array") };
+    let Json::Arr(items) = registry_items(ctx.api.sys.profile_state().column()) else { unreachable!("an array") };
     Ok(paging::respond(ctx, items, None))
 }
 
@@ -65,7 +68,7 @@ pub fn get_limits(ctx: &mut Ctx) -> ApiResult<Response> {
     Ok(paging::respond(ctx, items, None))
 }
 
-fn def_json(d: &Def) -> Json {
+fn def_json(d: &Def, col: settings::Column) -> Json {
     let mut items = vec![
         ("name", jx::s(d.name)),
         ("scope", jx::s(d.scope.word())),
@@ -80,14 +83,29 @@ fn def_json(d: &Def) -> Json {
         ("allowed", jx::s(&d.allowed())),
     ];
     if let Ty::Seconds { min, max } | Ty::Count { min, max } | Ty::CountAuto { min, max } | Ty::Bytes { min, max } = d.ty {
+        // C4: a by-profile setting's min / max are the CURRENT column's (the bound on one side, the type's other end on the other)
+        let (min, max) = d.column_range(col).unwrap_or((min, max));
         items.push(("min", jx::n(min)));
         items.push(("max", jx::n(max)));
+    }
+    if d.is_by_profile() {
+        // C3 / C-3: allowed is the current column's plain range
+        let (lo, hi) = d.column_range(col).unwrap_or((0, 0));
+        items.retain(|(k, _)| *k != "allowed");
+        items.push(("allowed", jx::s(&format!("{} to {}", lo, hi))));
+        let cols: Vec<(&str, Json)> = settings::Column::ALL
+            .iter()
+            .filter_map(|c| d.column(*c).map(|cv| (c.key(), jx::obj(vec![("value", jx::n(cv.value)), ("bound", jx::n(cv.bound))]))))
+            .collect();
+        items.push(("by_profile", jx::obj(cols)));
+    } else {
+        items.push(("by_profile", Json::Null));
     }
     jx::obj(items)
 }
 
-fn registry_items() -> Json {
-    Json::Arr(settings::ALL.iter().map(def_json).collect())
+fn registry_items(col: settings::Column) -> Json {
+    Json::Arr(settings::ALL.iter().map(|d| def_json(d, col)).collect())
 }
 
 /// The new name of a setting that was renamed to end in `_seconds` (`_secs` and `_ms` are retired), when there is one.
@@ -99,12 +117,12 @@ fn renamed(name: &str) -> Option<String> {
 
 /// Reads the members of a PATCH body against the registry: Err is the first refusal, and nothing has
 /// been changed.
-fn parse_patch(ctx: &Ctx, scope: Scope) -> ApiResult<Vec<(&'static Def, Value)>> {
+fn parse_patch(ctx: &Ctx, scope: Scope) -> ApiResult<Vec<(&'static Def, Option<Value>)>> {
     let b = ctx.json_body()?;
     let Json::Obj(items) = &b else {
         return Err(ApiError::new(422, "settings.invalid", "The body is not an object of settings. Send an object of setting names and values."));
     };
-    let mut out: Vec<(&'static Def, Value)> = Vec::new();
+    let mut out: Vec<(&'static Def, Option<Value>)> = Vec::new();
     for (name, v) in items {
         if let Some(new) = renamed(name) {
             return Err(ApiError::new(422, "settings.invalid", format!("The setting {} is called {} now. Send it under that name.", name, new)).with("setting", jx::s(name)).with("use", jx::s(&new)));
@@ -113,8 +131,13 @@ fn parse_patch(ctx: &Ctx, scope: Scope) -> ApiResult<Vec<(&'static Def, Value)>>
         if out.iter().any(|(d, _)| d.name == def.name) {
             return Err(ApiError::new(422, "settings.invalid", format!("The setting {} is sent twice. Send it once.", def.name)).with("setting", jx::s(def.name)));
         }
+        // names table R6 (P1D-5): `null` removes the explicit value of a by-profile setting; for any other setting it is refused as before
+        if matches!(v, Json::Null) && scope == Scope::System && def.is_by_profile() {
+            out.push((def, None));
+            continue;
+        }
         let val = def.from_json(v).map_err(|m| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name)))?;
-        out.push((def, val));
+        out.push((def, Some(val)));
     }
     Ok(out)
 }
@@ -144,12 +167,21 @@ pub fn get_system(ctx: &mut Ctx) -> ApiResult<Response> {
     Ok(Response::new(200).json(system_body(ctx, Vec::new())?))
 }
 
+/// `GET /system/profile` (names table C3): read-only, the admin role; no PATCH, no MCP tool.
+pub fn get_profile(ctx: &mut Ctx) -> ApiResult<Response> {
+    Ok(Response::new(200).json(ctx.api.sys.profile_json().to_text()))
+}
+
 pub fn patch_system(ctx: &mut Ctx) -> ApiResult<Response> {
     let changes = parse_patch(ctx, Scope::System)?;
     let actor = actor_of(ctx.ident()?);
     let mut warnings: Vec<Json> = Vec::new();
     for (def, v) in changes {
-        let changed = ctx.api.sys.set_system_setting_value(def.name, v, &actor, &ctx.client).map_err(|m| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name)))?;
+        let bad = |m: String| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name));
+        let changed = match v {
+            Some(v) => ctx.api.sys.set_system_setting_value(def.name, v, &actor, &ctx.client).map_err(bad)?,
+            None => ctx.api.sys.reset_system_setting(def.name, &actor, &ctx.client).map_err(bad)?,
+        };
         // formats.locale changes how EVERY program formats and parses (L4, L5)
         if def.name == "formats.locale" && changed.is_some() {
             warnings.push(jx::obj(vec![
@@ -172,6 +204,7 @@ pub fn patch_db(ctx: &mut Ctx) -> ApiResult<Response> {
     let actor = actor_of(ctx.ident()?);
     let db = ctx.param("db").to_string();
     for (def, v) in changes {
+        let v = v.expect("null is taken for a system setting only");
         ctx.api.sys.set_db_setting_value(&db, def.name, v, &actor, &ctx.client).map_err(|m| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name)))?;
     }
     Ok(Response::new(200).json(db_body(ctx)?))

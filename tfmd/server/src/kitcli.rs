@@ -175,7 +175,7 @@ pub(crate) fn cred_path() -> String {
 
 /// This machine has WebMV INSTALLED: the install's own service unit is there.  Never decided from the credential, which is the very thing
 /// `key restore` exists to bring back.
-fn machine_is_installed() -> bool {
+pub(crate) fn machine_is_installed() -> bool {
     Path::new(&under_root("/etc/systemd/system/wmv.service")).exists()
 }
 

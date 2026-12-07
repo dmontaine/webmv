@@ -58,6 +58,7 @@ pub fn builtin_commands() -> Vec<(&'static str, CommandFn)> {
         ("db", crate::admin::run_db),
         ("backup", crate::backupcli::run_backup),
         ("settings", crate::admin::run_settings),
+        ("profile", crate::profilecli::run_profile),
         ("capacity", crate::admin::run_capacity),
         ("project", crate::progcli::run_project),
         ("deployment", crate::progcli::run_deployment),
@@ -70,8 +71,17 @@ fn canon(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
-pub(crate) fn set_context(dir: &Path, sys: Arc<System>, key: SecretKey) {
-    CONTEXTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(canon(dir), (sys, key));
+/// Claims `dir` for the server being started: inserts the context only if no server in this process holds it, under the one lock
+/// (DF-19 S1).  False: another server serves this directory and nothing was changed.
+pub(crate) fn claim_context(dir: &Path, sys: Arc<System>, key: SecretKey) -> bool {
+    let mut g = CONTEXTS.lock().unwrap_or_else(|e| e.into_inner());
+    match g.get_or_insert_with(HashMap::new).entry(canon(dir)) {
+        std::collections::hash_map::Entry::Occupied(_) => false,
+        std::collections::hash_map::Entry::Vacant(v) => {
+            v.insert((sys, key));
+            true
+        }
+    }
 }
 
 pub(crate) fn clear_context(dir: &Path) {

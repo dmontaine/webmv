@@ -436,7 +436,7 @@ pub(crate) fn sign_person_in(api: &Api, req: &Request, form: &[(String, String)]
         return Err(Err(page(429, "Too many sessions", "<div class=\"err\"><p>You already have the most sessions open. Sign out of one in the studio, then try again.</p></div>").header("Retry-After", "60")));
     }
     let (id, _s) = api.sessions.insert_new(ApiSession::new(&user.name, None, addr, now, Pending { change_password: false, mfa: Mfa::None, admin_password: false }));
-    Ok(Some(format!("{}={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", COOKIE, id, api.cfg.absolute.as_secs())))
+    Ok(Some(format!("{}={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={}", COOKIE, id, api.sessions.absolute_ms() / 1000)))
 }
 
 fn denied_page(why: &str) -> Response {

@@ -139,10 +139,9 @@ pub struct Registry {
     /// Sessions that ended while in admin mode (user, client), waiting to be audited.
     ended_in_admin_mode: Mutex<Vec<(String, String)>>,
     /// The idle and absolute times in milliseconds; an administrator's change of `session_idle_seconds` / `session_absolute_seconds`
-    /// is followed at once (`set_times`), the ones the server started with are the base.
+    /// is followed at once (`set_times`, which takes the two EFFECTIVE values - names table R8).
     idle_ms: AtomicU64,
     absolute_ms: AtomicU64,
-    base: (u64, u64),
 }
 
 /// The registry key of a session id or token: a hash, so a copy of the registry holds no usable id.
@@ -153,13 +152,18 @@ pub fn key_of(id: &str) -> String {
 impl Registry {
     pub fn new(idle: Duration, absolute: Duration) -> Registry {
         let (i, a) = (idle.as_millis() as u64, absolute.as_millis() as u64);
-        Registry { map: Mutex::new(HashMap::new()), ended_in_admin_mode: Mutex::new(Vec::new()), idle_ms: AtomicU64::new(i), absolute_ms: AtomicU64::new(a), base: (i, a) }
+        Registry { map: Mutex::new(HashMap::new()), ended_in_admin_mode: Mutex::new(Vec::new()), idle_ms: AtomicU64::new(i), absolute_ms: AtomicU64::new(a) }
     }
 
-    /// Follows the settings: `Some(seconds)` is what the administrator set, `None` is the delivered value (the times the server started with).
-    pub fn set_times(&self, idle_seconds: Option<u64>, absolute_seconds: Option<u64>) {
-        self.idle_ms.store(idle_seconds.map_or(self.base.0, |s| s.saturating_mul(1000)), Ordering::SeqCst);
-        self.absolute_ms.store(absolute_seconds.map_or(self.base.1, |s| s.saturating_mul(1000)), Ordering::SeqCst);
+    /// The absolute lifetime now in force, in milliseconds (the cookie's life and the reported expiry read it).
+    pub fn absolute_ms(&self) -> u64 {
+        self.absolute_ms.load(Ordering::SeqCst)
+    }
+
+    /// Follows the settings: the two EFFECTIVE values in seconds (the profile's, or the administrator's explicit one, held to the bound).
+    pub fn set_times(&self, idle_seconds: u64, absolute_seconds: u64) {
+        self.idle_ms.store(idle_seconds.saturating_mul(1000), Ordering::SeqCst);
+        self.absolute_ms.store(absolute_seconds.saturating_mul(1000), Ordering::SeqCst);
     }
 
     /// What the audit trail is owed about admin mode that nobody asked to leave: windows that ran
@@ -241,6 +245,20 @@ impl Registry {
         }
     }
 
+    /// Ends every signed-in (cookie) session and its admin mode; token sessions keep working (a profile move, names table C2, C-25).
+    /// Returns how many were ended.
+    pub fn end_cookie_sessions(&self) -> usize {
+        let victims: Vec<String> = {
+            let m = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            m.iter().filter(|(_, s)| s.token.is_none()).map(|(k, _)| k.clone()).collect()
+        };
+        let n = victims.len();
+        for k in victims {
+            self.remove_key(&k);
+        }
+        n
+    }
+
     /// Ends every other session of a user (after a password change), keeping `keep`.
     pub fn end_others(&self, user: &str, keep: &Arc<ApiSession>) {
         let victims: Vec<String> = {
@@ -297,5 +315,42 @@ impl Registry {
         let s = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
         self.remove_key(&key);
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending() -> Pending {
+        Pending { change_password: false, mfa: Mfa::None, admin_password: false }
+    }
+
+    #[test]
+    fn p1_a_profile_move_ends_the_cookie_sessions_and_keeps_the_token_sessions() {
+        let reg = Registry::new(Duration::from_secs(900), Duration::from_secs(43200));
+        let (id, _) = reg.insert_new(ApiSession::new("ann", None, "c", 1, pending()));
+        reg.insert_new(ApiSession::new("bob", None, "c", 1, pending()));
+        reg.for_token("t1", || ApiSession::new("ann", Some("t1"), "c", 1, pending()));
+        assert_eq!(reg.end_cookie_sessions(), 2, "C-25: only the signed-in sessions are counted");
+        assert!(reg.find(&id, 2).is_none());
+        let left = reg.list();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].1.token.as_deref(), Some("t1"), "the token session keeps working");
+    }
+
+    #[test]
+    fn p1_r8_a_changed_time_changes_a_live_sessions_limit_at_once() {
+        let reg = Registry::new(Duration::from_secs(900), Duration::from_secs(43200));
+        let (id, _) = reg.insert_new(ApiSession::new("ann", None, "c", 0, pending()));
+        assert!(reg.find(&id, 600_000).is_some(), "ten minutes in: inside the 15-minute idle time");
+        reg.set_times(300, 43200);
+        assert!(reg.find(&id, 900_000).is_none(), "the lowered idle time ends the session open now");
+        let (id, _) = reg.insert_new(ApiSession::new("ann", None, "c", 0, pending()));
+        assert_eq!(reg.absolute_ms(), 43_200_000);
+        reg.set_times(86400, 7200);
+        assert_eq!(reg.absolute_ms(), 7_200_000);
+        assert!(reg.find(&id, 7_000_000).is_some(), "inside the new absolute time");
+        assert!(reg.find(&id, 7_300_000).is_none(), "past the new absolute time, however idle-free");
     }
 }

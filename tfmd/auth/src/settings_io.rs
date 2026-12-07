@@ -37,7 +37,23 @@ impl System {
         let mut changes: Vec<Change> = Vec::new();
         if let Some(target) = &doc.system {
             let current = self.system_overrides().map_err(|e| vec![e])?;
+            let state = self.profile_state();
             for def in settings::defs(Scope::System) {
+                if def.is_by_profile() {
+                    // R5 / P1D-1: "did it change" compares the STORED state (explicit value or none); the line shows effective values
+                    let (cur, tgt) = (current.stored(def), target.stored(def));
+                    if let Some(v) = &tgt {
+                        // R6: every offender is listed, with its bound
+                        if let Some(m) = self.bound_refusal(def, v) {
+                            problems.push(m);
+                        }
+                    }
+                    if cur != tgt {
+                        let (old, new) = (settings::effective(def, cur, state.column()), settings::effective(def, tgt, state.column()));
+                        changes.push(Change::by_profile(def, old.value, old.set, new.value, new.set));
+                    }
+                    continue;
+                }
                 let (old, new) = (current.value(def), target.value(def));
                 if old != new {
                     if def.name == "backup_scope" {
@@ -95,15 +111,19 @@ impl System {
     /// the one commit that writes its record; a database's after the record is written).  Returns the
     /// changes made.  A refusal in the plan changes nothing.
     pub fn apply_settings(&self, doc: &Export, actor: &str, client: &str) -> Result<Vec<Change>, Vec<String>> {
-        let changes = self.plan_settings(doc)?;
         let one = |m: String| vec![m];
-        let sys: Vec<&Change> = changes.iter().filter(|c| c.scope == Scope::System).collect();
-        if !sys.is_empty() {
-            let target = doc.system.clone().unwrap_or_default();
-            let entries: Vec<journal::audit::Entry> = sys.iter().map(|c| System::event_entry(actor, client, Action::PermissionChange, Outcome::Success, c.def.name, &change_note(c).to_json().to_text())).collect();
+        // the plan is made UNDER the settings lock (names table R6): the bounds judged are the bounds in force at the write
+        let changes = {
             let _g = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.commit_sys_overrides(&target, &entries).map_err(one)?;
-        }
+            let changes = self.plan_settings(doc)?;
+            let sys: Vec<&Change> = changes.iter().filter(|c| c.scope == Scope::System).collect();
+            if !sys.is_empty() {
+                let target = doc.system.clone().unwrap_or_default();
+                let entries: Vec<journal::audit::Entry> = sys.iter().map(|c| System::event_entry(actor, client, Action::PermissionChange, Outcome::Success, c.def.name, &change_note(c).to_json().to_text())).collect();
+                self.commit_sys_overrides(&target, &entries).map_err(one)?;
+            }
+            changes
+        };
         for (name, target) in &doc.databases {
             let mine: Vec<&Change> = changes.iter().filter(|c| c.database.as_deref() == Some(name.as_str())).collect();
             if mine.is_empty() {

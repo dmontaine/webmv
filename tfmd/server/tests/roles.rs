@@ -175,18 +175,18 @@ fn admin_mode_ends_by_the_window_by_leaving_and_by_signing_out_and_each_is_audit
 
 #[test]
 fn the_idle_and_absolute_timeouts_still_end_a_session_in_admin_mode() {
-    let env = Env::with(Opts { cfg: Box::new(|c| c.api.idle = Duration::from_millis(1200)), ..Opts::default() });
+    let env = Env::with(Opts { settings: vec![("session_idle_seconds", "2")], ..Opts::default() });
     let c = signed_in(&env, "admin1");
     assert_eq!(c.elevate("admin1").status, 200);
-    std::thread::sleep(Duration::from_millis(1700));
+    std::thread::sleep(Duration::from_millis(2700));
     let r = c.get("/api/v1/system/users");
     assert_eq!((r.status, r.code()), (401, "auth.required".to_string()), "admin mode must not keep an idle session alive");
     wait_entry(&env, "admin1", "elevated: admin mode ended with the session");
 
-    let env = Env::with(Opts { cfg: Box::new(|c| c.api.absolute = Duration::from_millis(1500)), ..Opts::default() });
+    let env = Env::with(Opts { settings: vec![("session_absolute_seconds", "2")], ..Opts::default() });
     let c = signed_in(&env, "admin1");
     assert_eq!(c.elevate("admin1").status, 200);
-    for _ in 0..6 {
+    for _ in 0..8 {
         std::thread::sleep(Duration::from_millis(400));
         c.get("/api/v1/dbs");
     }

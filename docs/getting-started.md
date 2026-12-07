@@ -12,14 +12,15 @@ on this page run as an ordinary user and listen only on `127.0.0.1`. (When you d
 first admin: the installer reads `$SUDO_USER`, or take `--user NAME`; it refuses `root`. You get a one-time sign-in password; at your
 first sign-in you change it, set up an authenticator and choose a separate admin password, as in section 6.)
 
-*Caddy and its repository.* The installer does not use the `caddy` package that Ubuntu ships: Ubuntu's is an old version without
+*Caddy and its repository.* The installer does not use the `caddy` package that Debian and Ubuntu ship: theirs is an older version without
 security updates from the Caddy project. Instead it adds Caddy's own apt repository (`https://dl.cloudsmith.io/public/caddy/stable/`)
-and installs Caddy from it, so Caddy stays current with its project's security fixes. It needs `curl` (or `wget`), `gpg` and `apt`,
-and Ubuntu 26.04 or later. The repository's signing key is downloaded once and checked against a fingerprint built into WebMV,
+and installs Caddy from it, so Caddy stays current with its project's security fixes. It needs `curl` (or `wget`), `gpg` and `apt` (a fresh Debian may lack `curl` and `gpg`: `apt install curl gpg`),
+and Debian 13 or later, Ubuntu 26.04 or later, or a system based on either. On a machine with a TPM it also installs the system's TPM
+libraries. Without `sudo`, become root with `su -` and name the first admin with `--user NAME`. The repository's signing key is downloaded once and checked against a fingerprint built into WebMV,
 `65760C51 EDEA2017 CEA2CA15 155B6D79 CA56EA34`; any other key, or a file with more than one key, stops the install before anything is
 created. The key goes to `/usr/share/keyrings/caddy-stable-archive-keyring.gpg` and the source to
 `/etc/apt/sources.list.d/caddy-stable.sources`. If either file exists already with other contents, the installer stops and names it;
-it never overwrites a file it did not write. If Ubuntu's `caddy` is installed, it is upgraded to the repository's. `wmv uninstall`
+it never overwrites a file it did not write. If the system's own `caddy` is installed, it is upgraded to the repository's. `wmv uninstall`
 keeps Caddy and the repository (other sites may use them). `wmv uninstall --purge` removes the source file and the key, but only if
 the installer wrote them, and leaves the `caddy` package installed; remove it yourself with `apt remove caddy` if nothing else needs it.
 

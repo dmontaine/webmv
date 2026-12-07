@@ -160,7 +160,7 @@ fn the_record_holds_only_what_differs_and_reads_strictly() {
     o.set(def("http_max_body"), Value::Num(64 * 1024 * 1024));
     assert_eq!(o.len(), 1);
     assert_eq!(o.value(def("http_max_body")), Value::Num(64 * 1024 * 1024));
-    assert_eq!(o.value(def("elevate_window_seconds")), Value::Num(600));
+    assert_eq!(o.stored(def("elevate_window_seconds")), Some(Value::Num(600)));
     let bytes = o.encode(Scope::System);
     assert_eq!(String::from_utf8(bytes.clone()).unwrap(), r#"{"tfmd":"settings/1","scope":"system","overrides":{"elevate_window_seconds":600}}"#);
     assert_eq!(Overrides::decode(Scope::System, &bytes), Ok(o));
@@ -291,9 +291,11 @@ fn the_state_records_round_trip_and_tell_their_kinds_apart() {
 fn p0_the_three_security_settings_have_their_ranges_and_directions() {
     // (name, least, greatest, delivered, tighter, unit)
     for (name, lo, hi, dflt, tighter, unit) in [
-        ("password_min_length", 12u64, 64u64, 12u64, Tighter::Higher, "characters"),
+        // P1 (R4): a by-profile setting's range is the widest over every column; the 12-character and 900-second
+        // floors of standard are the column's bound now (R6), tested in p1.rs and in the auth crate
+        ("password_min_length", 8u64, 64u64, 12u64, Tighter::Higher, "characters"),
         ("lockout_failures", 3, 5, 5, Tighter::Lower, "failures"),
-        ("lockout_seconds", 900, 86_400, 900, Tighter::Higher, "seconds"),
+        ("lockout_seconds", 60, 86_400, 900, Tighter::Higher, "seconds"),
     ] {
         let d = def(name);
         assert_eq!(d.scope, Scope::System, "{}", name);
