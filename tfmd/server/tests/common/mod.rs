@@ -25,15 +25,15 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 pub struct Opts {
     pub cfg: Box<dyn Fn(&mut ServerConfig)>,
-    pub lockout_failures: u32,
-    pub lockout_ms: u64,
-    pub elevate_failures: u32,
-    pub elevate_lockout_ms: u64,
+    /// For a short sign-in lock (the setting's least is 15 minutes): the lock's length in milliseconds.
+    pub lockout_ms: Option<u64>,
+    /// The same for the admin-mode lock.
+    pub elevate_lockout_ms: Option<u64>,
 }
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { cfg: Box::new(|_| {}), lockout_failures: 5, lockout_ms: 15 * 60 * 1000, elevate_failures: 5, elevate_lockout_ms: 15 * 60 * 1000 }
+        Opts { cfg: Box::new(|_| {}), lockout_ms: None, elevate_lockout_ms: None }
     }
 }
 
@@ -68,7 +68,7 @@ impl Env {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let master = SecretKey::generate();
-        let cfg = auth::Config { moderate_hash: false, lockout_failures: o.lockout_failures, lockout_ms: o.lockout_ms, elevate_failures: o.elevate_failures, elevate_lockout_ms: o.elevate_lockout_ms, ..auth::Config::default() };
+        let cfg = auth::Config { moderate_hash: false, lockout_ms: o.lockout_ms, elevate_lockout_ms: o.elevate_lockout_ms, ..auth::Config::default() };
         let acfg = cfg.clone();
         let sys = System::create(&dir, &master, cfg).unwrap();
         for d in ["main", "other"] {

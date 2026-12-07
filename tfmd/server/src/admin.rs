@@ -597,24 +597,11 @@ fn forget_next(dir: &Path, source: &Source) {
     }
 }
 
-/// A generated one-time password: 20 characters from an alphabet without look-alikes.
-fn generate_password() -> String {
-    const A: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let b = crypto::random_bytes(20);
-    let mut s = String::new();
-    for (i, x) in b.iter().enumerate() {
-        if i > 0 && i % 5 == 0 {
-            s.push('-');
-        }
-        s.push(A[(*x & 31) as usize] as char);
-    }
-    s
-}
-
-/// The password the command line asks for; the bool says it was generated (to be printed once).
-fn password_from(a: &Args) -> Result<(String, bool), String> {
+/// The password the command line asks for; the bool says it was generated (to be printed once; the system makes
+/// it, at least as long as the setting `password_min_length`).
+fn password_from(a: &Args, sys: &auth::System) -> Result<(String, bool), String> {
     if a.flag("generate-password") {
-        return Ok((generate_password(), true));
+        return Ok((sys.generate_password(), true));
     }
     let line = if let Some(f) = a.opt("password-file") {
         let mut r = std::io::BufReader::new(std::fs::File::open(f).map_err(|e| format!("{}: {}", f, master::reason(&e)))?);
@@ -1442,7 +1429,7 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
                 return Err(format!("--owner names the person who answers for a service user: use it with --service. There is no owner account: give the admin role with --admin. {}", auth::ROLES));
             }
             let (sys, _) = open_system(a, true)?;
-            let (pw, generated) = password_from(a)?;
+            let (pw, generated) = password_from(a, &sys)?;
             let must_change = generated || a.flag("must-change");
             sys.add_user(name, a.opt("display").unwrap_or(""), &pw, a.flag("admin"), must_change, &actor())?;
             oslayer::outln!("created user {}{}", name, if a.flag("admin") { " with the admin role (the admin password and the second factor are set at the first sign-in)" } else { "" });
@@ -1453,7 +1440,7 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
         }
         "passwd" => {
             let (sys, _) = open_system(a, false)?;
-            let (pw, generated) = password_from(a)?;
+            let (pw, generated) = password_from(a, &sys)?;
             sys.set_password(name, &pw, generated || a.flag("must-change"), &actor())?;
             oslayer::outln!("changed the password of {}", name);
             if generated {

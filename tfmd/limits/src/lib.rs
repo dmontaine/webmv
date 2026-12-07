@@ -58,8 +58,8 @@ pub const RECORD_ID_BYTES: usize = 4096;
 pub const LIST_NAME_CHARS: usize = 128;
 /// The longest name of a user, a database or an AI provider, in characters.
 pub const ACCOUNT_NAME_CHARS: usize = 64;
-/// The shortest password, in characters.
-pub const PASSWORD_MIN_CHARS: usize = 10;
+/// The delivered shortest password, in characters (the setting `password_min_length`, 12 to 64).
+pub const PASSWORD_MIN_CHARS: usize = 12;
 /// The longest password, in bytes.
 pub const PASSWORD_MAX_BYTES: usize = 256;
 
@@ -89,11 +89,10 @@ pub const SERVICE_TOKEN_DAYS: u64 = 730;
 pub const TOKENS_PER_PERSON: usize = 100;
 /// The most signed-in sessions one person may have at once.  NEW: there was no limit.
 pub const SESSIONS_PER_PERSON: usize = 200;
-/// Failed sign-ins in a row that lock a person out, and for how long; the same for entering admin mode.
+/// The delivered failed sign-ins in a row that lock a person out, and for how long; the same for entering admin mode
+/// (the settings `lockout_failures`, 3 to 5, and `lockout_seconds`, 900 to 86400).
 pub const LOCKOUT_FAILURES: u32 = 5;
 pub const LOCKOUT_SECS: u64 = 900;
-pub const ELEVATE_FAILURES: u32 = 5;
-pub const ELEVATE_LOCKOUT_SECS: u64 = 900;
 /// Requests per minute: sign-in attempts per address, requests per signed-in person or token, requests per address,
 /// MCP requests per token, program checks per person.
 pub const SIGNIN_PER_MIN: u32 = 30;
@@ -375,7 +374,7 @@ impl Area {
             Area::Reports => "A report covers at most 200,000 records; narrow the query, or break the work into several reports.",
             Area::Mail => "Mail is for notices, not bulk: at most 100 recipients a message.",
             Area::Ai => "The helper is bounded in tokens, request size and time, so one person cannot run up the provider's bill or tie up the server.",
-            Area::People => "A person has a limited number of live sessions and tokens, and a wrong password locks the person out for 15 minutes after five tries.",
+            Area::People => "A person has a limited number of live sessions and tokens, and wrong passwords lock the person out after five tries as delivered (the setting `lockout_failures`, 3 to 5) for 15 minutes as delivered (the setting `lockout_seconds`, 15 minutes to 24 hours).",
             Area::Server => "The server refuses an oversized request before it reads it, and a flood from one address or one person is answered with 429 and a Retry-After.",
         }
     }
@@ -528,7 +527,7 @@ pub const ALL: &[Limit] = &[
     row("name.catalog_bytes", Names, "File, field, reverse and group names", "1 to 128 bytes; letters, digits and `_` only, starting with a letter or `_`; not a query keyword or a position such as F3", n(NAME_BYTES as u64), "bytes", k("catalog::model::name_problem"), "422 `catalog.invalid` (\"a name has 1 to 128 characters\"); a file name 422 `file.invalid`", Boundary("ids_and_names_at_and_past_the_limit")),
     row("name.account_chars", Names, "User, database and provider names", "1 to 64 characters: lower-case letters, digits, `_`, `-` and `.`, the first a letter or digit", n(ACCOUNT_NAME_CHARS as u64), "characters", k("settings::valid_name"), "refused (422 `user.invalid`, or the database is not found)", Boundary("account_names_and_passwords")),
     row("name.list_chars", Names, "Saved list name", "1 to 128 characters, no control character and no dot", n(LIST_NAME_CHARS as u64), "characters", k("query::saved::valid_name"), "the list is not saved (\"a list name has 1 to 128 characters\")", Boundary("ids_and_names_at_and_past_the_limit")),
-    row("name.password_min", Names, "Shortest password", "Characters, and not the user's name", n(PASSWORD_MIN_CHARS as u64), "characters", k("auth::System::check_password"), "422 `password.not_acceptable` (\"at least 10 characters\")", Boundary("account_names_and_passwords")),
+    row("name.password_min", Names, "Shortest password", "Characters, and not the user's name; a system setting (`password_min_length`, 12 to 64; it applies when a password is set, a shorter stored one still signs in)", n(PASSWORD_MIN_CHARS as u64), "characters", setting("password_min_length", 12, 64), "422 `password.not_acceptable` (\"at least 12 characters\"); creating a user answers 422 `user.invalid` with the same sentence", Boundary("account_names_and_passwords")),
     row("name.password_max", Names, "Longest password", "Bytes", n(PASSWORD_MAX_BYTES as u64), "bytes", k("auth::System::check_password"), "422 `password.not_acceptable` (\"at most 256 bytes\")", Boundary("account_names_and_passwords")),
     row("name.printer_chars", Names, "Printer display name", "1 to 64 characters, no control character, no space at either end", n(PRINTER_NAME_CHARS as u64), "characters", k("settings::valid_printer_name"), "422 `settings.invalid`", Boundary("printers_and_queues")),
     row("name.queue_chars", Names, "Print queue name", "A CUPS queue: letters, digits, `_`, `-` and `.` (not first)", n(QUEUE_NAME_CHARS as u64), "characters", k("settings::valid_queue"), "422 `settings.invalid`", Boundary("printers_and_queues")),
@@ -642,7 +641,8 @@ pub const ALL: &[Limit] = &[
     row("person.elevate_seconds", People, "Admin mode", "How long admin mode lasts once entered", n(ELEVATE_WINDOW_SECS), "seconds", setting("elevate_window_seconds", 1, 86_400), "admin mode ends; enter it again", Boundary("every_limit_that_is_a_setting_is_its_settings_range")),
     row("person.session_idle", People, "Idle session", "How long a signed-in session may sit unused", n(SESSION_IDLE_SECS), "seconds", setting("session_idle_seconds", 1, 604_800), "401 `auth.required`: sign in again", Boundary("every_limit_that_is_a_setting_is_its_settings_range")),
     row("person.session_absolute", People, "Session life", "The longest a session lasts, however busy", n(SESSION_ABSOLUTE_SECS), "seconds", setting("session_absolute_seconds", 1, 2_592_000), "401 `auth.required`: sign in again", Boundary("every_limit_that_is_a_setting_is_its_settings_range")),
-    row("person.lockout", People, "Lock-out", "Failed sign-ins in a row (5) lock the person out for 15 minutes; the same for entering admin mode", n(LOCKOUT_FAILURES as u64), "failures", k("auth::Config"), "403 `auth.locked` (or `auth.elevation_locked`) with Retry-After", CheckFn("the_defaults_in_force_are_the_registry")),
+    row("person.lockout", People, "Lock-out", "Failed sign-ins in a row (5 as delivered; the system setting `lockout_failures`, 3 to 5) lock the person out for 15 minutes as delivered (the system setting `lockout_seconds`, 900 to 86400); the same for entering admin mode", n(LOCKOUT_FAILURES as u64), "failures", setting("lockout_failures", 3, 5), "429 `auth.locked` (or `auth.elevation_locked`) with Retry-After", CheckFn("the_defaults_in_force_are_the_registry")),
+    row("person.lockout_seconds", People, "Lock-out time", "How long a lock-out lasts, after sign-in failures or admin-mode failures (one setting for both; a running lock keeps the end it was given)", n(LOCKOUT_SECS), "seconds", setting("lockout_seconds", 900, 86_400), "429 `auth.locked` (or `auth.elevation_locked`) with Retry-After: the seconds left", Boundary("every_limit_that_is_a_setting_is_its_settings_range")),
     row("person.users", People, "Users per system", "People and service users of one installation", mem("storage; each is one small record"), "", Source::Derived("no limit of WebMV's own"), "no refusal of its own", NotEnforced),
     // ---- server ----
     row("backup.keep_days", Server, "Days of backups kept", "How many days of backups are kept, with at least the minimum of verified ones", n(BACKUP_KEEP_DAYS), "days", setting("backup_keep_days", 1, 3650), "older backups are removed after the next verified backup of the database", Boundary("every_limit_that_is_a_setting_is_its_settings_range")),

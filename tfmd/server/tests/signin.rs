@@ -48,7 +48,7 @@ fn wrong_password_and_unknown_user_give_the_same_answer() {
 
 #[test]
 fn five_failures_lock_the_user_out_and_it_is_audited() {
-    let env = Env::with(Opts { lockout_ms: 1500, ..Opts::default() });
+    let env = Env::with(Opts { lockout_ms: Some(1500), ..Opts::default() });
     let mut c = env.client();
     for _ in 0..5 {
         assert_eq!(c.sign_in("user1", "wrong-password-here").status, 401);

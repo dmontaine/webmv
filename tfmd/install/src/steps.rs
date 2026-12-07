@@ -408,10 +408,11 @@ fn install_steps(host: &mut dyn Host, target: &Target, admin_user: &str, adopt: 
     let tpm = seal_key(host, &key, out)?;
 
     say(out, "3/6 the system database, the first database and the first admin");
-    let password = auth::System::generate_password();
+    let password;
     {
         let dir = host.path(DATA_DIR);
         let sys = auth::System::create(&dir, &key, auth::Config::default())?;
+        password = sys.generate_password();
         db::Database::create(&dir.join(FIRST_DATABASE), &key).map_err(|e| format!("database {}: {}", FIRST_DATABASE, e))?;
         // The person who ran the install: the admin role, and developer of the first database.
         sys.add_user(admin_user, admin_user, &password, true, true, ACTOR)?;

@@ -112,7 +112,7 @@ fn elevation_needs_the_admin_password_and_a_fresh_code_and_does_not_say_which_wa
 
 #[test]
 fn five_failed_elevations_lock_elevation_for_fifteen_minutes_apart_from_the_sign_in_lock() {
-    let env = Env::with(Opts { elevate_lockout_ms: 1500, ..Opts::default() });
+    let env = Env::with(Opts { elevate_lockout_ms: Some(1500), ..Opts::default() });
     let c = signed_in(&env, "admin1");
     for i in 1..=4 {
         let r = c.elevate_with("not-the-admin-password", &code_now("admin1"));

@@ -10,7 +10,7 @@
 use crate::err::{ApiError, ApiResult};
 use crate::{req_str, Ctx, Ident};
 use auth::jx::{self, Get};
-use auth::{Grant, ModelError, System};
+use auth::{Grant, ModelError};
 use http::Response;
 use text::json::Json;
 
@@ -87,7 +87,7 @@ pub fn create_user(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let (pw, generated) = match b.str("password") {
         Some(p) => (p.to_string(), false),
-        None => (System::generate_password(), true),
+        None => (ctx.api.sys.generate_password(), true),
     };
     let u = ctx.api.sys.add_user(name, b.str("display").unwrap_or(""), &pw, admin, generated || b.boolean("must_change").unwrap_or(false), &actor).map_err(|m| ApiError::new(422, "user.invalid", m))?;
     let mut items = vec![("user", user_json(ctx, &u))];
@@ -175,7 +175,7 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
     if b.boolean("reset_password") == Some(true) || b.str("password").is_some() {
         let (pw, generated) = match b.str("password") {
             Some(p) => (p.to_string(), false),
-            None => (System::generate_password(), true),
+            None => (sys.generate_password(), true),
         };
         sys.set_password(&name, &pw, true, &actor).map_err(fail)?;
         ctx.api.sessions.end_all(Some(&name));

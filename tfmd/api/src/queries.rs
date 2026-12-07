@@ -503,6 +503,11 @@ fn needs_admin(op: &Json) -> bool {
         "set_checked" | "drop_field" | "timezone" | "rename_id" | "set_sensitive" | "encrypt_fields" => true,
         "retype_field" => op.boolean("apply").unwrap_or(false),
         "index" => op.boolean("on") == Some(false),
+        // a change that makes a field encrypted seals what is stored, as `encrypt_fields` does (the tests of
+        // `lock_first` in the catalog): defining or altering a field with `encrypted: true`, a file made with
+        // a list of encrypted fields
+        "define_field" | "alter_field" => op.boolean("encrypted") == Some(true),
+        "create_file" => matches!(op.get("encrypted"), Some(Json::Arr(a)) if !a.is_empty()),
         _ => false,
     }
 }
@@ -531,7 +536,12 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     let _g = dbh.catalog_lock.lock().unwrap_or_else(|e| e.into_inner());
     dbh.catalog.set_same_key_max(ctx.api.sys.same_key_members());
     // Pick up files made through the file endpoints before the change looks for them.
-    dbh.catalog_state()?;
+    let before_state = dbh.catalog_state()?;
+    // `create_file` on a file that exists with no description (an adopted one) applies `sensitive` to it, as `set_sensitive`
+    // does: that needs admin mode.  On a brand-new file `sensitive` stays as it is (there is no read audit to turn off).
+    if !p.elevated && b.str("op") == Some("create_file") && matches!(b.get("sensitive"), Some(Json::Bool(_))) && b.str("file").is_some_and(|f| before_state.files.get(f).is_some_and(|m| m.def.is_none())) {
+        return Err(ApiError::denied("admin_mode", "This change needs admin mode: an administrator enters it first.").with("op", jx::s("create_file")));
+    }
     // A change that would break the LIVE deployment (a field a live form or query uses removed or
     // retyped out of its family, a group changed) is refused, with the list of what breaks.
     let guard = |before: &catalog::State, after: &catalog::State| -> Result<(), String> {

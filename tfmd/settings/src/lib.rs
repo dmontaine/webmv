@@ -577,6 +577,9 @@ const MIB: u64 = 1024 * 1024;
 /// the API, the command line, the export and the documentation have it.
 pub const ALL: &[Def] = &[
     def("elevate_window_seconds", SYS, Ty::Seconds { min: 1, max: 86_400 }, Dflt::Num(limits::ELEVATE_WINDOW_SECS), Tighter::Lower, "seconds", "", "How long admin mode lasts once it is entered."),
+    def("password_min_length", SYS, Ty::Count { min: 12, max: 64 }, Dflt::Num(limits::PASSWORD_MIN_CHARS as u64), Tighter::Higher, "characters", "", "The fewest characters a new password may have (it may not be the person's name either)."),
+    def("lockout_failures", SYS, Ty::Count { min: 3, max: 5 }, Dflt::Num(limits::LOCKOUT_FAILURES as u64), Tighter::Lower, "failures", "", "Failed sign-ins in a row that lock the person out (the same count for entering admin mode)."),
+    def("lockout_seconds", SYS, Ty::Seconds { min: 900, max: 86_400 }, Dflt::Num(limits::LOCKOUT_SECS), Tighter::Higher, "seconds", "", "How long a lock-out lasts, after sign-in failures or admin-mode failures."),
     def("session_idle_seconds", SYS, Ty::Seconds { min: 1, max: 604_800 }, Dflt::Num(limits::SESSION_IDLE_SECS), Tighter::Lower, "seconds", "", "How long a signed-in session may be idle before it ends."),
     def("session_absolute_seconds", SYS, Ty::Seconds { min: 1, max: 2_592_000 }, Dflt::Num(limits::SESSION_ABSOLUTE_SECS), Tighter::Lower, "seconds", "", "The longest a session lasts, however busy it is."),
     def("http_max_body", SYS, Ty::Bytes { min: 1024, max: 4 * 1024 * MIB }, Dflt::Num(limits::BODY_BYTES), Tighter::Lower, "bytes", "", "The largest request body the server accepts."),

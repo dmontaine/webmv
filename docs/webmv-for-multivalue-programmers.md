@@ -1547,10 +1547,10 @@ bypasses every application's narrowing). Read more: [security.md](security.md).
 
 **In multivalue.** A password is the operating system's, or one in a file or a VOC record in plain text.
 
-**In WebMV.** Passwords are hashed with Argon2id, at least 10 characters. Sign-in has a second factor (an authenticator app); passkeys
+**In WebMV.** Passwords are hashed with Argon2id, at least 12 characters (the setting `password_min_length`, 12 to 64). Sign-in has a second factor (an authenticator app); passkeys
 are not built. An API token is shown once and only a keyed hash is kept; it expires, belongs to one person and one database, and is
 never admin. A token needs two switches, both off as delivered: the person's `api` flag and the database's `api_enabled`
-(`wmv user api NAME on`, `wmv db api DB on`). Five wrong tries lock admin mode for 15 minutes.
+(`wmv user api NAME on`, `wmv db api DB on`). Five wrong tries lock admin mode for 15 minutes as delivered (the settings `lockout_failures`, `lockout_seconds`).
 
 **How to do it in WebMV.** `wmv user passwd NAME --generate-password`; `wmv token ...` makes tokens. Read more:
 [security.md](security.md).
@@ -1827,7 +1827,7 @@ shop: 24 transaction archive frame(s) authenticate, and the anchors between the 
 - **The risk.** A shared `SYSPROG` or `dba` password, no way to say who did what, and a person who left still had it.
 - **WebMV.** There is no shared admin account. Each administrator signs in as themself, with a second factor (an authenticator app). To
   administer they **enter admin mode**: a separate second password and a current code, for a window of 15 minutes. Five wrong tries lock admin
-  mode for 15 minutes. Admin mode is an audit entry from start to end. A token is never admin.
+  mode for 15 minutes as delivered (the settings `lockout_failures`, `lockout_seconds`). Admin mode is an audit entry from start to end. A token is never admin.
 - **Loosen.** The length of the window is a setting of the system (`elevate_window_seconds`), changed in admin mode.
 
 ### Closed until opened

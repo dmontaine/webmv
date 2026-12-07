@@ -183,7 +183,7 @@ The answer is `{"state","user","role","admin_password_set","elevated","expires_a
 the person holds the admin role, else `none`; `expires_at` is the end of admin mode (`null` when not in it); `csrf` is a string.
 **Every state-changing request on a session must send the `csrf` string** as the `X-CSRF-Token` header; without it: `403 auth.csrf`.
 `GET /system/session` returns the current state (and the string again); `DELETE /system/session` signs out and releases the session's
-locks. A server restart ends all sessions. Five wrong passwords lock the user for 15 minutes: `429 auth.locked` with a `Retry-After`
+locks. A server restart ends all sessions. Five wrong passwords lock the user for 15 minutes as delivered (the settings `lockout_failures` and `lockout_seconds`): `429 auth.locked` with a `Retry-After`
 header. An unknown name, a wrong password and a user an administrator locked all give the same `401 auth.invalid_credentials`.
 
 ### Admin mode (elevation)
@@ -199,7 +199,7 @@ that is in it.
 | `GET /system/session` | says whether the session is elevated, and until when (`expires_at`) |
 
 Failures: `401 auth.elevation_invalid` (a wrong admin password or code, not told apart; a code works once), `429 auth.elevation_locked`
-with `Retry-After` (five wrong tries in a row lock admin mode for 15 minutes, apart from the sign-in lock-out),
+with `Retry-After` (five wrong tries in a row lock admin mode for 15 minutes as delivered, the same settings as the sign-in lock-out, apart from its own count),
 `409 auth.admin_password_not_set`. An administration route called by someone who does not hold the admin role, or with a token, answers
 `403 permission.denied` with **`reason: "role"`**; by an admin who has not entered admin mode, with **`reason: "admin_mode"`**. Every
 entering, refusal, leaving, ending and every request in admin mode is an audit entry that names the person and says "elevated".
@@ -1510,6 +1510,9 @@ ones, and **setting the delivered value removes the override**. A duration is al
 | Setting | Scope | Type | Delivered | Allowed | Tighter | What it is |
 |---|---|---|---|---|---|---|
 | `elevate_window_seconds` | system | seconds | `900` | 1 to 86400 | lower | How long admin mode lasts once it is entered. |
+| `password_min_length` | system | count (characters) | `12` | 12 to 64 | higher | The fewest characters a new password may have (it may not be the person's name either). |
+| `lockout_failures` | system | count (failures) | `5` | 3 to 5 | lower | Failed sign-ins in a row that lock the person out (the same count for entering admin mode). |
+| `lockout_seconds` | system | seconds | `900` | 900 to 86400 | higher | How long a lock-out lasts, after sign-in failures or admin-mode failures. |
 | `session_idle_seconds` | system | seconds | `900` | 1 to 604800 | lower | How long a signed-in session may be idle before it ends. |
 | `session_absolute_seconds` | system | seconds | `43200` | 1 to 2592000 | lower | The longest a session lasts, however busy it is. |
 | `http_max_body` | system | bytes | `67108864` | 1024 to 4294967296 | lower | The largest request body the server accepts. |

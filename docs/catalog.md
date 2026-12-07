@@ -54,7 +54,14 @@ through the API (`PATCH /dbs/{db}/files/{file}` with `{"sensitive":true}`, admin
 Two catalog change operations belong to administrators in admin mode alone and are the same changes that `PATCH` makes:
 `{"op":"set_sensitive","file":"ORDERS","sensitive":true}` turns the audit of every read on (or off with `false`), and
 `{"op":"encrypt_fields","file":"ORDERS","positions":[2,5]}` encrypts the fields at those positions (at least one; once encrypted a
-field stays encrypted). Creating a file or configuring it through the API commits **at once** as its own audited catalog change;
+field stays encrypted). Three more forms need admin mode too, because each seals what is stored as `encrypt_fields` does:
+`define_field` and `alter_field` with `"encrypted": true`, and `create_file` with a non-empty `encrypted` list; and `create_file` with
+`sensitive` (true or false) on a file that exists with no description yet (an adopted one: it sets the read audit as `set_sensitive`
+does) needs it as well. A brand-new file takes `sensitive` as before. Outside admin mode the answer is `403 permission.denied` with
+`reason: "admin_mode"`; `"encrypted": false` and a field changed without `encrypted` need nothing more than before. Promoting a deployment applies the
+project's file declarations, encryption included, under the promote right (an administrator in admin mode as delivered; a developer
+when `developers_promote` is on), not under this rule. Creating a file or
+configuring it through the API commits **at once** as its own audited catalog change;
 it used to wait for the caller's API transaction, and it no longer takes part in one.
 
 ## Fields

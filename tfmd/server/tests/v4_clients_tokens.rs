@@ -336,7 +336,8 @@ fn every_gate_is_a_403_naming_the_switch_and_never_a_401() {
 
 #[test]
 fn the_automatic_lock_out_after_wrong_passwords_touches_no_app() {
-    let env = Env::with(Opts { lockout_failures: 3, ..Opts::default() });
+    let env = Env::new();
+    env.sys().set_system_setting("lockout_failures", "3", "test", "local").unwrap();
     env.api_on("dev1", "main");
     turn_on(&env);
     let (api, _, a) = app_token(&env, "dev1", "main", "api", &["read"]);

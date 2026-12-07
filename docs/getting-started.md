@@ -221,7 +221,7 @@ Open `http://127.0.0.1:8080/` in a browser.
    mode**. Press it and give the admin password and a current code from your authenticator app: the bar then shows "Admin mode" with
    the time left (15 minutes as delivered) and **Leave admin mode**. The administrator's pages - **Users**, **Settings**, the **audit
    trail**, **Tokens** for everyone - are greyed, with the reason, until you are in admin mode, and admin mode ends when the time
-   runs out, when you leave it or when you sign out. Five wrong tries lock admin mode for 15 minutes (you can still sign in).
+   runs out, when you leave it or when you sign out. Five wrong tries lock admin mode for 15 minutes as delivered (you can still sign in).
    **Settings** changes how long admin mode lasts, the limits of the server and, for each database, its switches - whether the users of
    a database may read its raw records, whether applications are served, whether API tokens may be made (each off as delivered). The page is
    made from the registry of settings, so it lists what [api.md](api.md#settings) lists. On the server the same is

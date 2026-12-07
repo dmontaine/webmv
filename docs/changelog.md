@@ -6,6 +6,18 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Three security numbers become settings, only tighter (profiles P0, 6 Dec 2026)
+
+**Changed:** old: the shortest password was 10 characters, five wrong sign-ins (or five wrong admin-mode entries) locked for 15
+minutes, all fixed in the build; new: the system settings `password_min_length` (12 to 64, delivered 12), `lockout_failures` (3 to 5,
+delivered 5) and `lockout_seconds` (900 to 86400, delivered 900) hold them, read at each use, so a new password needs 12 characters
+(a shorter stored one still signs in), a generated one-time password is at least as long as the setting, and a lock that is running keeps
+the end it was given. `wmv settings apply` of an older export marks a move to a looser value as looser, as it does for every setting.
+**Changed (admin mode):** old: a developer could make a field encrypted with `define_field` / `alter_field` (`"encrypted": true`) or
+`create_file` with an `encrypted` list, and could set `sensitive` on a file that exists with no description; new: these need admin mode, as
+`encrypt_fields` and `set_sensitive` do (`403 permission.denied`, reason `admin_mode`).
+**Fixed (documentation):** old: the limits page said a lock-out answers 403; new: it is `429 auth.locked` (or `auth.elevation_locked`).
+
 ## A server that cannot start leaves nothing behind (DF-18, 6 Dec 2026)
 
 **Fixed:** old: `wmv serve` on a port another process held, or with an unknown `--socket-group`, left its Unix socket file behind, and a

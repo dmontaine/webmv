@@ -87,14 +87,12 @@ pub const TOKENS_KS: u32 = ks::TOKENS;
 pub struct Config {
     /// Argon2id "moderate" limits (the design); false picks "interactive", for tests only.
     pub moderate_hash: bool,
-    /// Failed sign-ins in a row that lock a user out.
-    pub lockout_failures: u32,
-    /// How long the lock-out lasts, in milliseconds.
-    pub lockout_ms: u64,
-    /// Failed elevations in a row that lock elevation (apart from sign-in) for that person.
-    pub elevate_failures: u32,
-    /// How long the elevation lock lasts, in milliseconds.
-    pub elevate_lockout_ms: u64,
+    /// For tests only: the length of the sign-in lock in milliseconds, in place of the setting `lockout_seconds`
+    /// (whose least value is 15 minutes).  None - always, outside a test - reads the setting.  The failures that
+    /// lock are the setting `lockout_failures`, read at each failure.
+    pub lockout_ms: Option<u64>,
+    /// For tests only: the same for the admin-mode lock.
+    pub elevate_lockout_ms: Option<u64>,
     /// Open for repair: a stored role from before the three roles is dropped and reported
     /// (`User::retired`) instead of refusing to open. Only the commands that reassign use it.
     pub repair: bool,
@@ -104,10 +102,8 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             moderate_hash: true,
-            lockout_failures: limits::LOCKOUT_FAILURES,
-            lockout_ms: limits::LOCKOUT_SECS * 1000,
-            elevate_failures: limits::ELEVATE_FAILURES,
-            elevate_lockout_ms: limits::ELEVATE_LOCKOUT_SECS * 1000,
+            lockout_ms: None,
+            elevate_lockout_ms: None,
             repair: false,
         }
     }
@@ -441,10 +437,13 @@ impl System {
         Ok(u)
     }
 
-    /// A password the system accepts: 10 to 256 bytes, not the user's name.
-    pub fn check_password(name: &str, pw: &str) -> Result<(), String> {
-        if pw.chars().count() < limits::PASSWORD_MIN_CHARS {
-            return Err(format!("The password must have at least {} characters. Choose a longer one.", limits::PASSWORD_MIN_CHARS));
+    /// A password the system accepts: at least `password_min_length` characters (the setting, read now; 12 as
+    /// delivered), at most 256 bytes, not the user's name.  It applies when a password is set: a stored one that
+    /// is shorter still signs in.
+    pub fn check_password(&self, name: &str, pw: &str) -> Result<(), String> {
+        let least = self.system_num("password_min_length") as usize;
+        if pw.chars().count() < least {
+            return Err(format!("The password must have at least {} characters. Choose a longer one.", least));
         }
         if pw.len() > limits::PASSWORD_MAX_BYTES {
             return Err(format!("The password must have at most {} bytes. Choose a shorter one.", limits::PASSWORD_MAX_BYTES));
@@ -461,7 +460,7 @@ impl System {
         if !crate::valid_name(name) {
             return Err("A user name has 1 to 64 characters: lower-case letters, digits, _, - and . only. Choose another name.".into());
         }
-        System::check_password(name, password)?;
+        self.check_password(name, password)?;
         let _g = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.user(name)?.is_some() {
             return Err(format!("User {} exists already. Choose another name.", name));
@@ -619,7 +618,7 @@ impl System {
         if self.user(name)?.is_some_and(|u| u.service) {
             return Err(format!("{} is a service user: it has no password and never signs in. Give it a token instead.", name));
         }
-        System::check_password(name, password)?;
+        self.check_password(name, password)?;
         // The sign-in password must differ from the admin password: compared by verifying.
         if let Some(h) = self.user(name)?.and_then(|u| u.admin_hash) {
             if self.verify_password(&h, password) {
@@ -644,7 +643,7 @@ impl System {
     /// Sets the admin password of a person who holds the admin role. It is an Argon2id hash like
     /// the sign-in password, and must differ from it (compared by verifying the sign-in hash).
     pub fn set_admin_password(&self, name: &str, password: &str, actor: &str) -> Result<(), String> {
-        System::check_password(name, password)?;
+        self.check_password(name, password)?;
         let u = self.user(name)?.ok_or_else(|| format!("There is no user {}. Name an existing user.", name))?;
         if !u.admin {
             return Err(format!("{} does not hold the admin role. Give it the admin role first.", name));
@@ -909,11 +908,23 @@ impl System {
         crypto::random_bytes(20)
     }
 
-    /// A one-time password: 20 characters from an alphabet without look-alikes, in groups of five.
-    pub fn generate_password() -> String {
+    /// A one-time password that `check_password` accepts now: 20 random characters from an alphabet without
+    /// look-alikes in groups of five (dashes between), or more when the setting `password_min_length` asks for a
+    /// longer password (the dashes count toward its length).
+    pub fn generate_password(&self) -> String {
+        let least = (self.system_num("password_min_length") as usize).min(64);
+        let mut n = 20;
+        while n + (n - 1) / 5 < least {
+            n += 1;
+        }
+        System::generate_password_of(n)
+    }
+
+    /// A one-time password of `n` random characters (see `generate_password`).
+    fn generate_password_of(n: usize) -> String {
         const A: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         let mut s = String::new();
-        for (i, x) in crypto::random_bytes(20).iter().enumerate() {
+        for (i, x) in crypto::random_bytes(n).iter().enumerate() {
             if i > 0 && i % 5 == 0 {
                 s.push('-');
             }
@@ -930,11 +941,17 @@ impl System {
         let locked = {
             let _g = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut l = self.signin_state(&u.name);
+            let now = audit::now_ms();
+            // A failure during a running lock neither counts toward the next one nor moves this one's end.
+            if l.locked_until > now {
+                return;
+            }
             l.failures += 1;
-            let lock = l.failures >= self.cfg.lockout_failures;
+            // Both settings are read now, at this failure: a change counts from the next one, a lock that runs keeps its end.
+            let lock = l.failures as u64 >= self.system_num("lockout_failures");
             if lock {
                 l.failures = 0;
-                l.locked_until = audit::now_ms() + self.cfg.lockout_ms;
+                l.locked_until = now + self.cfg.lockout_ms.unwrap_or_else(|| self.system_num("lockout_seconds") * 1000);
             }
             let stored = self.put_lock_state(ks::SIGNIN_STATE, LockKind::Signin, &u.name, &l);
             if let Err(e) = stored {
@@ -957,8 +974,8 @@ impl System {
         Ok(())
     }
 
-    /// Checks name and password. Every failure is an audit entry; the fifth in a row locks the
-    /// user out for 15 minutes (settings). Not told apart: unknown user and wrong password.
+    /// Checks name and password. Every failure is an audit entry; the Nth in a row locks the
+    /// user out (as delivered the fifth, for 15 minutes: the settings `lockout_failures`, `lockout_seconds`). Not told apart: unknown user and wrong password.
     pub fn authenticate(&self, name: &str, password: &str, client: &str) -> Result<User, AuthError> {
         let internal = |e: String| AuthError::Internal(e);
         let Some(u) = self.user(name).map_err(internal)? else {
@@ -1047,11 +1064,20 @@ impl System {
     fn elev_failed(&self, name: &str, client: &str, why: &str) {
         let locked = {
             let _g = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let count = self.elev_state(name).0 + 1;
-            let locked = count >= self.cfg.elevate_failures;
-            // Stored before the audit entry is written; a failure to store fails closed (a lock).
-            let stored = if locked { self.put_elev_state(name, 0, audit::now_ms() + self.cfg.elevate_lockout_ms) } else { self.put_elev_state(name, count, 0) };
-            locked || stored.is_err()
+            let (before, until) = self.elev_state(name);
+            let now = audit::now_ms();
+            if until > now {
+                // A failure during a running lock neither counts toward the next one nor moves this one's end
+                // (it is still audited below).
+                false
+            } else {
+                let count = before + 1;
+                // Both settings are read now, at this failure: a change counts from the next one, a lock that runs keeps its end.
+                let locked = count as u64 >= self.system_num("lockout_failures");
+                // Stored before the audit entry is written; a failure to store fails closed (a lock).
+                let stored = if locked { self.put_elev_state(name, 0, now + self.cfg.elevate_lockout_ms.unwrap_or_else(|| self.system_num("lockout_seconds") * 1000)) } else { self.put_elev_state(name, count, 0) };
+                locked || stored.is_err()
+            }
         };
         let _ = self.audit_note(name, client, Action::SignIn, Outcome::Denied, name, &Note::new("elevate.refused", format!("elevated: refused ({})", why)).s("why", "wrong_credentials"));
         if locked {
@@ -1060,8 +1086,8 @@ impl System {
     }
 
     /// Checks an elevation: the admin password AND a second-factor code, from a person who holds
-    /// the admin role. Both are always checked (so the answer does not say which was wrong). Five
-    /// failures in a row lock elevation for 15 minutes, apart from the sign-in lock-out. A code
+    /// the admin role. Both are always checked (so the answer does not say which was wrong). As delivered five
+    /// failures in a row lock elevation for 15 minutes (the settings `lockout_failures`, `lockout_seconds`), apart from the sign-in lock-out. A code
     /// works once. Every refusal is an audit entry; the success is audited by the caller (the
     /// API), which owns the session. Returns the person's record.
     pub fn check_elevation(&self, name: &str, admin_password: &str, code: &str, client: &str) -> Result<User, ElevateError> {

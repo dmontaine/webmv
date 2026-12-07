@@ -286,3 +286,32 @@ fn the_state_records_round_trip_and_tell_their_kinds_apart() {
     let c = CatalogState { version: 0, index_format: None };
     assert_eq!(state::decode_catalog(&state::encode_catalog(&c)), Some(c));
 }
+
+#[test]
+fn p0_the_three_security_settings_have_their_ranges_and_directions() {
+    // (name, least, greatest, delivered, tighter, unit)
+    for (name, lo, hi, dflt, tighter, unit) in [
+        ("password_min_length", 12u64, 64u64, 12u64, Tighter::Higher, "characters"),
+        ("lockout_failures", 3, 5, 5, Tighter::Lower, "failures"),
+        ("lockout_seconds", 900, 86_400, 900, Tighter::Higher, "seconds"),
+    ] {
+        let d = def(name);
+        assert_eq!(d.scope, Scope::System, "{}", name);
+        assert_eq!((d.tighter, d.unit), (tighter, unit), "{}", name);
+        assert_eq!(d.default_value(), Value::Num(dflt), "{}", name);
+        assert!(d.parse(&lo.to_string()).is_ok() && d.parse(&(lo + 1).to_string()).is_ok(), "{}: the least end", name);
+        assert!(d.parse(&hi.to_string()).is_ok() && d.parse(&(hi - 1).to_string()).is_ok(), "{}: the greatest end", name);
+        assert!(d.parse(&(lo - 1).to_string()).is_err(), "{}: one below", name);
+        assert!(d.parse(&(hi + 1).to_string()).is_err(), "{}: one above", name);
+    }
+    assert_eq!(def("password_min_length").meaning, "The fewest characters a new password may have (it may not be the person's name either).");
+    assert_eq!(def("lockout_failures").meaning, "Failed sign-ins in a row that lock the person out (the same count for entering admin mode).");
+    assert_eq!(def("lockout_seconds").meaning, "How long a lock-out lasts, after sign-in failures or admin-mode failures.");
+    // an apply that moves one back to its delivered value is marked looser, with the name, the old and the new value
+    let c = Change::new(Scope::System, None, def("password_min_length"), Value::Num(16), Value::Num(12));
+    assert_eq!(c.line(), "password_min_length: 16 -> 12 (delivered) (looser)");
+    let c = Change::new(Scope::System, None, def("lockout_failures"), Value::Num(3), Value::Num(5));
+    assert_eq!(c.direction, Direction::Looser);
+    let c = Change::new(Scope::System, None, def("lockout_seconds"), Value::Num(1800), Value::Num(900));
+    assert_eq!(c.direction, Direction::Looser);
+}

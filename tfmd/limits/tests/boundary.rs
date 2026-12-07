@@ -36,10 +36,17 @@ fn account_names_and_passwords() {
     assert!(auth::valid_name(&"a".repeat(ACCOUNT_NAME_CHARS)));
     assert!(!auth::valid_name(&"a".repeat(ACCOUNT_NAME_CHARS + 1)));
     let pw = |n: usize| "p".repeat(n);
-    assert!(auth::System::check_password("ann", &pw(PASSWORD_MIN_CHARS)).is_ok());
-    assert!(auth::System::check_password("ann", &pw(PASSWORD_MIN_CHARS - 1)).unwrap_err().contains("at least 10"));
-    assert!(auth::System::check_password("ann", &pw(PASSWORD_MAX_BYTES)).is_ok());
-    assert!(auth::System::check_password("ann", &pw(PASSWORD_MAX_BYTES + 1)).unwrap_err().contains("at most 256"));
+    // the least length is the setting `password_min_length` (12 as delivered), read when a password is checked
+    let dir = std::env::temp_dir().join(format!("wmv-limits-pw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sys = auth::System::create(&dir, &crypto::SecretKey::generate(), auth::Config { moderate_hash: false, ..auth::Config::default() }).unwrap();
+    assert_eq!(PASSWORD_MIN_CHARS as u64, num("name.password_min"));
+    assert!(sys.check_password("ann", &pw(PASSWORD_MIN_CHARS)).is_ok());
+    assert!(sys.check_password("ann", &pw(PASSWORD_MIN_CHARS - 1)).unwrap_err().contains("at least 12"));
+    assert!(sys.check_password("ann", &pw(PASSWORD_MAX_BYTES)).is_ok());
+    assert!(sys.check_password("ann", &pw(PASSWORD_MAX_BYTES + 1)).unwrap_err().contains("at most 256"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -290,9 +297,13 @@ fn the_defaults_in_force_are_the_registry() {
     assert_eq!(v.call_depth as u64, num("run.call_depth"));
     assert_eq!(v.gosub_depth as u64, num("run.gosub_depth"));
 
+    // the lock-out is the settings' (read live): the build holds no second number, and the delivered values are the rows'
     let a = auth::Config::default();
-    assert_eq!(a.lockout_failures as u64, num("person.lockout"));
-    assert_eq!((a.lockout_ms, a.elevate_failures, a.elevate_lockout_ms), (LOCKOUT_SECS * 1000, ELEVATE_FAILURES, ELEVATE_LOCKOUT_SECS * 1000));
+    assert_eq!((a.lockout_ms, a.elevate_lockout_ms), (None, None));
+    let d = |n: &str| settings::find(n).unwrap().default_value();
+    assert_eq!(d("lockout_failures"), settings::Value::Num(num("person.lockout")));
+    assert_eq!(d("lockout_seconds"), settings::Value::Num(num("person.lockout_seconds")));
+    assert_eq!(d("password_min_length"), settings::Value::Num(num("name.password_min")));
 }
 
 #[test]
