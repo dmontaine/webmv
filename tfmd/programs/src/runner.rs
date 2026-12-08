@@ -424,7 +424,14 @@ pub fn run_within(req: RunRequest, session: txn::Session) -> (Result<RunResult, 
 }
 
 fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunResult, RunFailure> {
-    let prog = req.loaded.deployment.get(&req.program).ok_or_else(|| RunFailure::Start(format!("there is no deployed program {}", req.program)))?;
+    // (DF-27, FD27-14: a program that no longer compiles under this version says so, with the code - never source text - and not that
+    // there is no such program)
+    let Some(prog) = req.loaded.deployment.get(&req.program) else {
+        return Err(RunFailure::Start(match approve::compile_problem(&req.loaded, &req.program) {
+            Some(code) if !code.is_empty() => format!("the deployed program {} did not compile under this version of wmv ({}): check its source with `wmv basic check`", req.program, code),
+            _ => format!("there is no deployed program {}", req.program),
+        }));
+    };
     if !matches!(prog.kind, Kind::Program | Kind::Subroutine) {
         return Err(RunFailure::Start(format!("{} is a function: call it from a program", req.program)));
     }

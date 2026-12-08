@@ -919,7 +919,7 @@ resolved when the program is compiled, and assigning one is an error.
 and `SETTING` read the status.
 
 **In WebMV.** A sentence must not be built from text that came from a person. The forms are:
-`execute query 'LIST orders WHERE amount > :limit' using limit = lim` (a value goes in as a parameter), and a sentence in which only
+`execute 'LIST orders WHERE amount > :limit' using limit = lim` (a value goes in as a parameter; `execute query` and `execute command` are not built and are refused, B0147), and a sentence in which only
 **names** are computed: `execute $'LIST {fname} BY {sort_field}'`, where each `{...}` is looked up as a file or a field. `EXECUTE` of
 text built from data is an error in any code the API can reach (B0141); a `{...}` where a value goes is refused (B0256). `PERFORM` is
 not a statement. **`EXECUTE` of a sentence does not run yet** in a program run by `wmv basic run` or by the server: it stops with
@@ -947,7 +947,9 @@ happened. `ABORT` ends the program.
 `permission.*`, `value.*` ...) and never the program's own mistakes (`sys.*`), which still stop the run unless a `catch` names them.
 `throw 'shop.credit_limit', 'message'` raises your own code (it may not begin with a code WebMV raises). `abort` is removed: write `stop`
 or `throw`. `on error goto` is gone with `goto`. `@EXCEPTION` and an unquoted `catch record.missing` are removed (B0246). Bad data
-gives Invalid; bad code stops.
+gives Invalid; bad code stops. `OSWRITE`, `WRITESEQ`, `WRITESEQF` and `WRITEBLK` take `TO`, not `ON` (`oswrite value to path`: `ON` is
+refused, B0148, and `wmv basic convert` writes `TO`); a statement that lacks a part it needs, or takes a clause that could never run, is a
+compile error (B0147), never dropped.
 
 **How to do it in WebMV.** See `readwrite.bas` and `tx.bas`. A run that stops prints the code, the message and the line, and
 `wmv basic explain CODE` explains any code. Read more: [basic.md](basic.md), [book chapter 7](book/07-basic-with-data.md).

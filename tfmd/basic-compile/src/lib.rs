@@ -9,6 +9,8 @@
 
 pub mod browser;
 mod gen;
+#[cfg(test)]
+mod tests;
 
 use basic_check::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};

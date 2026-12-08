@@ -674,6 +674,13 @@ impl Registry {
             }
         }
         let l = self.load_in(&snap.as_ref(), &meta, meta.live, catalog_version, live_catalog(db).as_ref())?;
+        // DF-27 (FD27-14): one line for each program that does not compile under this version - its name and its code, never its text
+        for p in &l.problems {
+            let (name, rest) = p.split_once(": ").unwrap_or((p.as_str(), ""));
+            let code = rest.split_whitespace().next().unwrap_or("");
+            let fix = if basic_check::removed::BATCH_CODES.contains(&code) { "wmv basic convert" } else { "wmv basic check" };
+            eprintln!("wmv: the deployed program {} does not compile under this version ({}): see `{} {}`", name, code, fix, name);
+        }
         self.publish(&l);
         Ok(l)
     }

@@ -34,16 +34,41 @@ fn caller_uid() -> u32 {
     who.strip_prefix("local administration, uid ").and_then(|n| n.trim().parse().ok()).or_else(oslayer::effective_uid).unwrap_or(u32::MAX)
 }
 
-/// Inside the running service: the INSTALLED form when the credentials directory is set (the development form never has it - a service
-/// started from credentials under a renamed or packaged unit is still installed) or the install's unit is there.
-pub fn installed_in_server(unit_present: bool, credentials_directory: Option<&std::ffi::OsStr>) -> bool {
-    credentials_directory.is_some_and(|v| !v.is_empty()) || unit_present
+/// Inside a running server (DF-33, FD33-1): the INSTALLED form is THIS server's, not the machine's.  Installed when the credentials
+/// directory is set and not empty (systemd started it with its credential; the development form never has one - a service started from
+/// credentials under a renamed or packaged unit is still installed), or when the install's unit is present AND this server's data is the
+/// installation's (installed data served without the credential, as a recovery start, stays installed).  A server on its own data, on a
+/// machine that also has the service, is the development form.
+pub fn installed_in_server(credentials_directory: Option<&std::ffi::OsStr>, unit_present: bool, data_is_installed: bool) -> bool {
+    credentials_directory.is_some_and(|v| !v.is_empty()) || (unit_present && data_is_installed)
+}
+
+/// This server's form, decided once when it starts (the credentials variable, the unit, and whether `data_dir` is the installation's
+/// `/var/lib/wmv`, both canonical), the value `Admin` keeps.
+pub fn server_form_at_start(data_dir: &std::path::Path) -> bool {
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let data_is_installed = canon(data_dir) == canon(std::path::Path::new(&crate::kitcli::under_root(crate::DEFAULT_DATA_DIR)));
+    installed_in_server(std::env::var_os("CREDENTIALS_DIRECTORY").as_deref(), crate::kitcli::machine_is_installed(), data_is_installed)
+}
+
+thread_local! {
+    /// The form of the server whose administration command is running on this thread (set by `with_server_form`).
+    static SERVER_FORM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with the form its server decided at start.
+pub fn with_server_form<R>(installed: bool, f: impl FnOnce() -> R) -> R {
+    let before = SERVER_FORM.with(|c| c.replace(Some(installed)));
+    let r = f();
+    SERVER_FORM.with(|c| c.set(before));
+    r
 }
 
 /// True when the server is (or, run directly, would be) the INSTALLED form.
 fn installed(a: &Args) -> bool {
     if api::current_api().is_some() {
-        installed_in_server(crate::kitcli::machine_is_installed(), std::env::var_os("CREDENTIALS_DIRECTORY").as_deref())
+        // the form kept at the server's start; none known inside a server is read as installed (the stricter)
+        SERVER_FORM.with(|c| c.get()).unwrap_or(true)
     } else {
         crate::kitcli::installed_form_for(a.opt("key-file"))
     }
@@ -333,15 +358,18 @@ mod tests {
     }
 
     #[test]
-    fn p1_the_installed_form_is_known_by_the_credentials_directory_alone() {
+    fn df33_the_form_is_the_servers_own_credential_or_the_unit_with_the_installations_data() {
         use std::ffi::OsStr;
-        assert!(installed_in_server(false, Some(OsStr::new("/run/credentials/wmv.service"))), "a renamed unit run from credentials is installed");
-        assert!(installed_in_server(true, None), "the install's unit is there");
-        assert!(!installed_in_server(false, None), "the development form has neither");
-        assert!(!installed_in_server(false, Some(OsStr::new(""))), "an empty variable is none");
-        // and what the form decides: the service account's uid is refused, root admitted
-        assert!(!set_allowed(installed_in_server(false, Some(OsStr::new("/c"))), 998));
-        assert!(set_allowed(installed_in_server(false, Some(OsStr::new("/c"))), 0));
+        let cred = Some(OsStr::new("/run/credentials/wmv.service"));
+        assert!(installed_in_server(cred, false, false), "a credentials directory: installed, with no unit and other data");
+        assert!(!installed_in_server(None, false, false), "none, no unit: development");
+        assert!(!installed_in_server(Some(OsStr::new("")), false, false), "an empty variable is none");
+        assert!(installed_in_server(None, true, true), "the unit present and the installation's data: installed");
+        assert!(!installed_in_server(None, true, false), "the unit present and other data: development (DF-33)");
+        // and what the form decides: the service account's uid is refused, root admitted; the owner of development data admitted
+        assert!(!set_allowed(installed_in_server(cred, true, true), 998));
+        assert!(set_allowed(installed_in_server(cred, true, true), 0));
+        assert!(set_allowed(installed_in_server(None, true, false), 1000));
     }
 
     #[test]

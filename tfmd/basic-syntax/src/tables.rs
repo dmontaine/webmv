@@ -194,7 +194,7 @@ pub const VERBS: &[Verb] = &[
     v!("assert", "", "", "", "test"),
     v!("debug", "", "", "", "control"),
     v!("pdump", "", "", "", "control"),
-    v!("if", "", "c", "", "control"),
+    v!("if", "", "cn", "", "control"),
     v!("while", "do", "", "", "control"),
     v!("until", "do", "", "", "control"),
     // data and declarations

@@ -38,6 +38,7 @@ pub mod reference;
 pub mod removed;
 pub mod routines;
 pub mod safedrop;
+pub mod shapes;
 pub mod structure;
 pub mod terminal;
 

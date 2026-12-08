@@ -33,6 +33,8 @@ pub const DATE_CODE: &str = "B0261";
 pub const IS_CODE: &str = "B0262";
 pub const LEGACY_CODE: &str = "B0263";
 
+const OPEN_MESSAGE: &str = "OPEN is removed: a file is named where it is used (`x = read(orders, id)`, `write x to orders, id`, `delete orders, id`); `wmv basic convert` drops it";
+
 /// The codes this file makes (the converter's batch).
 pub const CODES: &[&str] = &[FILE_CODE, EXISTS_CODE, LOCK_CODE, DATE_CODE, IS_CODE, LEGACY_CODE];
 
@@ -233,7 +235,16 @@ pub fn check(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnostic
                 }
                 None => (None, None),
             };
-            let Some((var, var_start)) = var else { return };
+            let Some((var, var_start)) = var else {
+                // DF-27 (C17): every form of OPEN is old, with or without a file variable (`open 'orders' else stop` is not dropped silently)
+                let vsp = Span { end: s.span.start + 4, ..s.span };
+                let why = "this OPEN names no file variable: the file is named where it is read or written".to_string();
+                if parsed.errors.iter().any(|e| e.span.start == s.span.start) {
+                    return;
+                }
+                out.push(removed_diag(file, vsp, FILE_CODE, Severity::Error, OPEN_MESSAGE.to_string(), "", vec![], Some(why)));
+                return;
+            };
             let then_ok = clause(clauses, ClauseKind::Then).is_none_or(|c| c.body.iter().all(is_null));
             let else_ok = clause(clauses, ClauseKind::Else).is_none_or(|c| leaves_only(&c.body));
             let other = clauses.iter().any(|c| !matches!(c.kind, ClauseKind::Then | ClauseKind::Else));
@@ -283,7 +294,7 @@ pub fn check(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnostic
             }
             None
         })();
-        let msg = "OPEN is removed: a file is named where it is used (`x = read(orders, id)`, `write x to orders, id`, `delete orders, id`); `wmv basic convert` drops it".to_string();
+        let msg = OPEN_MESSAGE.to_string();
         let vsp = Span { end: sp.start + 4, ..sp };
         match (why, &o.name) {
             (None, Some(name)) => {
@@ -390,7 +401,15 @@ pub fn check(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnostic
                         ));
                         return;
                     }
-                    let Some(fs) = slot(verb, items) else { return };
+                    let Some(fs) = slot(verb, items) else {
+                        // DF-27 (C17): READ and READV are old in every form, with or without FROM (`read r else stop`, `read r on f, id`)
+                        let why = "this READ has no FROM with a file and an id: write `x = read(file, id)`".to_string();
+                        if parsed.errors.iter().any(|e| e.span.start == s.span.start) {
+                            return;
+                        }
+                        out.push(removed_diag(file, vsp, FILE_CODE, Severity::Error, "READ x FROM f, id is removed: write `x = read(f, id)`; `wmv basic convert` rewrites it".to_string(), "", vec![], Some(why)));
+                        return;
+                    };
                     let msg = if clauses.is_empty() {
                         "READ x FROM f, id is removed: write `x = read(f, id)`; `wmv basic convert` rewrites it".to_string()
                     } else {

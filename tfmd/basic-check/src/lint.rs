@@ -276,7 +276,7 @@ pub fn lint_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnos
                     let names_only = matches!(first, Some(Expr::Interp(parts, ..)) if !is_command && basic_syntax::sentence::holes(parts).iter().all(|h| matches!(h, basic_syntax::sentence::Hole::File | basic_syntax::sentence::Hole::Name)));
                     let literal = matches!(first, Some(Expr::Str(..))) || names_only || (is_command && matches!(first, Some(Expr::Name(..))));
                     if !literal {
-                        out.push(lint_diag(info, s.span, "B2012", "EXECUTE of text built at run time; use EXECUTE QUERY \"literal\" USING params"));
+                        out.push(lint_diag(info, s.span, "B2012", "EXECUTE of text built at run time; write the sentence in place, execute 'sentence', and pass values with USING params"));
                     }
                 }
                 "os.execute" | "openpath" | "opentemp" | "osread" | "oswrite" | "osdelete" | "deleteseq" => {

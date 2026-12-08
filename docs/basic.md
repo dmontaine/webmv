@@ -1101,7 +1101,9 @@ changed one needs trusting again, and **withdrawing a trust takes effect at the 
 
 `wmv trust --list --db DB` (`--format json` for the API's shape) lists **every** trust that is stored, not only the programs that
 compile now: a trusted program whose source the language no longer accepts (an old form, after an upgrade) is listed with
-`needs conversion: wmv basic convert NAME` (in JSON `"compiles": false` and `"problem"`, the first problem's code), and its trust is
+`needs conversion: wmv basic convert NAME` where `convert` can write the fix (B0148, the old file statements ...), or
+`needs editing: wmv basic check NAME` where only a person can (B0147: a statement missing a part) (in JSON `"compiles": false` and
+`"problem"`, the first problem's code), and its trust is
 kept as it was. It cannot run until it is converted and deployed; the trust then needs giving again, because the converted source has another
 digest.
 
@@ -1195,6 +1197,38 @@ are `x is empty` and `x is invalid` (B0262). `wmv basic convert` writes each of 
 WRITE pair becomes a `transaction`; an `open` whose file variable is used only as a file is dropped and the variable renamed to the
 file's name) and reports the rest with its reason: a lock held while the program does other work, a `locked` clause, a `write ...
 on error`, an id worked out by a call.
+
+## Every statement has its parts (B0147)
+
+A statement that lacks a part it needs, or has one item too many, is a compile error (B0147) that names the part: `oswrite x` has no
+`to` and no path, `for i = 1` has no `to`, `delete orders` has no id, `closeseq f, g` closes two files where it takes one. (Before
+WebMV had this rule such a statement compiled to nothing - or to something other than it said - and ran with status 0.) The
+operating-system and sequential-file statements take **TO** for where the value goes and **FROM** for where it comes from; they take
+no ON (B0148, which `wmv basic convert` rewrites to TO):
+
+```
+text = 'one line'
+oswrite text to 'out.txt' else stop         // value TO path
+osread back from 'out.txt' else stop        // variable FROM path
+openseq 'log.txt' append to f else stop     // path TO a file variable
+writeseq 'a line' to f                      // value TO the file variable
+readseq line from f else stop               // variable FROM the file variable
+closeseq f                                  // one file variable
+osdelete 'out.txt'                          // one path
+```
+
+`writeseqf` and `writeblk` take the same form as `writeseq`; `weofseq` and `closeseq` take one file variable, `deleteseq` one path.
+`wmv basic describe --format json` lists the shapes of every statement under `shapes` (the keyword groups, how many items each takes and
+of what kind, and whether the statement's THEN / ELSE / ON ERROR bodies run).
+
+**Clauses.** A statement whose THEN, ELSE or ON ERROR body would never run is refused at the clause (B0147), not left to do nothing:
+`select`, `sselect`, `selectv`, `formlist`, `closeseq`, `weofseq`, `close`, `call`, `throw` and the rest of the statements that cannot
+branch take no THEN or ELSE, and no ON ERROR - write a `try` ... `catch` for an error (`CLOSESEQ takes no ON ERROR: use try ... catch`).
+`if` takes THEN and ELSE (at least one), not ON ERROR; the statements that do branch (the `os...` and `...seq` ones, `read` of a
+list, `readnext`, `savelist`, `execute` ...) run their bodies. `while` and `until` are written inside a `loop`, `for` or `for each`
+(`WHILE is only allowed inside a loop`); a statement used as a loop's condition (`loop while readseq line from f do`) must be one that
+branches. `execute query` and `execute command` are not built yet and are refused (`EXECUTE QUERY is not built yet: execute
+'sentence'`).
 
 ## Formulas and `safe` functions
 

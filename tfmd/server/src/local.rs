@@ -142,11 +142,14 @@ pub struct Admin {
     api: Arc<Api>,
     data_dir: PathBuf,
     uids: Vec<u32>,
+    /// DF-33: this server's form (installed or development), decided once here at start and read by `wmv profile set`.
+    installed: bool,
 }
 
 impl Admin {
     pub fn new(api: Arc<Api>, data_dir: PathBuf, uids: Vec<u32>) -> Admin {
-        Admin { api, data_dir, uids }
+        let installed = crate::profilecli::server_form_at_start(&data_dir);
+        Admin { api, data_dir, uids, installed }
     }
 
     fn handle(&self, req: &Request) -> Response {
@@ -190,7 +193,7 @@ impl Admin {
         }
         self.api.log("info", "local administration", vec![("uid", auth::jx::n(uid as u64)), ("command", auth::jx::s(&cmd))]);
         oslayer::capture::begin(stdin, &format!("local administration, uid {}", uid));
-        let code = catch_unwind(AssertUnwindSafe(|| api::with_current_api(&self.api, || f(&args))));
+        let code = catch_unwind(AssertUnwindSafe(|| api::with_current_api(&self.api, || crate::profilecli::with_server_form(self.installed, || f(&args)))));
         let (out, err) = oslayer::capture::end();
         let code = match code {
             Ok(c) => c,

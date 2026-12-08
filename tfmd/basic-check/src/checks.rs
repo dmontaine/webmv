@@ -486,7 +486,7 @@ pub fn check_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis, opts: &Option
                     _ => false,
                 };
                 if !safe {
-                    let mut msg = String::from("EXECUTE of text built at run time is refused in an API-reachable program: use EXECUTE QUERY \"literal\" USING params, or EXECUTE COMMAND name WITH args");
+                    let mut msg = String::from("EXECUTE of text built at run time is refused in an API-reachable program: write the sentence in place, execute 'sentence', and pass values with USING params");
                     // a sentence built in a variable first is built-up text; written in place, with a name in each hole, it is not
                     if !is_command && matches!(first, Some(Expr::Name(..))) {
                         msg.push_str(". A sentence built in a variable is built-up text: put the sentence directly in execute, as execute $'LIST {fname} BY {sort_field}' (a name in each {...}), and pass values with `using name = value`");
@@ -575,6 +575,10 @@ pub fn check_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis, opts: &Option
     // the drop of an `end` before `else` never hands the `else` to the statement above it (convert-safety CS6)
     crate::safedrop::make_safe(info.src, program, &mut out);
     crate::safedrop::block_line_elses(info.src, program, &mut out);
+    // DF-27: a statement missing a part it needs (or with one too many) is refused, never dropped (B0147, B0148); a statement that
+    // already has an error of its own is left alone
+    let misfits = crate::shapes::check(info, program, a, &out);
+    out.extend(misfits);
     out.retain(|d| !(d.code == "B0111" && dotted_starts.contains(&d.start)));
     out.sort_by(|x, y| x.start.cmp(&y.start).then(x.code.cmp(y.code)));
     out

@@ -187,6 +187,23 @@ enum FileRef<'e> {
     Dynamic(&'e Expr),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test switch: the shapes table is not asked, so a test reaches the generator's own second guards (DF-27 T4).
+    pub(crate) static SKIP_SHAPES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn shapes_off() -> bool {
+    #[cfg(test)]
+    {
+        SKIP_SHAPES.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 fn groups(items: &[Item]) -> (Vec<Grp<'_>>, bool) {
     let mut out = Vec::new();
     let mut cur = Grp { kw: String::new(), args: Vec::new() };
@@ -273,6 +290,8 @@ pub(crate) struct Gen {
     /// Greater than 0 while a `where` condition is generated: a field read there keeps the field's collation (`$dot.w`), so a
     /// comparison is made as the query language makes it (a case-blind field matches ignoring case).
     in_where: u32,
+    /// True while the statement that is the condition of a WHILE / UNTIL is generated (its items may end in `do`).
+    in_cond_stmt: bool,
 }
 
 pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::Options) -> Result<crate::Program, Vec<Diagnostic>> {
@@ -324,6 +343,7 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
         assigned: std::collections::BTreeSet::new(),
         txn_blocks: Vec::new(),
         in_where: 0,
+        in_cond_stmt: false,
     };
     let body = g.expand(&single_routine_as_program(&program.body));
     g.assigned = basic_check::analysis::assigned_names(&body);
@@ -599,6 +619,13 @@ impl Gen {
     fn err(&mut self, span: ast::Span, code: &'static str, msg: impl Into<String>) {
         let e = mk(&self.file, span, code, Severity::Error, msg);
         self.errs.push(e);
+    }
+    /// DF-27 (R7): a statement that lacks a part it needs is an error in the checker's own words, never a silent return.  The checker
+    /// refuses it first (B0147), so this is the second guard, seen by `compile` only when the checker was skipped.  Always `true`: what
+    /// a `gen_file_stmt` arm answers (the statement is handled - refused).
+    fn dropped(&mut self, s: &Stmt, verb: &str) -> bool {
+        self.err(s.span, "B0147", basic_check::shapes::words_of(verb));
+        true
     }
     fn not_avail(&mut self, span: ast::Span, what: &str) {
         let c = self.konst(&format!("{} is not yet available", what));
@@ -1272,7 +1299,7 @@ impl Gen {
                     self.patch_here(e);
                 }
             }
-            "for" => self.gen_for(items, body, closer),
+            "for" => self.gen_for(s, items, body, closer),
             "begin transaction" => {
                 self.emit(Instr::TxnBegin);
                 self.gen_block(body);
@@ -1310,22 +1337,28 @@ impl Gen {
         }
     }
 
-    fn gen_for(&mut self, items: &[Item], body: &[Stmt], _closer: &[Item]) {
+    fn gen_for(&mut self, s: &Stmt, items: &[Item], body: &[Stmt], _closer: &[Item]) {
+        let verb = "for";
+        // the same table the checker reads: a header that lacks a part is refused here too, before any code is emitted
+        if let Some(m) = basic_check::shapes::for_misfit(items).filter(|_| !shapes_off()) {
+            self.err(s.span, m.code, m.message);
+            return;
+        }
         if matches!(items.first(), Some(Item::Kw(k)) if k == "each") {
             // a file, or a `where` / `by`: the loops over data (names stage 3)
             if let Some(parts) = ast::each_parts(items) {
                 if parts.filter.is_some() || !parts.keys.is_empty() || self.file_ref(parts.src).is_some() {
-                    self.gen_each_data(&parts, body);
+                    self.gen_each_data(s, &parts, body);
                     return;
                 }
             }
             let (g, _) = groups(&items[1..]);
             let var = g.first().and_then(|x| x.args.first().copied());
             let src = grp(&g, "in").and_then(|x| x.args.first().copied());
-            let (Some(var), Some(src)) = (var, src) else { return };
+            let (Some(var), Some(src)) = (var, src) else { self.dropped(s, verb); return };
             // FOR EACH key, value IN collection
             if let Some(val) = g.first().and_then(|x| x.args.get(1).copied()) {
-                let (Expr::Name(kn, _), Expr::Name(vn, _)) = (var, val) else { return };
+                let (Expr::Name(kn, _), Expr::Name(vn, _)) = (var, val) else { self.dropped(s, verb); return };
                 let tmp = self.tmp_loc();
                 self.expr(src);
                 self.emit(Instr::ForEachPairInit(tmp));
@@ -1341,6 +1374,11 @@ impl Gen {
                 for e in ctx.exit {
                     self.patch_here(e);
                 }
+                return;
+            }
+            // (refused before anything is pushed: a loop variable that is not a plain name drops the loop)
+            if !matches!(var, Expr::Name(..)) {
+                self.dropped(s, verb);
                 return;
             }
             let tmp = self.tmp_loc();
@@ -1367,7 +1405,10 @@ impl Gen {
             let top = self.pc();
             let vloc = match var {
                 Expr::Name(n, _) => self.loc(n),
-                _ => return,
+                _ => {
+                    self.dropped(s, verb);
+                    return;
+                }
             };
             let nx = self.emit(Instr::ForEachNext { var: vloc, tmp, end: 0 });
             let alias = counter.is_some();
@@ -1393,12 +1434,12 @@ impl Gen {
         }
         let (g, _) = groups(items);
         let init = g.first().and_then(|x| x.args.first().copied());
-        let Some(Expr::Binary(ast::BinOp::Eq, l, start, _)) = init else { return };
-        let Expr::Name(vn, _) = &**l else { return };
+        let Some(Expr::Binary(ast::BinOp::Eq, l, start, _)) = init else { self.dropped(s, verb); return };
+        let Expr::Name(vn, _) = &**l else { self.dropped(s, verb); return };
         let vloc = self.loc(vn);
         let limit = grp(&g, "to").and_then(|x| x.args.first().copied());
         let step = grp(&g, "step").and_then(|x| x.args.first().copied());
-        let Some(limit) = limit else { return };
+        let Some(limit) = limit else { self.dropped(s, verb); return };
         let one = Expr::Num("1".into(), Default::default());
         let step = step.unwrap_or(&one);
         self.expr(start);
@@ -1530,6 +1571,12 @@ impl Gen {
         if !matches!(verb, "equate" | "dim" | "file" | "deffun" | "precision" | "casing" | "private" | "public" | "restricted" | "end" | "heading" | "footing" | "page" | "printer" | "hush" | "como" | "setpu" | "getpu") {
             self.exec_lines.insert(s.span.line);
         }
+        // DF-27 (R7, FD27-10): the same shapes the checker reads, asked once per statement, before anything is emitted
+        let in_cond = std::mem::take(&mut self.in_cond_stmt);
+        if let Some(m) = basic_check::shapes::misfit_items(verb, items, in_cond).filter(|_| !shapes_off()) {
+            self.err(s.span, m.code, m.message);
+            return;
+        }
         let (g, colon) = groups(items);
         let cl = Self::clause_flags(clauses);
         let unsupported: &[&str] = match verb {
@@ -1601,6 +1648,8 @@ impl Gen {
                 };
                 if v {
                     self.emit(Instr::Hush);
+                } else {
+                    self.dropped(s, verb);
                 }
             }
             "heading" | "footing" => {
@@ -1620,6 +1669,8 @@ impl Gen {
                         self.expr(u);
                     }
                     self.emit(Instr::Heading { footing: verb == "footing", has_unit: unit.is_some() });
+                } else {
+                    self.dropped(s, verb);
                 }
             }
             "page" => {
@@ -1664,6 +1715,8 @@ impl Gen {
                 } else if let Some(e) = first(&g) {
                     self.expr(e);
                     self.emit(Instr::Precision);
+                } else {
+                    self.dropped(s, verb);
                 }
             }
             "stop" | "abort" => {
@@ -1695,17 +1748,21 @@ impl Gen {
                 if let Some(e) = first(&g) {
                     self.expr(e);
                     self.emit(Instr::Pop);
+                } else {
+                    self.dropped(s, verb);
                 }
             }
             "set.status" => {
                 if let Some(e) = first(&g) {
                     self.expr(e);
                     self.emit(Instr::SetStatus);
+                } else {
+                    self.dropped(s, verb);
                 }
             }
             "if" => {
                 let cond = first(&g);
-                let Some(cond) = cond else { return };
+                let Some(cond) = cond else { self.dropped(s, verb); return };
                 self.expr(cond);
                 let then = clauses.iter().find(|c| c.kind == ClauseKind::Then);
                 let els = clauses.iter().find(|c| c.kind == ClauseKind::Else);
@@ -1724,14 +1781,27 @@ impl Gen {
             }
             "while" | "until" => {
                 let until = verb == "until";
+                // DF-27 (FD27-17): outside every loop the exit jump would never be patched (the program restarted): an error
+                if self.loops.is_empty() {
+                    self.err(s.span, "B0147", format!("{} is only allowed inside a loop", verb.to_ascii_uppercase()));
+                    return;
+                }
                 if let Some(Item::Stmt(st)) = items.first() {
                     if let StmtKind::Generic { verb: iv, items: ii, clauses: ic } = &st.kind {
                         // the statement is the condition: its THEN continues, its ELSE leaves the loop
                         let mut cs: Vec<Clause> = ic.iter().filter(|c| c.kind != ClauseKind::Then && c.kind != ClauseKind::Else).cloned().collect();
                         let exit = Clause { kind: if until { ClauseKind::Then } else { ClauseKind::Else }, body: vec![self.synth_exit(s.span.line)], inline: Layout(true), closer: Layout(0) };
                         cs.push(exit);
+                        self.in_cond_stmt = true;
                         self.gen_generic(st, iv, ii, &cs);
+                        self.in_cond_stmt = false;
+                    } else {
+                        self.dropped(s, verb);
                     }
+                    return;
+                }
+                if first(&g).is_none() {
+                    self.dropped(s, verb);
                     return;
                 }
                 if let Some(c) = first(&g) {
@@ -1790,8 +1860,9 @@ impl Gen {
             }
             "add" => {
                 let g0 = g.first().map(|x| x.args.clone()).unwrap_or_default();
-                let (Some(t), Some(v)) = (g0.first().copied(), g0.get(1).copied()) else { return };
+                let (Some(t), Some(v)) = (g0.first().copied(), g0.get(1).copied()) else { self.dropped(s, verb); return };
                 if !matches!(t, Expr::Name(..) | Expr::Dot(..) | Expr::Substr(..)) {
+                    self.err(s.span, "B0173", "ADD takes a variable holding a list and a value: ADD list, value");
                     return;
                 }
                 self.expr(t);
@@ -1802,7 +1873,7 @@ impl Gen {
                 self.store_top(t);
             }
             "goto" | "gosub" => {
-                let Some(e) = first(&g) else { return };
+                let Some(e) = first(&g) else { self.dropped(s, verb); return };
                 match e {
                     Expr::Name(n, _) | Expr::Num(n, _) => {
                         let at = self.emit(if verb == "goto" { Instr::Jump(0) } else { Instr::Gosub(0) });
@@ -1845,7 +1916,7 @@ impl Gen {
                 }
             }
             "on" => {
-                let Some(sel) = first(&g) else { return };
+                let Some(sel) = first(&g) else { self.dropped(s, verb); return };
                 self.expr(sel);
                 let gosub = grp(&g, "gosub").is_some();
                 let lab = grp(&g, if gosub { "gosub" } else { "goto" });
@@ -1892,7 +1963,7 @@ impl Gen {
                     self.emit(Instr::CallSub { name, argc: 0, dynamic: false, out_mask: 0 });
                     return;
                 }
-                let Some(Expr::Call(n, args, _)) = first(&g) else { return };
+                let Some(Expr::Call(n, args, _)) = first(&g) else { self.dropped(s, verb); return };
                 let refs: Vec<&Expr> = args.iter().collect();
                 if let Some(var) = n.strip_prefix('@') {
                     let l = self.loc(var);
@@ -1924,7 +1995,7 @@ impl Gen {
                 }
             }
             "throw" => {
-                let Some(e) = first(&g) else { return };
+                let Some(e) = first(&g) else { self.dropped(s, verb); return };
                 self.expr(e);
                 let mut n = 1;
                 if let Some(d) = g.first().and_then(|x| x.args.get(1).copied()) {
@@ -1934,7 +2005,7 @@ impl Gen {
                 self.emit(Instr::Throw(n));
             }
             "assert" => {
-                let Some(e) = first(&g) else { return };
+                let Some(e) = first(&g) else { self.dropped(s, verb); return };
                 self.expr(e);
                 let has_msg = g.first().map(|x| x.args.len() > 1).unwrap_or(false);
                 if has_msg {
@@ -1971,7 +2042,7 @@ impl Gen {
                 }
             }
             "matparse" => {
-                let (Some(Expr::Name(m, _)), Some(src)) = (first(&g), grp(&g, "from").and_then(|x| x.args.first().copied())) else { return };
+                let (Some(Expr::Name(m, _)), Some(src)) = (first(&g), grp(&g, "from").and_then(|x| x.args.first().copied())) else { self.dropped(s, verb); return };
                 let ms = self.mat_slot(m);
                 self.expr(src);
                 if let Some(d) = grp(&g, "from").and_then(|x| x.args.get(1).copied()) {
@@ -1987,13 +2058,13 @@ impl Gen {
                 self.emit(Instr::MatParse(ms));
             }
             "matbuild" => {
-                let (Some(t), Some(Expr::Name(m, _))) = (first(&g), grp(&g, "from").and_then(|x| x.args.first().copied())) else { return };
+                let (Some(t), Some(Expr::Name(m, _))) = (first(&g), grp(&g, "from").and_then(|x| x.args.first().copied())) else { self.dropped(s, verb); return };
                 let ms = self.mat_slot(m);
                 self.emit(Instr::MatBuild(ms));
                 self.store_top(t);
             }
             "ins" => {
-                let (Some(x), Some(Expr::Field(base, args, _))) = (first(&g), grp(&g, "before").and_then(|b| b.args.first().copied())) else { return };
+                let (Some(x), Some(Expr::Field(base, args, _))) = (first(&g), grp(&g, "before").and_then(|b| b.args.first().copied())) else { self.dropped(s, verb); return };
                 self.expr(x);
                 self.raw_expr(base);
                 for a in args {
@@ -2003,7 +2074,7 @@ impl Gen {
                 self.store_top(base);
             }
             "del" => {
-                let Some(Expr::Field(base, args, _)) = first(&g) else { return };
+                let Some(Expr::Field(base, args, _)) = first(&g) else { self.dropped(s, verb); return };
                 self.raw_expr(base);
                 for a in args {
                     self.expr(a);
@@ -2012,7 +2083,7 @@ impl Gen {
                 self.store_top(base);
             }
             "convert" => {
-                let (Some(from), Some(to), Some(s)) = (first(&g), grp(&g, "to").and_then(|x| x.args.first().copied()), grp(&g, "in").and_then(|x| x.args.first().copied())) else { return };
+                let (Some(from), Some(to), Some(s)) = (first(&g), grp(&g, "to").and_then(|x| x.args.first().copied()), grp(&g, "in").and_then(|x| x.args.first().copied())) else { self.dropped(s, verb); return };
                 self.expr(from);
                 self.expr(to);
                 self.expr(s);
@@ -2020,7 +2091,7 @@ impl Gen {
                 self.store_top(s);
             }
             "swap" => {
-                let (Some(from), Some(to), Some(s)) = (first(&g), grp(&g, "with").and_then(|x| x.args.first().copied()), grp(&g, "in").and_then(|x| x.args.first().copied())) else { return };
+                let (Some(from), Some(to), Some(s)) = (first(&g), grp(&g, "with").and_then(|x| x.args.first().copied()), grp(&g, "in").and_then(|x| x.args.first().copied())) else { self.dropped(s, verb); return };
                 self.expr(from);
                 self.expr(to);
                 self.expr(s);
@@ -2039,10 +2110,10 @@ impl Gen {
                         return;
                     }
                 }
-                let (Some(x), Some(s)) = (first(&g), grp(&g, "from").and_then(|x| x.args.first().copied())) else { return };
-                let Expr::Name(sn, _) = s else { return };
+                let (Some(x), Some(list)) = (first(&g), grp(&g, "from").and_then(|x| x.args.first().copied())) else { self.dropped(s, verb); return };
+                let Expr::Name(sn, _) = list else { self.dropped(s, verb); return };
                 let ptr = self.var_slot(&format!("#rm_{}", sn));
-                self.expr(s);
+                self.expr(list);
                 self.emit(Instr::LoadRaw(Loc::Global(ptr)));
                 self.emit(Instr::RemoveNext);
                 self.emit(Instr::Store(Loc::Global(ptr)));
@@ -2054,7 +2125,7 @@ impl Gen {
                 self.store_top(x);
             }
             "locate" => {
-                let (Some(item), Some(arr)) = (first(&g), grp(&g, "in").and_then(|x| x.args.first().copied())) else { return };
+                let (Some(item), Some(arr)) = (first(&g), grp(&g, "in").and_then(|x| x.args.first().copied())) else { self.dropped(s, verb); return };
                 self.expr(item);
                 let (base, args): (&Expr, Vec<&Expr>) = match arr {
                     Expr::Field(b, a, _) => (b, a.iter().take(2).collect()),
@@ -2106,7 +2177,7 @@ impl Gen {
             "execute" => {
                 let kind = if grp(&g, "query").is_some() { 1 } else if grp(&g, "command").is_some() { 2 } else { 0 };
                 let cmd = g.iter().find(|x| x.kw.is_empty() || x.kw == "query" || x.kw == "command").and_then(|x| x.args.first().copied());
-                let Some(cmd) = cmd else { return };
+                let Some(cmd) = cmd else { self.dropped(s, verb); return };
                 // an interpolated sentence: each `{...}` is a name, looked up and checked when this runs (names stage 5)
                 match cmd {
                     Expr::Interp(parts, _, _) => {
@@ -2186,13 +2257,13 @@ impl Gen {
         }
     }
 
-    fn gen_file_stmt(&mut self, _s: &Stmt, verb: &str, g: &[Grp], clauses: &[Clause], cl: Clauses) -> bool {
+    fn gen_file_stmt(&mut self, s: &Stmt, verb: &str, g: &[Grp], clauses: &[Clause], cl: Clauses) -> bool {
         let first = g.first().and_then(|x| x.args.first().copied());
         match verb {
             "openseq" => {
                 let args = g.first().map(|x| x.args.clone()).unwrap_or_default();
                 let f = grp(g, "to").and_then(|x| x.args.first().copied());
-                let (Some(f), true) = (f, !args.is_empty()) else { return true };
+                let (Some(f), true) = (f, !args.is_empty()) else { return self.dropped(s, verb) };
                 if args.len() > 1 {
                     let c = self.konst("OPENSEQ of a record of a directory file (name the path in one string)");
                     self.emit(Instr::NotAvail(c));
@@ -2214,52 +2285,52 @@ impl Gen {
                 self.gen_branch(clauses);
             }
             "readseq" => {
-                let Some(target) = first else { return true };
-                let Some(from) = grp(g, "from").and_then(|x| x.args.first().copied()) else { return true };
+                let Some(target) = first else { return self.dropped(s, verb) };
+                let Some(from) = grp(g, "from").and_then(|x| x.args.first().copied()) else { return self.dropped(s, verb) };
                 self.expr(from);
                 self.emit(Instr::Os(OsOp::ReadSeq, cl));
                 self.store_top(target);
                 self.gen_branch(clauses);
             }
             "writeseq" | "writeseqf" => {
-                let Some(v) = first else { return true };
-                let Some(to) = grp(g, "to").and_then(|x| x.args.first().copied()) else { return true };
+                let Some(v) = first else { return self.dropped(s, verb) };
+                let Some(to) = grp(g, "to").and_then(|x| x.args.first().copied()) else { return self.dropped(s, verb) };
                 self.expr(v);
                 self.expr(to);
                 self.emit(Instr::Os(OsOp::WriteSeq { flush: verb == "writeseqf" }, cl));
                 self.gen_branch(clauses);
             }
             "writeblk" => {
-                let Some(v) = first else { return true };
-                let Some(to) = grp(g, "to").and_then(|x| x.args.first().copied()) else { return true };
+                let Some(v) = first else { return self.dropped(s, verb) };
+                let Some(to) = grp(g, "to").and_then(|x| x.args.first().copied()) else { return self.dropped(s, verb) };
                 self.expr(v);
                 self.expr(to);
                 self.emit(Instr::Os(OsOp::WriteBlk, cl));
                 self.gen_branch(clauses);
             }
             "weofseq" | "closeseq" => {
-                let Some(f) = first else { return true };
+                let Some(f) = first else { return self.dropped(s, verb) };
                 self.expr(f);
                 self.emit(Instr::Os(if verb == "weofseq" { OsOp::WeofSeq } else { OsOp::CloseSeq }, cl));
             }
             "osread" => {
-                let Some(target) = first else { return true };
-                let Some(from) = grp(g, "from").and_then(|x| x.args.first().copied()) else { return true };
+                let Some(target) = first else { return self.dropped(s, verb) };
+                let Some(from) = grp(g, "from").and_then(|x| x.args.first().copied()) else { return self.dropped(s, verb) };
                 self.expr(from);
                 self.emit(Instr::Os(OsOp::OsRead, cl));
                 self.store_top(target);
                 self.gen_branch(clauses);
             }
             "oswrite" => {
-                let Some(v) = first else { return true };
-                let Some(to) = grp(g, "to").and_then(|x| x.args.first().copied()) else { return true };
+                let Some(v) = first else { return self.dropped(s, verb) };
+                let Some(to) = grp(g, "to").and_then(|x| x.args.first().copied()) else { return self.dropped(s, verb) };
                 self.expr(v);
                 self.expr(to);
                 self.emit(Instr::Os(OsOp::OsWrite, cl));
                 self.gen_branch(clauses);
             }
             "osdelete" | "deleteseq" => {
-                let Some(p) = first else { return true };
+                let Some(p) = first else { return self.dropped(s, verb) };
                 self.expr(p);
                 self.emit(Instr::Os(OsOp::OsDelete, cl));
                 self.gen_branch(clauses);
@@ -2267,7 +2338,7 @@ impl Gen {
             "open" => {
                 let name = g.first().map(|x| x.args.clone()).unwrap_or_default();
                 let f = grp(g, "to").and_then(|x| x.args.first().copied());
-                let (Some(f), true) = (f, !name.is_empty()) else { return true };
+                let (Some(f), true) = (f, !name.is_empty()) else { return self.dropped(s, verb) };
                 if name.len() > 1 {
                     let c = self.konst("opening a dictionary");
                     self.emit(Instr::NotAvail(c));
@@ -2287,17 +2358,18 @@ impl Gen {
             "read" | "readl" | "readu" | "readv" | "readvl" | "readvu" | "matread" | "matreadl" | "matreadu" => {
                 let field = verb.starts_with("readv");
                 let lock = if verb.ends_with('l') { 1 } else if verb.ends_with('u') { 2 } else { 0 };
-                let Some(target) = first else { return true };
-                let Some(from) = grp(g, "from") else { return true };
+                let Some(target) = first else { return self.dropped(s, verb) };
+                let Some(from) = grp(g, "from") else { return self.dropped(s, verb) };
+                // refused BEFORE any operand is pushed (DF-27: this guard used to give up with the file's operand already on the stack)
+                if from.args.len() < 2 {
+                    return self.dropped(s, verb);
+                }
                 for (k, a) in from.args.iter().enumerate() {
                     if k == 0 {
                         self.file_operand(a);
                     } else {
                         self.expr(a);
                     }
-                }
-                if from.args.len() < 2 {
-                    return true;
                 }
                 self.emit(Instr::File(FileOp::Read { lock, field }, cl));
                 if verb.starts_with("mat") {
@@ -2313,7 +2385,7 @@ impl Gen {
             "write" | "writeu" | "writev" | "writevu" | "matwrite" | "matwriteu" => {
                 let field = verb.starts_with("writev");
                 let keep = verb.ends_with('u');
-                let Some(v) = first else { return true };
+                let Some(v) = first else { return self.dropped(s, verb) };
                 // `write order` and `write order to 'ID'`: a record value (names stage 2); `write x to f, id` is the old form
                 if verb == "write" && grp(g, "on").is_none() && grp(g, "to").map(|t| t.args.len()).unwrap_or(0) <= 1 {
                     let to = grp(g, "to").and_then(|t| t.args.first().copied());
@@ -2329,7 +2401,7 @@ impl Gen {
                     }
                     return true;
                 }
-                let Some(to) = grp(g, "to").or_else(|| grp(g, "on")) else { return true };
+                let Some(to) = grp(g, "to").or_else(|| grp(g, "on")) else { return self.dropped(s, verb) };
                 if verb.starts_with("mat") {
                     if let Expr::Name(m, _) = v {
                         let ms = self.mat_slot(m);
@@ -2357,7 +2429,8 @@ impl Gen {
                 self.gen_branch(clauses);
             }
             "delete" | "deleteu" => {
-                let Some(a) = g.first() else { return true };
+                // (`groups` always gives the first group: the old guard here could never fire)
+                let a = &g[0];
                 // `delete orders, id`: the file is named, not opened
                 if let (Some(fr), 2) = (a.args.first().and_then(|e| self.file_ref(e)), a.args.len()) {
                     self.push_file_ref(&fr);
@@ -2376,11 +2449,10 @@ impl Gen {
                 self.gen_branch(clauses);
             }
             "clearfile" => {
-                if let Some(f) = first {
-                    self.file_operand(f);
-                    self.emit(Instr::File(FileOp::ClearFile, cl));
-                    self.gen_branch(clauses);
-                }
+                let Some(f) = first else { return self.dropped(s, verb) };
+                self.file_operand(f);
+                self.emit(Instr::File(FileOp::ClearFile, cl));
+                self.gen_branch(clauses);
             }
             "recordlockl" | "recordlocku" => {
                 for (k, a) in g.first().map(|x| x.args.clone()).unwrap_or_default().into_iter().enumerate() {
@@ -2394,11 +2466,10 @@ impl Gen {
                 self.gen_branch(clauses);
             }
             "filelock" | "fileunlock" => {
-                if let Some(f) = first {
-                    self.file_operand(f);
-                    self.emit(Instr::File(if verb == "filelock" { FileOp::FileLock } else { FileOp::FileUnlock }, cl));
-                    self.gen_branch(clauses);
-                }
+                let Some(f) = first else { return self.dropped(s, verb) };
+                self.file_operand(f);
+                self.emit(Instr::File(if verb == "filelock" { FileOp::FileLock } else { FileOp::FileUnlock }, cl));
+                self.gen_branch(clauses);
             }
             "release" => {
                 let args = g.first().map(|x| x.args.clone()).unwrap_or_default();
@@ -2420,10 +2491,14 @@ impl Gen {
                 self.gen_branch(clauses);
             }
             "select" | "sselect" | "selectv" => {
-                let Some(f) = first else { return true };
-                self.file_operand(f);
+                let Some(f) = first else { return self.dropped(s, verb) };
                 let to = grp(g, "to").and_then(|x| x.args.first().copied());
                 let to_var = verb == "selectv";
+                // (SELECTV with no TO left the list on the stack unstored: refused before anything is pushed)
+                if to_var && to.is_none() {
+                    return self.dropped(s, verb);
+                }
+                self.file_operand(f);
                 let has_n = !to_var && to.is_some();
                 if has_n {
                     self.expr(to.unwrap());
@@ -2437,7 +2512,7 @@ impl Gen {
             }
             "readnext" => {
                 let ids = g.first().map(|x| x.args.clone()).unwrap_or_default();
-                let Some(idt) = ids.first().copied() else { return true };
+                let Some(idt) = ids.first().copied() else { return self.dropped(s, verb) };
                 let from = grp(g, "from").and_then(|x| x.args.first().copied());
                 let mode = match from {
                     None => 0,
@@ -2463,7 +2538,7 @@ impl Gen {
                 self.gen_branch(clauses);
             }
             "readlist" => {
-                let Some(t) = first else { return true };
+                let Some(t) = first else { return self.dropped(s, verb) };
                 let from = grp(g, "from").and_then(|x| x.args.first().copied());
                 if let Some(f) = from {
                     self.expr(f);
@@ -2473,10 +2548,13 @@ impl Gen {
                 self.gen_branch(clauses);
             }
             "formlist" | "formlistv" => {
-                let Some(a) = first else { return true };
-                self.expr(a);
+                let Some(a) = first else { return self.dropped(s, verb) };
                 let to = grp(g, "to").and_then(|x| x.args.first().copied());
                 let to_var = verb == "formlistv";
+                if to_var && to.is_none() {
+                    return self.dropped(s, verb);
+                }
+                self.expr(a);
                 if let (Some(t), false) = (to, to_var) {
                     self.expr(t);
                 }
@@ -2493,7 +2571,7 @@ impl Gen {
                 self.emit(Instr::File(FileOp::ClearSelect { all, has_n: first.is_some() }, cl));
             }
             "savelist" | "getlist" | "deletelist" => {
-                let Some(n) = first else { return true };
+                let Some(n) = first else { return self.dropped(s, verb) };
                 self.expr(n);
                 let to = grp(g, "to").and_then(|x| x.args.first().copied());
                 if let (Some(t), "getlist") = (to, verb) {

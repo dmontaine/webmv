@@ -614,7 +614,8 @@ as the server's own user, so the server confines it before it does anything:
 
 **Where a refusal is recorded.** The filter logs each refused call in the kernel's audit log. With `auditd` running that is a record
 of type `SECCOMP` in the audit log. Without it (Debian's default) it is a kernel-log line `audit: type=1326 ... syscall=N ...
-code=0x50001`, which you read with `journalctl -k` (it does not contain the word "seccomp"). With `audit=0` on the kernel command
+code=0x50000`, which you read with `journalctl -k` (it does not contain the word "seccomp"). The kernel logs the action the filter took,
+not the error number the program is given, so every refused call shows the same `code=0x50000`. With `audit=0` on the kernel command
 line there is no record. The server's own audit trail records the helper's death by the filter (`os.helper.killed`), not each refused call.
 
 **What it does not do.** Below Landlock ABI 6 (a kernel older than 6.12; a Debian 13 container on an older host is the realistic case)

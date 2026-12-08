@@ -134,7 +134,10 @@ pub fn listing(loaded: &Loaded, trusts: &[Approval], json: bool) -> String {
     }
     for (a, problem) in uncompiled(loaded, trusts) {
         let state = match &problem {
-            Some(_) => format!("needs conversion: wmv basic convert {}", a.name),
+            // (DF-27, FD27-14: `convert` writes only the codes of its batch, B0148 among them; a statement that lacks a part, B0147,
+            // needs a person: sending the administrator to `convert` for it would be a circle)
+            Some(code) if basic_check::removed::BATCH_CODES.contains(&code.as_str()) || code.is_empty() => format!("needs conversion: wmv basic convert {}", a.name),
+            Some(_) => format!("needs editing: wmv basic check {}", a.name),
             None => "not deployed".to_string(),
         };
         text.push_str(&format!("{}\t-\t-\t{}\t{}\n", a.name, a.digest, state));

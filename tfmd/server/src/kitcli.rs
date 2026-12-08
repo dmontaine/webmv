@@ -211,7 +211,10 @@ pub(crate) fn installed_form(a: &Args) -> bool {
 }
 
 /// `installed_form` from the `--key-file` option alone (what `resolve_master` has): no key file named, none in the environment, no
-/// credentials directory (the service itself), and the install's unit is there.
+/// credentials directory (the service itself), and the install's unit is there.  Run directly (no server) this is right as it is
+/// (DF-33, D2): on a machine with the unit, a non-root caller naming no key is refused "sealed for root" by `installed_master()` /
+/// `resolve_installed(false)`, and naming a key makes it the development form.  (Known residual, DF-35: any `--key-file` reads
+/// installed data as the development form on this path.)  Inside a server the form is the server's own (`profilecli::installed_in_server`).
 pub(crate) fn installed_form_for(key_file: Option<&str>) -> bool {
     key_file.is_none() && text::wmvenv::var_os(db::master::ENV_KEY_FILE).is_none_or(|v| v.is_empty()) && std::env::var_os("CREDENTIALS_DIRECTORY").is_none_or(|v| v.is_empty()) && machine_is_installed()
 }

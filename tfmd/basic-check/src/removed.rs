@@ -39,6 +39,8 @@ pub const BATCH_CODES: &[&str] = &[
     "B0236", "B0238",
     // W0: terminal input and screens have no rewrite; each use is listed for a person (kind `terminal`)
     "B0276",
+    // DF-27: ON in an OS or sequential write is written TO (B0147, a missing part, has no rewrite: a person says what is meant)
+    "B0148",
 ];
 
 pub(crate) fn removed_diag(file: &str, span: Span, code: &'static str, severity: Severity, msg: String, desc: &str, edits: impl Into<std::sync::Arc<[Edit]>>, why: Option<String>) -> Diagnostic {

@@ -28,6 +28,8 @@ pub fn describe_json() -> J {
                 ("needs_then_or_else", J::Bool(v.needs_clause())),
                 ("removed", J::Bool(status == "removed")),
                 ("assigns", J::Arr(v.targets.split(' ').filter(|k| !k.is_empty()).map(J::s).collect())),
+                // DF-27: the shapes the statement may take (groups, counts, kinds, and whether its clauses run); empty for a statement that has no row
+                ("shapes", crate::shapes::shapes_json(v.name)),
             ];
             if status == "removed" {
                 fields.push(("replacement", J::s(&replacement(v.name).unwrap_or_default())));

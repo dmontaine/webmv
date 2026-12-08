@@ -773,6 +773,7 @@ pub fn kind_of(code: &str) -> &'static str {
         "B0252" => "collection / list form",
         "B0254" => "by-reference parameter",
         "B0276" => "terminal",
+        "B0148" => "ON for TO",
         _ => "other",
     }
 }

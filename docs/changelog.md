@@ -6,6 +6,57 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A statement missing a part it needs is refused, never dropped (DF-27, DF-32, 8 Dec 2026)
+
+**Fixed (DF-27):** old: a statement that lacked a part it needs compiled to nothing and ran with status 0 - `oswrite x on 'p'` wrote
+nothing, `for i = 1` lost the loop and its body, `selectv f` left its list unstored, `select f then ...` never ran its THEN, `while x`
+outside a loop sent the program back to its first line - and a statement with an item too many used only part of it (`closeseq f, g`
+closed `f`, `osdelete p, q` deleted `p`, `delete f, g, id` deleted `id` from `g`); `delete orders` and `write rec on f` stopped the run
+at the statement with an internal error; new: each is a compile error, **B0147**, at the statement's first line, naming the part
+(`OSWRITE needs a value and TO with the path: oswrite value to path`). The refused forms:
+
+- a missing part: `oswrite x`, `osread x else stop`, `osdelete`, `openseq p else stop`, `readseq x else stop`, `writeseq x`,
+  `writeseqf x`, `writeblk x`, `closeseq`, `weofseq`, `close`, `write rec on f`, `writev x on f, id`, `delete orders`, `clearfile`,
+  `transaction 1`, `select`, `selectv f`, `readnext else stop`, `formlistv l`, `heading`, `remove x<2>`, `execute`, `hush`, `void`,
+  `precision`, `if then x = 1`, `call 'x'`, `throw`, `ins 'x'`, `del x`, `convert 'a' to 'b'`, `swap 'a' with 'b'`, `for i = 1`,
+  `for a<1> = 1 to 3`, `for each x` with no IN;
+- an item too many: `closeseq f, g`, `osdelete p, q`, `deleteseq dir, name`, `delete f, g, id`, a third
+  item of `throw`, `for each key, value in c delimiter ','`, `for i = 1 to 3 while c`;
+- a clause that never ran: THEN or ELSE on `select`, `sselect`, `selectv`, `formlist`, `closeseq`, `weofseq`, `close`, `call`,
+  `write rec` (the catalog form); ON ERROR on `closeseq`, `weofseq`, `print` and every
+  statement that cannot branch (`CLOSESEQ takes no ON ERROR: use try ... catch`); a statement that cannot leave the loop (`select`,
+  `formlist`, `write rec`) as the condition of `while` or `until`;
+- `while` and `until` outside a loop (`WHILE is only allowed inside a loop`);
+- `execute query '...'` and `execute command '...'`, which never ran (`EXECUTE QUERY is not built yet: execute 'sentence'`; building
+  them is DF-32);
+- `open` and `read` / `readv` in every form, with or without TO or FROM, are B0258 (they were only refused when complete).
+
+**Changed:** old: `if x = 1` with no THEN and no ELSE compiled; new: it is a syntax error (B0005), as for every statement that needs
+a clause. The words of B0141, B0238 and the lint B2012 recommend `execute 'sentence'`, no longer `execute query`.
+
+**Changed (B0148):** old: `oswrite x on 'p'` (and `writeseq`, `writeseqf`, `writeblk` with ON) compiled and wrote nothing; new: it is
+**B0148** (`OSWRITE takes TO, not ON: oswrite value to path`), and `wmv basic convert` writes TO. ON is not read as TO: a program that
+had run for months writing nothing would start writing files the day WebMV was upgraded. The rewrite changes the source, so its digest
+changes, and an administrator trusts the converted program again.
+
+**Upgrading:** a refusal is of the whole program, so a deployed program with one stray `closeseq f, g` no longer compiles after the
+upgrade. Before upgrading run `wmv basic check` over the deployment's programs and fix what it names (B0147) or run `wmv basic convert`
+(B0148). After the upgrade, a deployed program that does not compile is left out of its version and logged once at start (its name
+and code, never its text); running it answers that it did not compile under this version, with the code; `wmv trust --list` shows
+`needs editing: wmv basic check NAME` for B0147 and `needs conversion: wmv basic convert NAME` for B0148; and a kept version that holds
+one cannot be promoted until its source is fixed and deployed again. `wmv basic describe --format json` gives each statement's shapes.
+
+## A server on your own data may set its own profile, even where the service is installed (DF-33, DF-34, 8 Dec 2026)
+
+**Fixed (DF-33):** old: on a machine that also had the installed WebMV service, a server you started yourself on your own data
+(`wmv serve --data-dir ... --key-file ...`) was taken for the installed one, and `wmv profile set` by you was refused "the profile is set
+by root at the machine"; new: each server decides for itself, once when it starts. It is the installed form when systemd started it with
+its credential, or when the service is present and the data it serves is the installation's (`/var/lib/wmv`); only root may set the
+profile there, as before. A server on its own data is the development form, and the person who owns the data sets its profile.
+
+**Fixed (DF-34):** old: the security page said the kernel logs a refused call of the os-helper's filter as `code=0x50001`; new: it logs
+`code=0x50000` (the action the filter took, not the error number the program is given).
+
 ## The server's memory stops climbing under load (DF-28, 7 Dec 2026)
 
 **Fixed (DF-28), held query results:** old: every answer longer than a page, or a SELECT's, stayed held for 15 minutes whether or not it

@@ -458,7 +458,7 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, opts: &Options)
                     p.push(s.span, "B0236", "select ... to N (a numbered select list) is refused: walk the rows with `for each order in orders where ...`, or keep ids with `ids = select(order in orders where ...)`".into());
                     p.out.last_mut().map(|d| d.fix = num_fixes.get(&s.span.start).cloned());
                 }
-                "getlist" if num_after("to") => p.push(s.span, "B0238", "getlist ... to N is refused: a saved list is a saved query; run it by name (`execute query 'name'`)".into()),
+                "getlist" if num_after("to") => p.push(s.span, "B0238", "getlist ... to N is refused: a saved list is a saved query; run it by name (`execute 'sentence'`)".into()),
                 "savelist" if num_after("from") => p.push(s.span, "B0238", "savelist ... from N is refused: a saved list is a saved query; save the sentence as a query (`wmv query save`)".into()),
                 _ => {}
             }

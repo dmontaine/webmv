@@ -50,8 +50,12 @@ impl Gen {
     }
 
     /// A `for each` that reads a file, or has a `where` or a `by`.
-    pub(super) fn gen_each_data(&mut self, p: &EachParts, body: &[Stmt]) {
-        let Expr::Name(vn, _) = p.var else { return };
+    pub(super) fn gen_each_data(&mut self, s: &Stmt, p: &EachParts, body: &[Stmt]) {
+        // (DF-27: a loop variable that is not a plain name used to drop the whole loop and its body without a word)
+        let Expr::Name(vn, _) = p.var else {
+            self.dropped(s, "for each");
+            return;
+        };
         let vloc = self.loc(vn);
         let tmp = self.tmp_loc();
         let file = self.each_open(p.src, p.delim, tmp);
