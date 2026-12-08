@@ -707,6 +707,11 @@ pub fn schema(st: &crate::state::State, replace: Option<&FileDef>) -> basic_chec
                 }
             }
             cat.detail.insert(name.to_ascii_lowercase(), fd);
+            // a safe function may not read a computed field whose formula follows a ref (DF-50 S4)
+            let formulas: Vec<(String, String)> = d.fields.iter().filter_map(|f| f.computed.as_ref().map(|c| (f.name.clone(), c.expr.clone()))).collect();
+            if !formulas.is_empty() {
+                basic_check::mark_follows_ref(&mut cat, name, &formulas);
+            }
         }
     }
     if let Some(r) = replace {

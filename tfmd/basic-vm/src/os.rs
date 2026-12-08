@@ -47,6 +47,8 @@ impl Vm {
     pub(crate) fn os_op(&mut self, op: OsOp, cl: Clauses) -> R<()> {
         self.flag = 0;
         self.tick()?;
+        // df50 (S9): an operating-system operation stops a `safe function`
+        self.guard_safe("an operating-system operation")?;
         // the operands, off the stack first
         let mut path = String::new();
         let mut data = String::new();

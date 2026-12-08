@@ -36,6 +36,9 @@ pub(crate) struct LocalFrame {
     pub omitted: u64,
     /// BYVAL parameters: the value the caller passed (handed back unchanged, so the caller's variable is never touched).
     pub byval: Vec<(usize, Value)>,
+    /// df50 (S9): this routine, or one that called it, is a `safe function`: the flag a frame INHERITS at its call (never a counter, so a
+    /// `try` that unwinds cannot desynchronise it).
+    pub in_safe: bool,
 }
 
 pub(crate) struct RetSpec {
@@ -61,6 +64,9 @@ pub(crate) struct Frame {
     pub omitted: u64,
     /// BYVAL parameters: the value the caller passed (handed back unchanged, so the caller's variable is never touched).
     pub byval: Vec<(usize, Value)>,
+    /// df50 (S9): this program is a `safe function`, or was called from one (inherited at the call).  The formula's own frame and the
+    /// frame of a `where` stay unflagged: they read the record and follow refs; only a safe function's frames are flagged.
+    pub in_safe: bool,
 }
 
 pub(crate) struct TryEntry {
@@ -369,7 +375,29 @@ impl Vm {
             access: None,
             omitted: 0,
             byval: Vec::new(),
+            in_safe: false,
         }
+    }
+
+    /// Is the code now running a `safe function`, or called by one (df50 S9)?  The innermost routine's flag.
+    pub(crate) fn in_safe(&self) -> bool {
+        match self.frames.last() {
+            Some(f) => f.locals.last().map(|l| l.in_safe).unwrap_or(f.in_safe),
+            None => false,
+        }
+    }
+
+    /// df50 (S9): the run-time backstop of a `safe function`.  A safe function reads nothing but its arguments and touches nothing, so
+    /// while one is running (or something it called) a file, the operating system, EXECUTE, a saved select list and a call of a routine
+    /// that is not safe stop the run: `sys.safe.violation`, fatal (a `try` and a bare `catch` never take it).
+    pub(crate) fn guard_safe(&self, what: &str) -> R<()> {
+        if self.in_safe() {
+            return Err(Raise::fatal(
+                "sys.safe.violation",
+                format!("{} is not allowed while a `safe function` runs: a safe function reads nothing but its arguments and touches nothing (`wmv basic explain B0274`)", what),
+            ));
+        }
+        Ok(())
     }
 
     /// Remembers the main program's parameters (OUT values) as the program ends.
@@ -803,6 +831,14 @@ impl Vm {
             return Err(Raise::new("sys.program.not_found", format!("Unable to load '{}' object code: the subroutine is not in the deployment", name)));
         };
         // `call f(p)` of a function runs it, hands back its `byref` parameters and drops the result (DF-49 C3)
+        // df50 (S9): a safe function calls only what is safe (a module redeployed without `safe` is another program now)
+        let caller_safe = self.in_safe();
+        if caller_safe && !prog.safe {
+            return Err(Raise::fatal(
+                "sys.safe.violation",
+                format!("the call of {} is not allowed while a `safe function` runs: {} is not a `safe function` (a safe function calls only safe functions)", name.to_uppercase(), name.to_uppercase()),
+            ));
+        }
         let wanted = if func { Kind::Function } else { Kind::Subroutine };
         if prog.kind != wanted && !(prog.kind == Kind::Function && !func) {
             return Err(Raise::new("sys.program.not_found", format!("{} is not a {}", name.to_uppercase(), if func { "function" } else { "subroutine" })));
@@ -831,6 +867,7 @@ impl Vm {
             }
         }
         f.omitted = omit_mask;
+        f.in_safe = caller_safe || prog.safe;
         for (i, p) in prog.params.iter().enumerate() {
             if i < args.len() {
                 // an argument goes by value unless the parameter says `byref` (an API parameter marked OUT / INOUT hands its value back)
@@ -861,6 +898,14 @@ impl Vm {
         if self.fr().locals.len() + self.frames.len() >= self.cfg.limits.call_depth {
             return Err(Raise::new("sys.limit.call_depth", format!("CALLs nested too deeply (limit {})", self.cfg.limits.call_depth)));
         }
+        // df50 (S9): the flag is inherited, never counted: caller.in_safe || routine.safe
+        let caller_safe = self.in_safe();
+        if caller_safe && !r.safe {
+            return Err(Raise::fatal(
+                "sys.safe.violation",
+                format!("the call of {} is not allowed while a `safe function` runs: {} is not a `safe function` (a safe function calls only safe functions)", r.name.to_uppercase(), r.name.to_uppercase()),
+            ));
+        }
         if argc != r.nparams {
             return Err(Raise::new("sys.program.invalid_argct", format!("Argument count mismatch calling {} (Call={}, subr={})", r.name.to_uppercase(), argc, r.nparams)));
         }
@@ -886,7 +931,7 @@ impl Vm {
         let f = self.fr();
         let gosub_base = f.gosubs.len();
         let ret_pc = f.pc;
-        f.locals.push(LocalFrame { vals, ret_pc, func, out_mask, argc, gosub_base, omitted: omit_mask, byval });
+        f.locals.push(LocalFrame { vals, ret_pc, func, out_mask, argc, gosub_base, omitted: omit_mask, byval, in_safe: caller_safe || r.safe });
         f.pc = r.entry as usize;
         Ok(Flow::Next)
     }
@@ -1217,6 +1262,10 @@ impl Vm {
                     Value::Noted(n, inner) if !n.one => (*inner, Some(n)),
                     other => (other.strip(), None),
                 };
+                // df50 S9: a file value is not for a safe function, whatever walks it - before the value is converted
+                if matches!(sval, Value::File(_)) {
+                    self.guard_safe("a file value")?;
+                }
                 // a list value (`[a, b]`, `list(...)`): each element in turn, not the whole list once
                 if let Value::Tag(TagKind::Json, t) = &sval {
                     if let Ok(text::json::Json::Arr(_)) = text::json::parse(t) {
@@ -1836,6 +1885,8 @@ impl Vm {
     }
 
     fn op_execute(&mut self, nusing: usize, named: u32, capturing: bool, returning: bool, silent: bool) -> R<()> {
+        // df50 (S9): EXECUTE stops a `safe function`
+        self.guard_safe("EXECUTE")?;
         if self.cfg.read_only {
             return Err(Raise::new("sys.read_only", "this run is read-only (a computed field): it cannot EXECUTE"));
         }

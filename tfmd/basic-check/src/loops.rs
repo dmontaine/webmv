@@ -11,28 +11,14 @@ use crate::checks::mk;
 use crate::diag::{Diagnostic, Edit, Fix};
 use crate::{Options, SourceInfo};
 use basic_syntax::codes::Severity;
-use basic_syntax::tables;
 use basic_syntax::walk::walk_stmts;
 use basic_syntax::*;
 use std::collections::BTreeSet;
 
-/// The functions a `where` may call: they give the same answer for the same values and touch nothing, so the condition can be run
-/// by the query engine and use an index.  A function of the program is safe when it is declared `safe function`.
-pub const SAFE_FUNCTIONS: &[&str] = &[
-    "abs", "alpha", "ceil", "floor", "int", "round", "fix", "frac", "mod", "sqrt", "exp", "ln", "sin", "cos", "tan", "atan", "len", "length", "upcase", "downcase", "trim", "trimb",
-    "trimf", "left", "right", "mid", "index", "field", "dcount", "count", "sum", "min", "max", "num", "occurrences", "starts.with", "ends.with", "year", "month", "day", "weekday",
-    "add_days", "days_between", "add.months", "date.add", "date.diff", "date.format", "format", "parse", "original", "is.empty", "is.invalid", "is.null", "coalesce", "clamp",
-    "split", "join", "find", "sort", "keys", "has", "matches", "compare", "soundex", "swapcase", "space", "str", "seq", "char", "quote", "squote", "dquote", "any", "every", "no",
-    "select", "list", "collection", "replace", "change", "convert", "fold", "nfc", "iso.date", "day.number", "eq", "ne", "lt", "gt", "le", "ge", "lower",
-];
-
-fn canon(n: &str) -> String {
-    tables::canonical(n).map(|c| c.to_string()).unwrap_or_else(|| n.to_string())
-}
-
+/// What a `where` may call: THE one list of `safefn` (built-ins that give the same answer for the same values and touch nothing, so the
+/// condition can be run by the query engine and use an index) and the functions the program declares `safe function`.
 fn is_safe(safe_routines: &BTreeSet<String>, n: &str) -> bool {
-    let c = canon(n);
-    SAFE_FUNCTIONS.contains(&c.as_str()) || SAFE_FUNCTIONS.contains(&n) || safe_routines.contains(n)
+    crate::safefn::is_pure(n) || safe_routines.contains(n)
 }
 
 struct Pass<'a> {

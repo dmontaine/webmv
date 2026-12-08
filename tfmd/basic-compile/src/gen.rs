@@ -100,7 +100,11 @@ fn single_routine_as_program(body: &[Stmt]) -> Vec<Stmt> {
         if let StmtKind::Routine { prefix, kind, name, params, flags, body: rb } = &body[*i].kind {
             if matches!(kind.as_str(), "subroutine" | "function") && !name.is_empty() && prefix.iter().all(|p| p == "safe") {
                 let mut out: Vec<Stmt> = body[..*i].to_vec();
-                let fl: Vec<String> = flags.iter().filter(|f| !f.starts_with("as ")).cloned().collect();
+                let mut fl: Vec<String> = flags.iter().filter(|f| !f.starts_with("as ")).cloned().collect();
+                // (df50: the program is a `safe function`: the header keeps the mark, for the run-time guard)
+                if prefix.iter().any(|p| p == "safe") {
+                    fl.push("$safe".to_string());
+                }
                 out.push(Stmt { kind: StmtKind::Header { kind: kind.clone(), name: name.clone(), params: params.clone(), flags: fl }, span: body[*i].span, blank_before: body[*i].blank_before });
                 out.extend(rb.iter().cloned());
                 out.extend(body[*i + 1..].iter().cloned());
@@ -255,6 +259,10 @@ pub(crate) struct Gen {
     routine_mod: HashMap<String, String>,
     /// The routines that are a whole-file module's own header routine: closed to the caller both ways (DF-45 U2).
     routine_head: HashSet<String>,
+    /// The routines marked `safe function` (df50): the run-time guard stops one that calls what is not safe.
+    routine_safe: HashSet<String>,
+    /// The `safe` functions only the new rules of df50 refuse, in a REBUILD of an older deployment: they run unmarked, exactly as before.
+    legacy_safe: std::collections::BTreeSet<String>,
     /// The module variables of the routine being laid out: a name that the module's routines reach with `shared` is one variable per
     /// module, not the caller's (DF-45 U2c).
     cur_modvars: HashMap<String, String>,
@@ -306,7 +314,13 @@ pub(crate) struct Gen {
     in_cond_stmt: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::Options) -> Result<crate::Program, Vec<Diagnostic>> {
+    generate_with(file, program, copts, std::collections::BTreeSet::new())
+}
+
+/// `generate`, with the names of the `safe` functions that run unmarked (df50 S10: a rebuild of an older deployment).
+pub(crate) fn generate_with(file: &str, program: &ast::Program, copts: &basic_check::Options, legacy_safe: std::collections::BTreeSet<String>) -> Result<crate::Program, Vec<Diagnostic>> {
     let dir = copts.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
     let mut g = Gen {
         file: file.to_string(),
@@ -328,6 +342,8 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
         routine_decl: Vec::new(),
         routine_mod: HashMap::new(),
         routine_head: HashSet::new(),
+        routine_safe: HashSet::new(),
+        legacy_safe,
         cur_modvars: HashMap::new(),
         cur_closed: false,
         routine_ret: HashMap::new(),
@@ -382,6 +398,7 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
     let mut params = Vec::new();
     let mut var_args = false;
     let mut api = false;
+    let mut safe = false;
     let mut runs_as = None;
     let mut typed_params: Vec<(u32, String, String, u32)> = Vec::new();
     // header
@@ -404,6 +421,7 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
                 }
                 var_args = flags.iter().any(|f| f == "var.args");
                 api = flags.iter().any(|f| f == "api");
+                safe = flags.iter().any(|f| f == "$safe") && !g.legacy_safe.contains(&n.to_ascii_lowercase());
                 runs_as = flags.iter().find_map(|f| f.strip_prefix("runs as ")).map(str::to_string);
                 for p in ps {
                     let slot = g.var_slot(&p.name);
@@ -452,6 +470,9 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
                 }
                 if prefix.iter().any(|p| p == "$modhead") {
                     g.routine_head.insert(rn.clone());
+                }
+                if prefix.iter().any(|p| p == "safe") {
+                    g.routine_safe.insert(rn.clone());
                 }
                 g.routine_decl.push((rn.clone(), rp.clone(), rk == "function", rb.clone()));
             }
@@ -611,6 +632,8 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
             pnames: rp.iter().map(|p| p.name.clone()).collect(),
             // arguments go by value unless the parameter says `byref`, in every routine (DF-45 U4)
             by: rp.iter().map(|p| p.by.clone().or_else(|| Some("byval".to_string()))).collect(),
+            // safe only when marked `safe` and the checker found nothing (the compile stops on B0274; B0282 is a rebuild's old function)
+            safe: g.routine_safe.contains(&rn) && !g.legacy_safe.contains(&rn),
         });
         g.cur_modvars.clear();
         g.cur_closed = false;
@@ -640,6 +663,7 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
         params,
         var_args,
         api,
+        safe,
         runs_as,
         nvars: g.var_names.len(),
         var_names: g.var_names,

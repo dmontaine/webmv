@@ -272,18 +272,20 @@ pub fn live_catalog(db: &db::Database) -> Option<basic_check::Catalog> {
     basic_vm::harness::compile_catalog(&db.catalog().state())
 }
 
-fn compile_one(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, deployed: bool, catalog: Option<&basic_check::Catalog>) -> Result<(Program, Vec<Diagnostic>), Vec<Diagnostic>> {
+fn compile_one(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, deployed: bool, catalog: Option<&basic_check::Catalog>, legacy: bool) -> Result<(Program, Vec<Diagnostic>), Vec<Diagnostic>> {
     // the catalog the program will run with (names decision 18): `o.status` is a field, `o<2>` on a described file is refused
-    match compile_as(name, src, siblings, false, catalog) {
+    match compile_as(name, src, siblings, false, catalog, legacy) {
         // a program already deployed under a dotted name keeps working until `wmv basic convert`: it is read the old way, as before
-        Err(ds) if deployed && ds.iter().any(|d| d.code == "B0207") => compile_as(name, src, siblings, true, None),
+        Err(ds) if deployed && ds.iter().any(|d| d.code == "B0207") => compile_as(name, src, siblings, true, None, legacy),
         r => r,
     }
 }
 
-fn compile_as(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, allow_dotted: bool, catalog: Option<&basic_check::Catalog>) -> Result<(Program, Vec<Diagnostic>), Vec<Diagnostic>> {
+/// `legacy` (df50 S10): the rebuild of a version that was promoted - a `safe function` only the new rules refuse is B0282, not B0274.
+fn compile_as(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, allow_dotted: bool, catalog: Option<&basic_check::Catalog>, legacy: bool) -> Result<(Program, Vec<Diagnostic>), Vec<Diagnostic>> {
     let file = format!("{}.bas", name);
     let mut opts = CompileOptions::default();
+    opts.check.legacy_safe = legacy;
     opts.check.catalog = catalog.cloned();
     opts.check.allow_dotted_names = allow_dotted;
     opts.check.project = basic_check::Project::from_sources(siblings.clone());
@@ -350,15 +352,24 @@ fn mode_key(mode: Mode, hold: bool) -> u8 {
     }
 }
 
+/// The compile cache's key, with the df50 rebuild of a promoted version (`legacy`) apart: its answer differs.
+fn cache_key(mode: Mode, hold: bool, legacy: bool) -> u8 {
+    mode_key(mode, hold) + if legacy { 3 } else { 0 }
+}
+
 /// Compiles one program of a version in `mode` (DF-55 H5, I5).  STRICT: any failure is a stub (the caller refuses the version).
 /// REBUILD: a failure whose every error is a diagnostic only the catalog causes (`basic_check::CATALOG_CODES`) is the catalog's doing -
 /// an ADDITION (`ADDITION_CODES`) never holds the program (E2), a BREAK holds it when `hold` and otherwise compiles it leniently,
 /// without the catalog (the code generator never sees the catalog, so the program is the one the catalog would have given; the
 /// run raises `field.unknown` or `file.unknown` at the line that names what is gone) - and a program that does not compile even so,
 /// or fails for another reason (a form removed after an upgrade), is held in both.  Never left out of the deployment.
-fn compile_built(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, catalog: Option<&basic_check::Catalog>, mode: Mode, hold: bool) -> Built {
-    let ds = match compile_one(name, src, siblings, true, catalog) {
-        Ok((p, _)) => return Built { prog: Some(Arc::new(p)), found: None },
+fn compile_built(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, catalog: Option<&basic_check::Catalog>, mode: Mode, hold: bool, legacy: bool) -> Built {
+    let ds = match compile_one(name, src, siblings, true, catalog, legacy) {
+        Ok((p, ws)) => {
+            // df50 S10: a function the checker of its deployment accepted runs as before and is listed (never held)
+            let found = ws.iter().find(|d| d.code == "B0282").map(|d| Found { code: d.code.to_string(), line: d.line, message: d.message.clone(), held: false });
+            return Built { prog: Some(Arc::new(p)), found };
+        }
         Err(ds) => ds,
     };
     let errs: Vec<&Diagnostic> = ds.iter().filter(|d| d.severity == Severity::Error).collect();
@@ -370,7 +381,7 @@ fn compile_built(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>
         let breaking = errs.iter().copied().find(|d| basic_check::catalog_breaking(d.code));
         let first = breaking.unwrap_or(first_any);
         if breaking.is_none() || !hold {
-            if let Ok((p, _)) = compile_one(name, src, siblings, true, None) {
+            if let Ok((p, _)) = compile_one(name, src, siblings, true, None, legacy) {
                 return Built { prog: Some(Arc::new(p)), found: Some(found_of(first, false)) };
             }
         }
@@ -674,7 +685,7 @@ impl Registry {
                 return Err(DeployError::Invalid(format!("{} is larger than {} bytes", name, MAX_SOURCE)));
             }
             p.names.push(name.clone());
-            match compile_one(&name, src, &siblings, false, catalog) {
+            match compile_one(&name, src, &siblings, false, catalog, false) {
                 Ok((prog, w)) => {
                     p.warnings.extend(w);
                     p.compiled.push((name, src.clone(), prog));
@@ -692,7 +703,10 @@ impl Registry {
         let mut infos = BTreeMap::new();
         let mut problems = Vec::new();
         let siblings: Arc<BTreeMap<String, String>> = Arc::new(data.sources.clone());
-        let mk = mode_key(mode, hold);
+        // df50 S10: a version that was promoted is rebuilt with the checker of its own day for the `safe` functions; a candidate never
+        // promoted, a new deployment and `wmv basic check` are strict
+        let legacy = mode == Mode::Rebuild && data.info.promoted_at.is_some();
+        let mk = cache_key(mode, hold, legacy);
         for (name, src) in &data.sources {
             // what a program compiles to depends on the signatures of the programs it calls: the key holds the whole version
             let mut keyed = crypto::hash(src.as_bytes()).to_vec();
@@ -702,7 +716,7 @@ impl Registry {
             let built = match cached {
                 Some(b) => b,
                 None => {
-                    let b = Arc::new(compile_built(name, src, &siblings, catalog, mode, hold));
+                    let b = Arc::new(compile_built(name, src, &siblings, catalog, mode, hold, legacy));
                     let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                     if c.len() > 20_000 {
                         c.clear();
@@ -816,7 +830,12 @@ impl Registry {
         let l = self.load_in(&snap.as_ref(), &meta, meta.live, st.version, cat.as_ref(), Mode::Rebuild)?;
         // DF-27 (FD27-14): one line for each program that does not compile under this version - its name and its code, never its text
         // (DF-55 E15: nor the catalog's names; the line number says where)
+        self.note_legacy_safe(db, &l);
         for p in &l.problems {
+            // (df50 S10: B0282 is listed, never held; it is told once, in the audit, by `note_legacy_safe`)
+            if p.code == "B0282" {
+                continue;
+            }
             if basic_check::catalog_dependent(&p.code) {
                 eprintln!("wmv: the deployed program {} {} after a catalog change ({} at line {}): see `wmv basic check {}`", p.name, if p.held { "is held and does not run" } else { "runs with a warning" }, p.code, p.line, p.name);
                 continue;
@@ -827,6 +846,54 @@ impl Registry {
         }
         self.publish(&l);
         Ok(l)
+    }
+
+    /// df50 S10: one DATABASE audit entry for each program (a `use`d module is a program of the deployment too, C13) that holds a `safe
+    /// function` only the new rules refuse (B0282), the first time its version is rebuilt after the upgrade.  A marker in the store says
+    /// it was told, so a restart does not tell it again.  A failure to write it is not a failure to load.
+    fn note_legacy_safe(&self, db: &db::Database, l: &Loaded) {
+        let store = db.store();
+        let Ok(snap) = store.snapshot() else { return };
+        let mut batch = Batch::new();
+        let mut entries = Vec::new();
+        let meta_key = vkey(l.version, "meta");
+        let Ok(Some(raw)) = snap.get(DEPLOY_VERSIONS, &meta_key) else { return };
+        let Ok(Json::Obj(mut fields)) = json::parse(&String::from_utf8_lossy(&raw)) else { return };
+        let mut told: Vec<String> = match fields.iter().find(|(k, _)| k == "legacy_told") {
+            Some((_, Json::Arr(a))) => a.iter().filter_map(|j| if let Json::Str(s) = j { Some(s.clone()) } else { None }).collect(),
+            _ => Vec::new(),
+        };
+        for p in l.problems.iter().filter(|p| p.code == "B0282") {
+            if told.iter().any(|t| t == &p.name) {
+                continue;
+            }
+            told.push(p.name.clone());
+            entries.push(audit_entry(
+                db.name(),
+                "system",
+                "local",
+                &format!("the program {} (version {}) holds a safe function that today's checker refuses (B0282): it runs as before until it is fixed and deployed again", p.name, l.version),
+                journal::audit::Action::Write,
+                // a coded note, as df55's `catalog.program_affected` is (the audit view words it from `audit.programs.legacy_safe`)
+                Some(
+                    auth::Note::new("programs.legacy_safe", format!("the program {} holds a safe function today's checker refuses ({})", p.name, p.code))
+                        .s("program", &p.name)
+                        .s("code", &p.code)
+                        .n("version", l.version)
+                        .to_json()
+                        .to_text()
+                        .into_bytes(),
+                ),
+            ));
+        }
+        if !entries.is_empty() {
+            fields.retain(|(k, _)| k != "legacy_told");
+            fields.push(("legacy_told".to_string(), Json::Arr(told.iter().map(|s| jx::s(s)).collect())));
+            batch.put(DEPLOY_VERSIONS, &meta_key, Json::Obj(fields).to_text().as_bytes());
+            if let Err(e) = db.commit(batch, &entries) {
+                eprintln!("wmv: the audit entry of a safe function the checker of its deployment accepted could not be written: {}", e);
+            }
+        }
     }
 
     /// Any kept version, live or candidate, loaded without making it live (a preview, a diff).  Rebuilt as a catalog change does (a

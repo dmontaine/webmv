@@ -38,6 +38,7 @@ pub mod reference;
 pub mod removed;
 pub mod routines;
 pub mod safedrop;
+pub mod safefn;
 pub mod shapes;
 pub mod structure;
 pub mod terminal;
@@ -78,6 +79,65 @@ pub struct Catalog {
     pub files: BTreeMap<String, BTreeSet<String>>,
     /// Per file (lower-case name): the described fields with their types, shapes, groups and refs (names stage 1).
     pub detail: BTreeMap<String, FileDetail>,
+    /// The computed fields (`file.field`, lower case) whose formula follows a ref: a `safe function` may not read one (DF-50 S4).
+    pub follows_ref: BTreeSet<String>,
+}
+
+/// Whether a formula's text follows a ref of `det`'s file (`customer.name` with `customer` a ref field), or reads a computed field of
+/// the file already known to (`known`: lower-case field names).
+pub fn formula_follows_ref(det: &FileDetail, text: &str, known: &BTreeSet<String>) -> bool {
+    let b: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_alphabetic() || b[i] == '_' {
+            let s = i;
+            while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_') {
+                i += 1;
+            }
+            let w: String = b[s..i].iter().collect::<String>().to_ascii_lowercase();
+            let after_dot = s > 0 && b[s - 1] == '.';
+            if !after_dot {
+                if known.contains(&w) {
+                    return true;
+                }
+                if b.get(i) == Some(&'.') && det.fields.get(&w).is_some_and(|f| f.refto.is_some() || f.ty == "ref") {
+                    return true;
+                }
+            }
+        } else if b[i] == '\'' || b[i] == '"' {
+            let q = b[i];
+            i += 1;
+            while i < b.len() && b[i] != q {
+                i += 1;
+            }
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Marks in `cat.follows_ref` each computed field of `file` whose formula (`formulas`: name to text) follows a ref, directly or through
+/// another computed field of the file.
+pub fn mark_follows_ref(cat: &mut Catalog, file: &str, formulas: &[(String, String)]) {
+    let Some(det) = cat.detail.get(&file.to_ascii_lowercase()) else { return };
+    let mut known: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let before = known.len();
+        for (n, t) in formulas {
+            let k = n.to_ascii_lowercase();
+            if !known.contains(&k) && formula_follows_ref(det, t, &known) {
+                known.insert(k);
+            }
+        }
+        if known.len() == before {
+            break;
+        }
+    }
+    for k in known {
+        cat.follows_ref.insert(format!("{}.{}", file.to_ascii_lowercase(), k));
+    }
 }
 
 /// One field as `catalog show --format json` says it.
@@ -165,9 +225,13 @@ impl Catalog {
                 }
             };
             let mut det = FileDetail { name: name.clone(), sensitive: matches!(member(f, "sensitive"), Some(text::json::Json::Bool(true))), ..FileDetail::default() };
+            let mut formulas: Vec<(String, String)> = Vec::new();
             if let Some(text::json::Json::Arr(fs)) = member(f, "fields") {
                 for fl in fs {
                     let Some(fname) = str_of(fl, "name") else { continue };
+                    if let Some(x) = member(fl, "computed").and_then(|c| str_of(c, "expr")) {
+                        formulas.push((fname.clone(), x));
+                    }
                     let pos = match member(fl, "position") {
                         Some(text::json::Json::Num(n)) => n.parse::<u32>().unwrap_or(0),
                         _ => 0,
@@ -197,6 +261,9 @@ impl Catalog {
             if let Some(text::json::Json::Arr(cs)) = member(f, "computed") {
                 for c in cs {
                     let Some(cname) = str_of(c, "name") else { continue };
+                    if let Some(x) = str_of(c, "formula").or_else(|| str_of(c, "expr")) {
+                        formulas.push((cname.clone(), x));
+                    }
                     det.fields.entry(cname.to_ascii_lowercase()).or_insert(FieldDetail {
                         name: cname.clone(),
                         ty: str_of(c, "type").unwrap_or_else(|| "text".into()),
@@ -217,6 +284,7 @@ impl Catalog {
                 }
             }
             cat.detail.insert(name.to_ascii_lowercase(), det);
+            mark_follows_ref(&mut cat, &name, &formulas);
         }
         Ok(cat)
     }
@@ -319,8 +387,18 @@ impl Catalog {
                     }
                 }
             }
+            let blocks: Vec<&text::json::Json> = doc.arr("formula_blocks").into_iter().flatten().collect();
+            let mut formulas: Vec<(String, String)> = Vec::new();
+            for cj in doc.arr("computed").into_iter().flatten() {
+                let Some(n) = cj.str("name") else { continue };
+                let block = blocks.iter().find(|b| b.str("name").is_some_and(|x| x.eq_ignore_ascii_case(n)));
+                if let Some(t) = cj.str("formula").or_else(|| block.and_then(|b| b.str("body"))) {
+                    formulas.push((n.to_string(), t.to_string()));
+                }
+            }
             self.files.insert(key.clone(), det.fields.keys().cloned().collect());
-            self.detail.insert(key, det);
+            self.detail.insert(key.clone(), det);
+            mark_follows_ref(self, &key, &formulas);
         }
         !declared.is_empty()
     }
@@ -346,6 +424,10 @@ pub struct Options {
     /// Read a line-leading `else` the MultiValue way everywhere (it continues the one-line statement above it, even inside an open
     /// block `if`'s THEN part): what `wmv basic convert` does with every program it is given (convert-safety 3b).
     pub old_else: bool,
+    /// df50 (S10): read the program as one a deployment made BEFORE the allow list of a `safe function` accepted.  A `safe function` that
+    /// only the new rules refuse is then the warning B0282 and not the error B0274 (the old deny list's hits stay errors).  Set only for
+    /// a REBUILD of a version that was promoted; a new deployment, `wmv basic check` and a first promotion are strict.
+    pub legacy_safe: bool,
 }
 
 /// The source being analysed.
@@ -392,6 +474,15 @@ pub fn check_source(file: &str, src: &str, opts: &Options) -> Vec<Diagnostic> {
     }
     diag::attach_source(&mut v, src);
     v
+}
+
+/// df50 (S10): under `legacy_safe`, the `safe` functions of this file (and of the modules it uses) that only the new rules refuse - the
+/// compiler leaves them unmarked, so the run-time backstop never stops them.  Empty without the option.
+pub fn legacy_safe_names(file: &str, src: &str, opts: &Options) -> BTreeSet<String> {
+    if !opts.legacy_safe {
+        return BTreeSet::new();
+    }
+    with_info(file, src, opts, |info, parsed, a| safefn::legacy_names(parsed, a, opts, info.dir))
 }
 
 /// Lint findings, with the syntax errors the parser recovered from.

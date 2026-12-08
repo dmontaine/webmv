@@ -6,6 +6,29 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## What a `safe function` may do is a list of what is allowed (DF-50, 8 Dec 2026)
+
+**Changed (DF-50):** old: a `safe function` was checked against a list of what it must not do (`print`, a file read ...), so a
+`shared` variable, a call of a plain function or a clock function got by - new: the checker keeps a list of what is **allowed**
+and refuses everything else, with one code, **B0274**, whose message says "statement", "call" or "read" (new wording; the code is the
+old one). `wmv basic explain B0274` lists the allowed statements. The same list of pure functions serves a formula, a `where` and a
+`safe function`.
+**What a `safe function` can no longer do, and the route for each:** call a clock function (`today()`, `now()` ...: take the value once
+and pass it in as an argument); call `has` (pass a list, or test before the call); follow a ref (`o.customer.name`: pass the value); call
+a plain function (make it `safe`, or pass its answer in); read `session.*` or an `@` variable (pass the value); use a `shared` variable (pass the value in, and keep any total in the program).
+A file read or write, a lock, a transaction and an operating-system statement were refused before and still are. `for each ... by KEY` and the value forms
+of `sum`, `any`, `every` and `no` are ordinary expressions and may call any function; only a `where` and a formula are safe-only.
+**New:** the run-time backstop **`sys.safe.violation`** (a `sys.*` code that no `try` or bare `catch` takes): a `safe` function that
+reaches a file, a record, the operating system, an `execute` or a routine that is not `safe` (for example a module redeployed without
+`safe`) stops there.
+**New - compatibility:** a deployment promoted before DF-50 that holds a `safe function` only the new rules refuse is rebuilt with the
+checker of its own day: the warning **B0282** "a safe function the checker of its deployment accepted", listed with the program's
+problems (`GET /dbs/{db}/programs`, the deployment's answer), never held by `programs.on_catalog_break`, one DATABASE audit entry for each
+program and each module. It **runs exactly as before** (a `shared` variable changed in a `where` still changes once for each record) and
+a computed field over it keeps its answer, until a person makes the function safe and deploys again. A new deployment, the first promotion
+of a version and `wmv basic check` are strict (B0274, HTTP 422 for the promotion). Stored computed-field values are not recomputed and
+indexes are not dropped; an administrator decides. `wmv basic convert` never removes `safe` or rewrites a body; it lists each hit.
+
 ## A catalog change never takes a program out of the deployment (DF-55, 8 Dec 2026)
 
 **Changed (DF-55) - a behaviour change:** old: after a catalog change the live deployment was compiled again against the new catalog and

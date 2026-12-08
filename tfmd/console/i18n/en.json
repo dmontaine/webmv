@@ -283,6 +283,7 @@
 "note.token_shown_once": "this is the only time the token is shown",
 "note.deploy_candidate": "This version is a candidate: nothing changed for anyone else. An admin in admin mode makes it live (or a developer, where developers_promote is on); ?version=N tries it as a developer first.",
 "audit.catalog.program_affected": "{held, select, true {catalog change {catalog_version}: program {program} held ({code})} other {catalog change {catalog_version}: program {program} warned ({code})}}",
+"audit.programs.legacy_safe": "version {version}: program {program} holds a safe function today's checker refuses ({code}); it runs as before until it is fixed and deployed again",
 "audit.user.created":"{admin, select, true {user created (admin role)} other {user created}}",
 "audit.user.removed": "user removed; {tokens} tokens revoked",
 "audit.user.role": "{admin, select, true {admin role given} other {admin role taken}}",

@@ -725,6 +725,8 @@ impl Vm {
     /// (V1, V2a) An open file (a `FileVar`) as it is now: itself when the catalog has not moved since it was taken, else the file looked
     /// up again by its name.
     pub(crate) fn fresh_file_var(&mut self, f: &Arc<FileVar>) -> R<Arc<FileVar>> {
+        // df50 (S9): a file value handed to a `safe function` is not one it may use (it reads nothing but its arguments' VALUES)
+        self.guard_safe(&format!("the file {}", f.name.to_uppercase()))?;
         self.sync_views();
         let Some(info) = &f.info else { return Ok(f.clone()) };
         if f.gen == self.view_gen {
@@ -747,6 +749,8 @@ impl Vm {
 
     /// The description of a file by catalog name (ignoring case), cached for the run.
     pub(crate) fn file_named(&mut self, name: &str) -> R<(Arc<FileInfo>, FileVar)> {
+        // df50 (S9): a file handle made from a name (`catalog{...}`, a ref followed, a record read) stops a `safe function`
+        self.guard_safe(&format!("the file {}", name.to_uppercase()))?;
         // (V2) the generation first, then the view: a view can be tagged too old, never too new
         self.sync_views();
         let key = name.to_ascii_lowercase();

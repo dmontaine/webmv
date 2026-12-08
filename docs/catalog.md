@@ -613,7 +613,9 @@ wmv catalog computed orders cost --db shop --type "number(2)" --group lines --fo
   assign to a field, `read`, `write`, `delete`, open a `transaction`, `call`, `execute`, `print`, ask a question, `stop`, call `rnd` or
   `env`, run an open-ended `loop`, or reach a computed name (`catalog{...}`). Each is refused where it is written, naming why. The
   one function of yours it may call is a `safe function` of a module the formulas file `use`s (`safe function fee_for(n) as number`
-  in `programs/formulas.bas`); a `safe` function that reads a record, writes or prints is itself an error (B0274).
+  in `programs/formulas.bas`); a `safe` function that does more than its allow list gives it (reads a file or a ref, calls a function
+  of yours that is not `safe`, writes or prints) is itself an error (B0274; a deployment older than DF-50 that holds one keeps it
+  as the warning B0282, and a field over it keeps its answer).
 - **Typed.** The answer must fit the declared type (a number plus a date is not a number; a text is not an integer); an unknown field
   is refused with the nearest one; a group's values where one is needed (`lines.qty * lines.price`) are refused, naming `sum`, `first`
   and a row formula; a bare comparison of a list (`tags = 'red'`) names `any`, `every` and `no`.

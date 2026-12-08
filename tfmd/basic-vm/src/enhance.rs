@@ -188,6 +188,9 @@ impl Vm {
     // ---------------------------------------------------------------- collections and lists
 
     fn json_of(&self, v: &Value, who: &str) -> R<Json> {
+        if matches!(v, Value::File(_)) {
+            self.guard_safe("a file value")?;
+        }
         match v {
             Value::Tag(TagKind::Json, s) => json::parse(s).map_err(json_err),
             other => Err(Raise::new(

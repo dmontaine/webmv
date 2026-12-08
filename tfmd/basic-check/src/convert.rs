@@ -590,6 +590,10 @@ fn convert_inner(file: &str, src: &str, opts: &Options, validator: Option<Valida
         };
         reports.push(Report { code: d.code.to_string(), line: d.line, col: d.col, kind: kind_of(d.code).to_string(), why });
     }
+    // df50 S8: a `safe function` the checker refuses is listed for a person; `safe` is never removed and a body never rewritten
+    for d in after.iter().filter(|d| d.code == "B0274" || d.code == "B0282") {
+        reports.push(Report { code: d.code.to_string(), line: d.line, col: d.col, kind: "safe function".into(), why: format!("left as it is (convert never removes `safe` and never rewrites a body): {}", d.message) });
+    }
     // a program whose whole purpose is a screen (a position on a screen, a SCREEN dialogue): said once for the program (W0, T14)
     if after.iter().any(|d| d.code == "B0276" && crate::terminal::is_screen_use(&d.message)) {
         reports.push(Report { code: "B0276".into(), line: 1, col: 1, kind: "terminal".into(), why: crate::terminal::SCREEN_PROGRAM.to_string() });

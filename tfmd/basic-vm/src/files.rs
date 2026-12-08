@@ -187,6 +187,8 @@ impl Vm {
 
     /// As `need`, for the record `id` (a refused write is audited under that file and record).
     pub(crate) fn need_id(&self, f: &FileVar, n: crate::Need, id: &str) -> R<()> {
+        // df50 (S9): the gate of every use of a file's contents (`has`, `keys`, `select`, `count`, `for each` over a file value, a ref followed)
+        self.guard_safe(&format!("the file {}", f.name.to_uppercase()))?;
         if let Some(a) = self.access_now() {
             a.allow_id(&f.name, n, id).map_err(|why| {
                 a.refused(&f.name, n, id, "sys.permission.denied");
@@ -373,6 +375,8 @@ impl Vm {
     pub(crate) fn file_op(&mut self, op: &FileOp, cl: Clauses) -> R<()> {
         self.flag = 0;
         self.tick()?;
+        // df50 (S9): every file operation, a saved select list included, stops a `safe function`
+        self.guard_safe("a file operation")?;
         if self.cfg.read_only
             && matches!(
                 op,

@@ -128,22 +128,9 @@ pub fn check_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis, opts: &Option
     }
 
     // a `safe` function is called from formulas: it has no side effects (names stage 6, row 212)
-    out.extend(crate::formula::check_safe_routines(file, parsed));
-    // ... and a program that calls such a function of a module it `use`s is told so where it calls it (names row 212)
-    if !a.unsafe_uses.is_empty() {
-        basic_syntax::walk::walk_all_exprs(&program.body, &mut |_, e| {
-            basic_syntax::walk::walk_expr(e, &mut |x| {
-                if let basic_syntax::Expr::Call(n, _, sp) = x {
-                    let l = n.to_ascii_lowercase();
-                    for (module, f, msg) in &a.unsafe_uses {
-                        if *f == l {
-                            out.push(mk(file, *sp, "B0274", Severity::Error, format!("`{}` is a `safe` function of the module {} and is not safe: {}", n, module, msg)));
-                        }
-                    }
-                }
-            });
-        });
-    }
+    // (df50: an allow list of statements, names and calls; B0282 for what an older deployment's checker accepted; and a program that
+    // calls such a function of a module it `use`s is told so where it calls it)
+    out.extend(crate::safefn::diagnostics(file, parsed, a, opts, info.dir));
 
     // the first batch of language enhancements: BYVAL / BYREF, defaults, named arguments, local types, CONST, ENUM, loops, FINALLY
     let (consts, const_errors) = crate::enhance::const_map(program, a);

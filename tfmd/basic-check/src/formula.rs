@@ -21,15 +21,6 @@ use std::collections::BTreeSet;
 /// The most refs one path in a formula may follow (`wmv limits`: `formula_ref_hops`).
 pub const REF_HOPS: usize = limits::FORMULA_REF_HOPS;
 
-/// Functions a formula may call: they give the same answer for the same values and touch nothing.
-const PURE: &[&str] = &[
-    "sum", "count", "max", "min", "any", "every", "no", "first", "last", "join", "round", "add_days", "add_months", "days_between", "format", "today", "now", "abs", "int", "ceil", "floor",
-    "fix", "frac", "mod", "sqrt", "exp", "ln", "len", "length", "upcase", "downcase", "lower", "trim", "trimb", "trimf", "left", "right", "mid", "index", "field", "dcount", "num", "alpha",
-    "occurrences", "starts_with", "ends_with", "year", "month", "day", "weekday", "parse", "original", "coalesce", "clamp", "split", "find", "sort", "keys", "has", "matches", "compare",
-    "space", "str", "seq", "char", "quote", "squote", "dquote", "select", "list", "collection", "replace", "change", "convert", "fold", "nfc", "iso_date", "day_number", "eq", "ne", "lt", "gt",
-    "le", "ge", "swapcase", "soundex", "date_add", "date_diff", "date_format", "sin", "cos", "tan", "atan", "values", "size", "date", "time", "timedate",
-];
-
 /// Functions that read the clock: a formula that calls one is `volatile` (never `stored`).
 const CLOCK: &[&str] = &["today", "now", "date", "time", "timedate", "mvdate", "mvtime"];
 
@@ -52,9 +43,9 @@ fn norm(s: &str) -> String {
     s.to_ascii_lowercase().replace('_', ".")
 }
 
+/// What a formula may call of the built-ins: THE one list of `safefn`, the clock functions and `has` (a formula is not a safe function).
 fn is_pure(name: &str) -> bool {
-    let n = norm(name);
-    PURE.iter().any(|p| norm(p) == n)
+    crate::safefn::formula_callable(name)
 }
 
 /// A problem found in a formula: where (line 1 is the formula's first line) and what.
@@ -1267,10 +1258,14 @@ pub fn check_file(file_label: &str, file: &str, src: &str, opts: &Options) -> Ve
     }
     // the safe functions of the modules it uses
     let mut safe: Vec<(String, String)> = Vec::new();
+    let mut module_texts: Vec<(String, String)> = Vec::new();
     for u in &uses {
         let text = opts.project.root.as_ref().and_then(|r| module_source(r, u)).or_else(|| opts.project.sources.as_ref().and_then(|m| m.get(u).cloned()));
         match text {
-            Some(s) => safe.extend(safe_functions_of(&s).into_iter().map(|x| (x.0, u.clone()))),
+            Some(s) => {
+                safe.extend(safe_functions_of(&s).into_iter().map(|x| (x.0, u.clone())));
+                module_texts.push((u.clone(), s));
+            }
             None => {
                 let l = src.lines().position(|l| l.trim().to_ascii_lowercase() == format!("use {}", u)).map(|p| p as u32 + 1).unwrap_or(1);
                 out.push(mk(file_label, span(l, 1, line_start(l), line_start(l)), "B0273", Severity::Error, format!("the module {} is not in the project (`programs/{}.bas`)", u, u)));
@@ -1318,67 +1313,25 @@ pub fn check_file(file_label: &str, file: &str, src: &str, opts: &Options) -> Ve
                 out.push(mk(file_label, span(line, p.col, line_start(line), line_start(line)), p.code, Severity::Error, format!("formula {}: {}", b.name, p.message)));
             }
         }
+        // a formula that calls a `safe function` the allow list refuses (DF-50 S12, C3): strict here; B0282 for an older deployment
+        let body_lc = b.body.to_ascii_lowercase();
+        for (m, text) in &module_texts {
+            let parsed = basic_syntax::parse(text);
+            for (func, _, msg, old) in crate::safefn::module_hits(&parsed, &opts.project, None) {
+                let calls = body_lc.match_indices(&func).any(|(i, w)| {
+                    let before = body_lc[..i].chars().next_back();
+                    before.map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '.')) && body_lc[i + w.len()..].trim_start().starts_with('(')
+                });
+                // (a module held in memory is already reported by the check of the translated source)
+                let said = out.iter().any(|d| (d.code == "B0274" || d.code == "B0282") && d.message.contains(&format!("({})", func)));
+                if !calls || said {
+                    continue;
+                }
+                let (code, sev) = if opts.legacy_safe && !old { ("B0282", Severity::Warning) } else { ("B0274", Severity::Error) };
+                out.push(mk(file_label, span(b.line, 1, line_start(b.line), line_start(b.line)), code, sev, format!("formula {} calls `{}` of the module {}, which is not safe: {}", b.name, func, m, msg)));
+            }
+        }
     }
     out
 }
 
-/// A `safe function` that does what a formula may not: the errors, by line.
-pub fn check_safe_routines(file: &str, parsed: &basic_syntax::Parsed) -> Vec<Diagnostic> {
-    unsafe_safe_routines(parsed).into_iter().map(|(_, sp, m)| mk(file, sp, "B0274", Severity::Error, m)).collect()
-}
-
-/// The `safe` functions of a module that are not safe: (the function's lower-case name, where, what is wrong).
-pub fn unsafe_safe_routines(parsed: &basic_syntax::Parsed) -> Vec<(String, Span, String)> {
-    use basic_syntax::walk::{walk_all_exprs, walk_stmts};
-    let mut out: Vec<(String, Span, String)> = Vec::new();
-    let mut safe_names: BTreeSet<String> = BTreeSet::new();
-    for s in &parsed.program.body {
-        if let StmtKind::Routine { prefix, name, .. } = &s.kind {
-            if prefix.iter().any(|p| p == "safe") {
-                safe_names.insert(name.to_ascii_lowercase());
-            }
-        }
-    }
-    for s in &parsed.program.body {
-        let StmtKind::Routine { prefix, name, body, .. } = &s.kind else { continue };
-        if !prefix.iter().any(|p| p == "safe") {
-            continue;
-        }
-        walk_stmts(body, &mut |st| {
-            let verb = match &st.kind {
-                StmtKind::Generic { verb, .. } => Some(verb.to_ascii_lowercase()),
-                StmtKind::Block { verb, .. } => Some(verb.to_ascii_lowercase()),
-                _ => None,
-            };
-            if let Some(v) = verb {
-                if matches!(
-                    v.as_str(),
-                    "read" | "readv" | "readu" | "write" | "writev" | "delete" | "clear" | "clearfile" | "transaction" | "execute" | "os_execute" | "call" | "print" | "display" | "input" | "stop" | "abort" | "sleep" | "chain"
-                        | "perform" | "rollback" | "loop" | "begin transaction" | "openseq" | "readseq" | "writeseq" | "writeseqf" | "closeseq" | "weofseq" | "open" | "close" | "lock" | "unlock" | "release" | "matread"
-                        | "matwrite" | "readblk" | "writeblk" | "osopen" | "osclose" | "osread" | "oswrite" | "osdelete" | "osbread" | "osbwrite" | "deletelist" | "sendmail" | "getlist" | "savelist" | "formlist"
-                        | "select" | "selectv" | "readnext" | "readlist"
-                ) {
-                    out.push((name.to_ascii_lowercase(), st.span, format!("a `safe` function ({}) may not use `{}`: a safe function has no side effects, it reads nothing but its arguments", name, v)));
-                }
-            }
-        });
-        walk_all_exprs(body, &mut |_, e| {
-            walk_expr_calls(e, &mut |n, sp| {
-                let l = n.to_ascii_lowercase();
-                if is_pure(&l) || safe_names.contains(&l) || !(basic_syntax::tables::FUNCTIONS.iter().any(|f| norm(f) == norm(&l)) || matches!(l.as_str(), "read" | "rnd" | "env")) {
-                    return;
-                }
-                out.push((name.to_ascii_lowercase(), sp, format!("a `safe` function ({}) may not call `{}`: a safe function has no side effects and reads nothing but its arguments", name, n)));
-            });
-        });
-    }
-    out
-}
-
-fn walk_expr_calls(e: &basic_syntax::Expr, f: &mut dyn FnMut(&str, Span)) {
-    basic_syntax::walk::walk_expr(e, &mut |x| {
-        if let basic_syntax::Expr::Call(n, _, sp) = x {
-            f(n, *sp);
-        }
-    });
-}

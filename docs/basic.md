@@ -358,7 +358,7 @@ subroutine bump(n)
    total = total + n
 end subroutine
 
-safe function with_vat(x) as number           // a safe function reads its arguments and nothing else
+safe function with_vat(x) as number           // a safe function has no effect: it uses its arguments and the pure functions only
    return x * 120 / 100
 end function
 ```
@@ -389,6 +389,27 @@ end function
   `byref` - for a whole-file function as for a subroutine, never for a parameter written `byval`.
 - **A routine may not take the name of a built-in function** (B0247) or the name of an enum, a constant or a variable (B0248).
 - **A `safe function`** that is given a record must type it (`safe function vat(o as orders) as number`: B0249).
+- **What a `safe function` may do is a list of what is allowed** (DF-50; anything not on the list is refused, one code, **B0274**, with
+  three messages). It may hold: an assignment to a name it owns (its parameters, the names it assigns, its `local`s and loop
+  variables), `local`, `const`, `if` (every form), `begin case`, `for` over a counter, `for each` over a list it owns or was given,
+  `exit` and `continue` in those, `return`, `throw`, `try` ... `catch` ... `finally`, `add`, `remove` and comments. It may call the
+  built-in functions that touch nothing (text, numbers, dates, lists: the one list a formula and a `where` use too) and other
+  `safe` functions. With the catalog it may read the fields of a record handed to it (`o.total`); it may not call a clock function
+  (`today()`: take the value once and pass it in), follow a ref out of the record (`o.customer.name`), read a file, read `session.*`
+  or an `@` variable, call `has`, or call anything of yours that is not `safe`. The three messages say which kind: **"statement"**
+  (a `shared`, `print`, `call`, `execute`, a file, lock, transaction or operating-system statement), **"call"** (a function that is not
+  allowed, `read(...)`, `rnd()`, `env()`, `today()` ..., or a routine of yours that is not `safe`) and **"read"** (a name it does not
+  own: a program's `shared` variable, a record of a file, a ref's far side, `session.*`). The fix is the same each time: pass the value
+  in as an argument, or make the called function `safe`.
+- **Only `where` and a formula are safe-only.** The keys of `for each ... by KEY` and the value forms of `sum`, `any`, `every` and `no`
+  (`sum(line.qty * line.price for line in order.lines)`) are ordinary expressions: they may call any function, once for each row in row order before the body runs. A
+  `safe` function is demanded where the expression is evaluated for a filter (`where`) or as a computed field, and nowhere else. At run time a `safe` function that nevertheless reaches a file, a record, the operating system or
+  a routine that is not `safe` stops with **`sys.safe.violation`**, which no `try` and no bare `catch` takes - the compile check and
+  the run guard together mean a `where` never has an effect.
+- **A program deployed before the allow list** keeps running. A deployment promoted before DF-50 is rebuilt with the checker of its own
+  day: a `safe function` the new rules refuse but the old ones let by is the warning **B0282** (listed with the program's problems, never
+  held, one DATABASE audit entry for each program and each module), and it runs exactly as it did, without the run guard, until it is
+  made safe and deployed again. A new deployment, `wmv basic check` and the first promotion of a version are strict.
 
 ### Default values and named arguments
 
@@ -1266,7 +1287,8 @@ A computed field is written in BASIC as a **formula**: a block `formula NAME as 
 `format`, `today` ...). It has no side effects: `read`, `write`, `delete`, `transaction`, `call`, `execute`, `print`, `stop`,
 `rnd`, `env`, an open-ended `loop`, `@ans` and an assignment to a field are each refused where written. The one function of yours
 it may call is a `safe function` of a module it names with `use` (`use formulas` at the top of the file, the function in
-`programs/formulas.bas`); a `safe function` that reads a record, writes or prints is an error (B0274). `wmv basic check
+`programs/formulas.bas`); a `safe function` that does anything the allow list of a `safe function` does not give it (reads a file or a
+ref, calls the clock or a function of yours that is not `safe`, writes or prints) is an error (B0274). `wmv basic check
 formulas/FILE.bas --project DIR --catalog FILE` reads the blocks. The catalog side - stored and virtual, `EVAL`, the limits
 `formula_steps` and `formula_ref_hops` - is in [catalog.md](catalog.md#formulas-computed-fields-in-the-basic-formula-language).
 A record's computed members are read in a program like fields (`order.order_total`, `order.lines[2].cost`) and never assigned.

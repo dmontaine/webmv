@@ -279,6 +279,10 @@ pub struct Routine {
     /// The parameter names, and how each is passed: `byval` unless the parameter says `byref`.
     pub pnames: Vec<String>,
     pub by: Vec<Option<String>>,
+    /// Marked `safe function` and found safe by the checker (df50): while one is running the VM refuses a file, the operating system, a
+    /// saved select list, `execute` and a call of a routine that is not safe (`sys.safe.violation`).  False for a function the checker of an
+    /// older deployment accepted (B0282): it runs exactly as before.
+    pub safe: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -303,6 +307,8 @@ pub struct Program {
     pub params: Vec<Param>,
     pub var_args: bool,
     pub api: bool,
+    /// The program is a whole-file `safe function` that passed the checker (df50), as `Routine::safe` says of a routine of the program.
+    pub safe: bool,
     /// `RUNS AS role`: the definer-rights declaration (effective only once an administrator approves the source).
     pub runs_as: Option<String>,
     pub nvars: usize,
@@ -353,7 +359,9 @@ pub fn compile(file: &str, src: &str, opts: &CompileOptions) -> Result<Compiled,
         return Err(errors);
     }
     let parsed = basic_syntax::parse_with(src, o.allow_dotted_names);
-    let mut p = gen::generate(file, &parsed.program, &o).map_err(|mut e| {
+    // df50 (S10): a rebuild of an older deployment leaves unmarked the `safe` functions only the new rules refuse (B0282)
+    let legacy = basic_check::legacy_safe_names(file, src, &o);
+    let mut p = gen::generate_with(file, &parsed.program, &o, legacy).map_err(|mut e| {
         basic_check::diag::attach_source(&mut e, src);
         e
     })?;

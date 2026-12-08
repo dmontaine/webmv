@@ -74,6 +74,10 @@ impl VmEvaluator {
         }
         let mut o = CompileOptions::default();
         o.check.project = basic_check::Project::from_sources(info.sources.clone());
+        // df50 S10: the modules are the live deployment's.  A new deployment was checked strictly (it has no new-rule hits, so this changes
+        // nothing for it); a function only the new rules refuse is an older deployment's, and the field over it keeps its answer
+        // (B0282: it runs unmarked).  The run stays `read_only` / `no_os` whatever the checker says.
+        o.check.legacy_safe = true;
         let c = compile(&b.label, &source, &o).map_err(|ds| ds.iter().map(|d| format!("{}: {}", d.code, d.message)).collect::<Vec<_>>().join("; "))?;
         let p = Arc::new(c.program);
         let mut m = self.cache.lock().unwrap_or_else(|e| e.into_inner());

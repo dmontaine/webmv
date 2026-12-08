@@ -45,8 +45,9 @@ pub struct Analysis {
     pub labels: Vec<LabelDef>,
     pub label_refs: Vec<(usize, String, Span)>,
     pub unresolved_includes: Vec<(String, Span)>,
-    /// The `safe` functions of the modules this file uses that are not safe: (module, function in lower case, what is wrong).
-    pub unsafe_uses: Vec<(String, String, String)>,
+    /// The `safe` functions of the modules this file uses that are not safe: (module, function in lower case, what is wrong, the old
+    /// rules of before df50 refused it too).
+    pub unsafe_uses: Vec<(String, String, String, bool)>,
     pub include_depth_errors: Vec<Span>,
     pub include_files: Vec<PathBuf>,
     pub has_file_stmt: bool,
@@ -420,8 +421,8 @@ impl<'a> Walker<'a> {
                 let parsed = parse(&text);
                 // what this module defines, against what the modules used before it define
                 if !self.in_include {
-                    for (f, _, m) in crate::formula::unsafe_safe_routines(&parsed) {
-                        self.a.unsafe_uses.push((args.to_string(), f, m));
+                    for (f, _, m, old) in crate::safefn::module_hits(&parsed, self.project, path.parent()) {
+                        self.a.unsafe_uses.push((args.to_string(), f, m, old));
                     }
                     let mut defs: Vec<String> = Vec::new();
                     for st in &parsed.program.body {

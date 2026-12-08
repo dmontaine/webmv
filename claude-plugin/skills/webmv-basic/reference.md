@@ -145,7 +145,7 @@ API parameter types (`name AS TYPE [OUT]` on a `SUBROUTINE ... API` line): text,
 
 COMMON lifetimes (one is required, B0130): session, run.
 
-## Diagnostic codes (191)
+## Diagnostic codes (192)
 
 B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv basic lint`). `fix` = `wmv basic lint --fix` repairs it mechanically.
 
@@ -309,6 +309,7 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0279 | error | `byval` and `byref` on one parameter |  |
 | B0280 | error | a statement the browser does not have |  |
 | B0281 | error | a program the browser cannot call |  |
+| B0282 | warning | a safe function the checker of its deployment accepted |  |
 | B0257 | info | names checked when the program runs |  |
 | B0211 | warning | pattern.am: a date pattern holds am |  |
 | B0197 | warning | the FOR variable is assigned inside its loop |  |

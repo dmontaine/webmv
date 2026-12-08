@@ -60,6 +60,11 @@ impl Vm {
     }
 
     pub(crate) fn func(&mut self, name: &str, a: Vec<Value>) -> R<Value> {
+        // df50 S9: a file value is not for a safe function - stopped before any argument is converted (`count(f)` would say "cannot be
+        // converted to a string")
+        if self.in_safe() && a.iter().any(|v| matches!(v, Value::File(_))) {
+            self.guard_safe("a file value")?;
+        }
         // `sum(order.lines.qty)`: a list read as the array of its elements by the functions that work over many values
         let a = if a.len() == 1 && matches!(name, "sum" | "max" | "min" | "maximum" | "minimum") {
             match crate::records::list_as_array(&a[0]) {
