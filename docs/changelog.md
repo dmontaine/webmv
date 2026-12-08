@@ -6,6 +6,23 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## `execute query` and `execute command` are removed forms (DF-32, 8 Dec 2026)
+
+**Changed (DF-32):** old: `execute query 'sentence'` and `execute command name with args` were refused as B0147 "EXECUTE QUERY / COMMAND
+is not built yet" - new: they are not built at all, they are removed forms with codes of their own. `execute query 'sentence' [clauses]`
+is **B0159** (error, `wmv basic check`): write `execute 'sentence'` with the same USING / CAPTURING / RETURNING / SILENT / list clauses;
+`wmv basic convert` deletes the word QUERY and the white space after it, nothing else (an old sentence in the string is rewritten in the same
+pass; a statement with a second defect of its own is left for a person). `execute command name with args` is **B0160**: write
+`call name(args)` (`call` passes arguments by reference and has no CAPTURING or RETURNING); `convert` lists it, it is never rewritten, and
+`wmv trust` / a deployment say "needs editing". A B0160 statement carries no other error. `query` and `command` are words only as the first
+item of an `execute` with a value after it; anywhere else (`execute s capturing query`, `command = 'x'`) they are ordinary variable names.
+**Shift:** a program that had `execute query 'x'` was refused at compile; converted to `execute 'x'` it compiles and stops at run with
+`sys.feature.not_yet_available`, as every `execute` does today (`execute` itself is not yet available) - it still does not run. B0147 now
+means only "a statement is missing a part".
+**Tightened (B0141, B2012):** a bare name was trusted in an API-reachable `execute` when the statement had the word `command`; no name is
+trusted for that word now (the form is B0160). `wmv basic describe --format json` gains `retired_codes` (code, successor, reason); the
+generated `reference.md` of the plugin lists them. (DF-27's "building them is DF-32" is history: they are retired, not built.)
+
 ## One diagnostic code, one meaning, every code explained (DF-31, 8 Dec 2026)
 
 **Fixed:** old: the compiler gave codes meanings the registry did not have - B0140 ("unknown file or field in REC<FILE::FIELD>") for

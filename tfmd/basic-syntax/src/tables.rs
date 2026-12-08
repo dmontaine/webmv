@@ -176,7 +176,7 @@ pub const VERBS: &[Verb] = &[
     v!("abort", "", "", "", "control"),
     v!("end", "", "", "", "control"),
     v!("chain", "", "", "", "control"),
-    v!("execute", "query command using with capturing silent returning passlist rtnlist stacklist trapping aborts", "c", "after:capturing after:returning after:rtnlist", "control"),
+    v!("execute", "using with capturing silent returning passlist rtnlist stacklist trapping aborts", "c", "after:capturing after:returning after:rtnlist", "control"),
     v!("phantom", "", "c", "", "control"),
     v!("set.exit.status", "", "", "", "control"),
     v!("quit", "", "", "", "control"),

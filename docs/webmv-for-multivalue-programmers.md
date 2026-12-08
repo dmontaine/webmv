@@ -922,7 +922,7 @@ resolved when the program is compiled, and assigning one is an error.
 and `SETTING` read the status.
 
 **In WebMV.** A sentence must not be built from text that came from a person. The forms are:
-`execute 'LIST orders WHERE amount > :limit' using limit = lim` (a value goes in as a parameter; `execute query` and `execute command` are not built and are refused, B0147), and a sentence in which only
+`execute 'LIST orders WHERE amount > :limit' using limit = lim` (a value goes in as a parameter; `execute query` is removed, B0159, and `convert` deletes the word; `execute command name with args` is removed, B0160: write `call name(args)`), and a sentence in which only
 **names** are computed: `execute $'LIST {fname} BY {sort_field}'`, where each `{...}` is looked up as a file or a field. `EXECUTE` of
 text built from data is an error in any code the API can reach (B0141); a `{...}` where a value goes is refused (B0256). `PERFORM` is
 not a statement. **`EXECUTE` of a sentence does not run yet** in a program run by `wmv basic run` or by the server: it stops with

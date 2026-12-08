@@ -574,7 +574,7 @@ fn convert_inner(file: &str, src: &str, opts: &Options, validator: Option<Valida
 
     // what is left: the old forms the checker still finds, and the rewrites the program could not take
     let mut reports: Vec<Report> = Vec::new();
-    for d in after.iter().filter(|d| is_batch(d)) {
+    for d in after.iter().filter(|d| is_batch(d) || d.code == "B0160") {
         let why = match (&d.fix, &d.fix_declined) {
             (_, Some(w)) => w.clone(),
             (Some(_), None) => {
@@ -774,6 +774,8 @@ pub fn kind_of(code: &str) -> &'static str {
         "B0254" => "by-reference parameter",
         "B0276" => "terminal",
         "B0148" => "ON for TO",
+        "B0159" => "EXECUTE QUERY",
+        "B0160" => "EXECUTE COMMAND",
         _ => "other",
     }
 }

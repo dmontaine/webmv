@@ -16,7 +16,7 @@ Only what runs is listed. A statement the machine does not run yet stops with `s
 that names its replacement (`wmv basic explain NAME`). A trailing `!` means the statement needs a THEN or ELSE clause. Words in `[...]` are extra keywords the statement takes.
 
 - **arrays** (6): add, convert [to in], del, ins [before], remove [from setting], swap [with in]
-- **control** (15): call, continue [for loop], end, exit [for loop], if, null, quit, return [to], set_status, sleep, stop, throw, until [do], void, while [do]
+- **control** (15): call, continue [for loop], end, exit [for loop], if!, null, quit, return [to], set_status, sleep, stop, throw, until [do], void, while [do]
 - **declarations** (8): deffun [local calling key var_args], file, precision [inherit], private [readonly], public [readonly], restricted [readonly], shared, use
 - **files** (22): clearfile, close, delete, deleteu, filelock, fileunlock, lock, open [readonly non_transactional sync]!, read!, readl!, readu!, readv!, readvl!, readvu!, recordlockl, recordlocku, release, unlock, write [creating_seqkey], writeu [creating_seqkey], writev, writevu
 - **os** (11): closeseq, deleteseq!, openseq [append overwrite readonly creating shared]!, osdelete, osread!, oswrite, readseq!, weofseq, writeblk, writeseq, writeseqf
@@ -125,9 +125,9 @@ Assignable: none.
 
 Removed (compile error B0109): @am, @svm, @user, @user.no, @filename, @pib, @sib, @pob, @sob.
 
-## Functions that run (138)
+## Functions that run (139)
 
-abs, abss, adds, alpha, ands, arg_present, assigned, bitand, bitor, bitxor, bytelen, caught, catalogued, char, collection, compare, convert, cos, count, date, day_number, dcount, del, divs, downcase, dquote, env, eq, eqs, exp, field, fieldstore, find, fmts, fold, ge, ges, glen, gt, gts, idiv, ifs, index, ins, int, inmat, iso_date, jparse, le, len, lens, ln, lower, lt, lts, matches, mod, mods, ne, nes, negs, nfc, not, nots, now, num, ors, quote, raise, recordlocked, right, rnd, round, seq, selectinfo, sin, soundex, space, spaces, sqrt, squote, status, str, strs, subs, sum, swapcase, system, tan, time, timedate, today, trim, trimb, trimf, trims, unassigned, upcase, vartype, frac, fix, ceil, floor, atan, sort, split, join, starts_with, ends_with, replace, min, max, clamp, coalesce, add_months, year, month, day, weekday, list, keys, has, left, mid, insert_sorted, insert_at, replace_at, format, parse, original, occurrences, is_null, read, read_or_new, new, add_days, days_between, fields
+abs, abss, adds, alpha, ands, arg_present, assigned, bitand, bitor, bitxor, bytelen, caught, catalogued, char, collection, compare, convert, cos, count, date, day_number, dcount, del, divs, downcase, dquote, env, eq, eqs, exp, field, fieldstore, find, fmts, fold, ge, ges, glen, gt, gts, idiv, ifs, index, ins, int, inmat, iso_date, jparse, le, len, lens, ln, lower, lt, lts, matches, mod, mods, ne, nes, negs, nfc, not, nots, now, num, ors, quote, raise, recordlocked, right, rnd, round, seq, selectinfo, sin, soundex, space, spaces, sqrt, squote, status, str, strs, subs, sum, swapcase, system, tan, time, timedate, today, trim, trimb, trimf, trims, unassigned, upcase, vartype, frac, fix, ceil, floor, atan, sort, split, join, starts_with, ends_with, replace, min, max, clamp, coalesce, add_months, year, month, day, weekday, list, keys, has, left, mid, insert_sorted, insert_at, replace_at, format, parse, original, occurrences, is_null, read, read_or_new, new, add_days, days_between, fields, partner
 
 Restricted (compile error B0108): kernel, option, pterm, testlock, getlocks.
 
@@ -145,7 +145,7 @@ API parameter types (`name AS TYPE [OUT]` on a `SUBROUTINE ... API` line): text,
 
 COMMON lifetimes (one is required, B0130): session, run.
 
-## Diagnostic codes (176)
+## Diagnostic codes (189)
 
 B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv basic lint`). `fix` = `wmv basic lint --fix` repairs it mechanically.
 
@@ -197,6 +197,8 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0140 | error | unknown file or field in REC<FILE::FIELD> |  |
 | B0142 | error | an old query sentence in an EXECUTE literal |  |
 | B0141 | error | EXECUTE of built text in an API-reachable program |  |
+| B0147 | error | a statement is missing a part it needs (or has one too many) |  |
+| B0148 | error | TO, not ON, in an OS or sequential write | yes |
 | B0144 | error | a built-in function given the wrong number of arguments, or a named argument it does not take |  |
 | B0145 | error | $MODE (other than UV.LOCATE) and $DICT are not supported |  |
 | B0146 | error | EXIT, CONTINUE, WHILE or UNTIL outside every loop |  |
@@ -205,6 +207,8 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0158 | error | no function, DEFFUN or routine of this name to call |  |
 | B0150 | warning | variable assigned but never read |  |
 | B0152 | warning | expression passed to a parameter the subroutine assigns |  |
+| B0159 | error | EXECUTE QUERY is removed | yes |
+| B0160 | error | EXECUTE COMMAND is removed |  |
 | B0161 | error | API parameter without a type |  |
 | B0163 | error | unknown type |  |
 | B0164 | error | ASSERT outside a TEST program |  |
@@ -301,7 +305,10 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0273 | error | a formulas file that is not well formed |  |
 | B0274 | error | a safe function that is not safe |  |
 | B0276 | error | terminal input and screens are not part of WebMV |  |
+| B0280 | error | a statement the browser does not have |  |
+| B0281 | error | a program the browser cannot call |  |
 | B0257 | info | names checked when the program runs |  |
+| B0211 | warning | pattern.am: a date pattern holds am |  |
 | B0197 | warning | the FOR variable is assigned inside its loop |  |
 | B2001 | lint | AND / OR mixed | yes |
 | B2002 | lint | ** chain | yes |
@@ -334,6 +341,6 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B2031 | lint | number followed by a name |  |
 | B2032 | lint | CHAR(251-255) or a multi-byte delimiter |  |
 
-Retired codes, which `wmv basic explain CODE` still answers: B0143 is retired to B0113 (a local subroutine or label that does not exist is one meaning, a label referenced but not defined); B0151 is retired with no successor (a program no longer needs a final END); B2010 and B2019 are retired to B0276.
+Retired codes, which `wmv basic explain CODE` still answers: B2010 is retired to B0276 (WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now); B2019 is retired to B0276 (WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now); B0143 is retired to B0113 (a local subroutine or a label that does not exist is one meaning, a label referenced but not defined: B0113 reports it now); B0151 is retired with no successor (a program no longer needs a final END, so there is nothing for it to report).
 
 B0144, B0149, B0153, B0158, B0280 and B0281 are reported by the compiler (`wmv basic run`, a deployment, a test), not by `wmv basic check`; `wmv basic explain CODE` says which in its `Reported by` line, and `wmv basic describe --format json` gives each code a `stage`. B0149 is a guard: a program that shows it is a defect in WebMV - report it.

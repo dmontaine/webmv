@@ -85,8 +85,10 @@ fn serve_says_what_it_did_about_the_malloc_arenas() {
     let (seen, _) = serve(&data, &key, &[("GLIBC_TUNABLES", "glibc.malloc.arena_max=3")]);
     says(&seen, "memory arenas: 3 (GLIBC_TUNABLES)");
     // anything else is not taken, and the raw value is never printed
-    let (seen, _) = serve(&data, &key, &[("MALLOC_ARENA_MAX", "abc")]);
+    // (DF-40: the sentinel is long and not hex - `abc` once matched a random audit hash by chance)
+    const BAD: &str = "zzq-not-a-number-zzq";
+    let (seen, _) = serve(&data, &key, &[("MALLOC_ARENA_MAX", BAD)]);
     says(&seen, "memory arenas: 8 (WebMV; the operator's value was not a plain number)");
     // (glibc's own loader may warn about the value before `main`: that line is not WebMV's, C2)
-    assert!(!seen.iter().filter(|l| l.starts_with('{')).any(|l| l.contains("abc")), "{:?}", seen);
+    assert!(!seen.iter().filter(|l| l.starts_with('{')).any(|l| l.contains(BAD)), "{:?}", seen);
 }

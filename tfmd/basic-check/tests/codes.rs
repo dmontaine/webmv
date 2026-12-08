@@ -214,8 +214,14 @@ fn expressions_passed_to_assigned_parameters_are_found() {
 
 #[test]
 fn api_reachable_programs_refuse_built_execute() {
-    let ok = "subroutine s(a as text) api\nexecute query 'list orders' using a\nexecute command run.report with a\nreturn\nend\n";
+    let ok = "subroutine s(a as text) api\nexecute 'list orders' using a\nreturn\nend\n";
     assert!(!has(&check_source("t.bas", ok, &Options::default()), "B0141"));
+    // DF-32 X6: no bare name is trusted for the word `command`, anywhere
+    let cmd = "subroutine s(a as text) api\nexecute a capturing command\nreturn\nend\n";
+    assert!(has(&check_source("t.bas", cmd, &Options::default()), "B0141"));
+    let q = "subroutine s(a as text) api\nexecute query a\nreturn\nend\n";
+    let ds = check_source("t.bas", q, &Options::default());
+    assert!(has(&ds, "B0159") && has(&ds, "B0141"), "{:?}", codes_of(&ds));
     let bad = "subroutine s(a as text) api\nexecute 'list ' : a\nreturn\nend\n";
     assert!(has(&check_source("t.bas", bad, &Options::default()), "B0141"));
     // a trigger or computed field is flagged by the caller through the option

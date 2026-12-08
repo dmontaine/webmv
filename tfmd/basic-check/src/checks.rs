@@ -476,21 +476,18 @@ pub fn check_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis, opts: &Option
                 if verb != "execute" {
                     return;
                 }
-                let is_command = items.iter().any(|i| matches!(i, Item::Kw(k) if k == "command"));
+                // (DF-32 X6: no bare name is trusted because the statement once said `command`; that form is B0160 now)
                 let first = items.iter().find_map(|i| if let Item::Expr(e) = i { Some(e) } else { None });
                 let safe = match first {
                     Some(Expr::Str(..)) => true,
                     // a sentence written in place whose every `{...}` is a name is not built-up text (names stage 5, row 188)
-                    Some(Expr::Interp(parts, ..)) if !is_command => basic_syntax::sentence::holes(parts).iter().all(|h| matches!(h, basic_syntax::sentence::Hole::File | basic_syntax::sentence::Hole::Name)),
-                    Some(Expr::Name(..)) if is_command => true,
-                    // `execute command run.report`: a program named with a dot (the dotted name is B0207's to say)
-                    Some(e @ Expr::Dot(..)) if is_command && e.dotted_name().is_some() => true,
+                    Some(Expr::Interp(parts, ..)) => basic_syntax::sentence::holes(parts).iter().all(|h| matches!(h, basic_syntax::sentence::Hole::File | basic_syntax::sentence::Hole::Name)),
                     _ => false,
                 };
                 if !safe {
                     let mut msg = String::from("EXECUTE of text built at run time is refused in an API-reachable program: write the sentence in place, execute 'sentence', and pass values with USING params");
                     // a sentence built in a variable first is built-up text; written in place, with a name in each hole, it is not
-                    if !is_command && matches!(first, Some(Expr::Name(..))) {
+                    if matches!(first, Some(Expr::Name(..))) {
                         msg.push_str(". A sentence built in a variable is built-up text: put the sentence directly in execute, as execute $'LIST {fname} BY {sort_field}' (a name in each {...}), and pass values with `using name = value`");
                     }
                     out.push(mk(file, s.span, "B0141", Severity::Error, msg));
@@ -582,6 +579,19 @@ pub fn check_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis, opts: &Option
     let misfits = crate::shapes::check(info, program, a, &out);
     out.extend(misfits);
     out.retain(|d| !(d.code == "B0111" && dotted_starts.contains(&d.start)));
+    // DF-32 (E3): a statement refused with B0160 carries no other ERROR (the program's name, a bare name in an API program ...);
+    // warnings elsewhere are unaffected
+    let mut command_spans: Vec<(usize, usize)> = Vec::new();
+    walk_stmts(&program.body, &mut |s| {
+        if let StmtKind::Generic { verb, items, .. } = &s.kind {
+            if verb == "execute" && matches!(items.first(), Some(Item::Kw(k)) if k == "command") {
+                command_spans.push((s.span.start, s.span.end));
+            }
+        }
+    });
+    if !command_spans.is_empty() {
+        out.retain(|d| d.code == "B0160" || d.severity != Severity::Error || !command_spans.iter().any(|(a, b)| d.start >= *a && d.start <= *b));
+    }
     out.sort_by(|x, y| x.start.cmp(&y.start).then(x.code.cmp(y.code)));
     out
 }

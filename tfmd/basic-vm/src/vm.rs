@@ -1554,7 +1554,7 @@ impl Vm {
                 d.session.rollback();
                 self.status = 1021;
             }
-            Instr::Execute { kind, nusing, named, capturing, returning, silent } => self.op_execute(*kind, *nusing as usize, *named, *capturing, *returning, *silent)?,
+            Instr::Execute { nusing, named, capturing, returning, silent } => self.op_execute(*nusing as usize, *named, *capturing, *returning, *silent)?,
             Instr::Locate { nargs } => {
                 let order = self.pop_s()?;
                 let mut a = Vec::new();
@@ -1817,7 +1817,7 @@ impl Vm {
         Ok(())
     }
 
-    fn op_execute(&mut self, kind: u8, nusing: usize, named: u32, capturing: bool, returning: bool, silent: bool) -> R<()> {
+    fn op_execute(&mut self, nusing: usize, named: u32, capturing: bool, returning: bool, silent: bool) -> R<()> {
         if self.cfg.read_only {
             return Err(Raise::new("sys.read_only", "this run is read-only (a computed field): it cannot EXECUTE"));
         }
@@ -1837,7 +1837,7 @@ impl Vm {
         pairs.reverse();
         let text_ = self.pop_s()?;
         let list0 = self.session.lists[0].as_ref().map(|l| l.ids[l.pos..].to_vec());
-        let req = ExecRequest { kind, text: text_.clone(), using, named: pairs, list0 };
+        let req = ExecRequest { text: text_.clone(), using, named: pairs, list0 };
         let Some(ex) = self.executor.as_mut() else {
             return Err(Raise::not_available("EXECUTE (the query engine and command processor)"));
         };

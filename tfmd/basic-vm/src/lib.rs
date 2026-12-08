@@ -7,8 +7,7 @@
 //! The VM owns all of its state (no Rust recursion for CALL, GOSUB or TRY).  A run finishes, stops or fails: there is no
 //! terminal, so a program never waits for a line (its input is its parameters, the records it reads and a form's values).
 //!
-//! Interfaces the host implements: [`value::CatalogView`] (the `catalog` crate), [`Executor`] (EXECUTE QUERY / COMMAND
-//! and CALL stubs) and [`Output`] (the run's output: a captured buffer or the operator's console).
+//! Interfaces the host implements: [`value::CatalogView`] (the `catalog` crate), [`Executor`] (EXECUTE and CALL stubs) and [`Output`] (the run's output: a captured buffer or the operator's console).
 
 mod b2a;
 /// A browser program's form and `run_event` (the trial of 2 Dec 2026): in both builds, it needs no store.
@@ -270,8 +269,6 @@ impl Output for StdoutOutput {
 /// One EXECUTE handed to the executor.
 #[derive(Clone, Debug, Default)]
 pub struct ExecRequest {
-    /// 0 plain sentence, 1 QUERY, 2 COMMAND.
-    pub kind: u8,
     pub text: String,
     pub using: Vec<String>,
     /// The values given by name (`using limit = lim`): the sentence's `:limit` takes the value, as a value, never as text of the sentence.

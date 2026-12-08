@@ -41,6 +41,8 @@ pub const BATCH_CODES: &[&str] = &[
     "B0276",
     // DF-27: ON in an OS or sequential write is written TO (B0147, a missing part, has no rewrite: a person says what is meant)
     "B0148",
+    // DF-32: `execute query VALUE` is `execute VALUE`.  (B0160, `execute command`, is NOT here: convert lists it, a person writes the call)
+    "B0159",
 ];
 
 pub(crate) fn removed_diag(file: &str, span: Span, code: &'static str, severity: Severity, msg: String, desc: &str, edits: impl Into<std::sync::Arc<[Edit]>>, why: Option<String>) -> Diagnostic {
@@ -52,6 +54,34 @@ pub(crate) fn removed_diag(file: &str, span: Span, code: &'static str, severity:
         d.fix_declined = why;
     }
     d
+}
+
+/// The rewrite of `execute query VALUE ...` (DF-32, E4): the word QUERY and the white space after it, up to the value, on one line -
+/// and nothing else.  No rewrite (and why) when the word is not found where the keyword stands, or the result would be a statement of
+/// its own error (E5: `execute query 'x' capturing`).
+fn execute_query_fix(src: &str, verb_end: usize, items: &[Item]) -> (Vec<Edit>, String) {
+    let b = src.as_bytes();
+    let blank = |c: u8| c == b' ' || c == b'\t';
+    let mut p = verb_end;
+    while p < b.len() && blank(b[p]) {
+        p += 1;
+    }
+    let word = src.get(p..p + 5).unwrap_or("");
+    let after = b.get(p + 5).copied();
+    if !word.eq_ignore_ascii_case("query") || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.') {
+        return (vec![], "the word QUERY is not written next to EXECUTE on its line".to_string());
+    }
+    let mut q = p + 5;
+    while q < b.len() && blank(b[q]) {
+        q += 1;
+    }
+    if q >= b.len() || b[q] == b'\n' || b[q] == b'\r' {
+        return (vec![], "the value does not follow QUERY on the same line".to_string());
+    }
+    if crate::shapes::misfit_items("execute", &items[1..], false).is_some() {
+        return (vec![], "the statement has a second defect of its own: without QUERY it would be refused as a statement missing a part, so QUERY was not removed".to_string());
+    }
+    (vec![Edit { start: p, end: q, replacement: String::new() }], String::new())
 }
 
 fn text<'a>(src: &'a str, e: &Expr) -> &'a str {
@@ -172,6 +202,25 @@ pub fn check(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnostic
                 vec![],
                 Some(format!("{} hands the run to another program and never comes back: whether CALL fits depends on the program", verb.to_uppercase())),
             )),
+            // DF-32: `execute query VALUE ...` is `execute VALUE ...`; `execute command NAME with ARGS` is `call NAME(ARGS)` (a person writes it)
+            "execute" => match items.first() {
+                Some(Item::Kw(k)) if k == "query" => {
+                    let (edits, why) = execute_query_fix(src, verb_end, items);
+                    let why = if edits.is_empty() { Some(why) } else { None };
+                    out.push(removed_diag(file, vsp, "B0159", Severity::Error, crate::shapes::EXECUTE_QUERY_REMOVED.to_string(), "write execute 'sentence'", edits, why));
+                }
+                Some(Item::Kw(k)) if k == "command" => out.push(removed_diag(
+                    file,
+                    vsp,
+                    "B0160",
+                    Severity::Error,
+                    crate::shapes::EXECUTE_COMMAND_REMOVED.to_string(),
+                    "",
+                    vec![],
+                    Some("EXECUTE COMMAND ran a program by name with arguments: call passes them by reference and has no CAPTURING or RETURNING, so what fits depends on the program".to_string()),
+                )),
+                _ => {}
+            },
             "equate" => {
                 // EQUATE name TO value [, name TO value]: CONST when every value is a constant expression
                 let mut parts: Vec<(String, &Expr)> = Vec::new();

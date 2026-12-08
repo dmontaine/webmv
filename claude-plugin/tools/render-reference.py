@@ -119,4 +119,23 @@ for x in d["diagnostics"]:
     w("| %s | %s | %s | %s |" % (x["code"], x["severity"], x["title"].replace("|", "/"), "yes" if x["fixable"] else ""))
 w("")
 
+# the retired codes and the stage note come from describe's own data (retired_codes, each diagnostic's stage): never written by hand
+retired = d.get("retired_codes", [])
+if retired:
+    parts = []
+    for r in retired:
+        # (the reason is printed word for word, as describe gives it, less one final full stop)
+        reason = r["reason"].removesuffix(".")
+        if r["successor"]:
+            parts.append("%s is retired to %s (%s)" % (r["code"], r["successor"], reason))
+        else:
+            parts.append("%s is retired with no successor (%s)" % (r["code"], reason))
+    w("Retired codes, which `wmv basic explain CODE` still answers: " + "; ".join(parts) + ".")
+    w("")
+compiled = sorted(x["code"] for x in d["diagnostics"] if x["stage"] == "compile")
+if compiled:
+    names = ", ".join(compiled[:-1]) + " and " + compiled[-1] if len(compiled) > 1 else compiled[0]
+    w("%s %s reported by the compiler (`wmv basic run`, a deployment, a test), not by `wmv basic check`; `wmv basic explain CODE` says which in its `Reported by` line, and `wmv basic describe --format json` gives each code a `stage`.%s" % (names, "are" if len(compiled) > 1 else "is", " B0149 is a guard: a program that shows it is a defect in WebMV - report it." if "B0149" in compiled else ""))
+    w("")
+
 sys.stdout.write("\n".join(out))

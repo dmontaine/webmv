@@ -135,7 +135,8 @@ pub fn listing(loaded: &Loaded, trusts: &[Approval], json: bool) -> String {
     for (a, problem) in uncompiled(loaded, trusts) {
         let state = match &problem {
             // (DF-27, FD27-14: `convert` writes only the codes of its batch, B0148 among them; a statement that lacks a part, B0147,
-            // needs a person: sending the administrator to `convert` for it would be a circle)
+            // needs a person: sending the administrator to `convert` for it would be a circle.  DF-32 (E2): B0159, `execute query`, is in the
+            // batch - convert deletes the word - and B0160, `execute command`, is NOT: convert only lists it, so it "needs editing")
             Some(code) if basic_check::removed::BATCH_CODES.contains(&code.as_str()) || code.is_empty() => format!("needs conversion: wmv basic convert {}", a.name),
             Some(_) => format!("needs editing: wmv basic check {}", a.name),
             None => "not deployed".to_string(),

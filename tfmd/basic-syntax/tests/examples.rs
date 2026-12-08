@@ -248,7 +248,38 @@ fn s4_6_ending_and_handing_over() {
     ok("stop 'msg'\nstop\nabort 'bad'\nabort\nchain 'command'\n");
     ok("execute 'cmd' capturing v\nexecute 'cmd' silent\nexecute 'cmd' returning r passlist l rtnlist m stacklist trapping aborts\n");
     ok("phantom 'x'\nset.exit.status 2\nquit\nnull\n");
+    // (DF-32: these two parse - the checker refuses them as removed forms, B0159 / B0160 - with the word as the FIRST item)
     ok("execute query \"list orders with total > :t\" using t capturing out\nexecute command run.report with a, b\n");
+}
+
+fn first_item_is_word(src: &str, word: &str) -> bool {
+    let p = ok(src);
+    matches!(&p.body[0].kind, StmtKind::Generic { items, .. } if matches!(items.first(), Some(Item::Kw(k)) if k == word))
+}
+
+#[test]
+fn df32_e1_query_and_command_are_the_removed_word_only_first_and_before_a_value() {
+    for src in ["execute query 'x'\n", "execute QUERY $'list {f}'\n", "execute query 5\n", "execute query s\n", "execute query(x)\n", "execute query query\n"] {
+        assert!(first_item_is_word(src, "query"), "{}", src);
+    }
+    assert!(first_item_is_word("execute command run_report with a, b\n", "command"));
+    // not a value start: an ordinary name
+    for src in [
+        "execute query\n",
+        "execute command capturing out\n",
+        "execute command with a\n",
+        "execute query using a\n",
+        "execute query returning r\n",
+        "execute query silent\n",
+        "execute query ; print 1\n",
+        "execute query // a comment\n",
+        "execute s capturing query\n",
+        "execute 'x' using a returning command\n",
+    ] {
+        let p = ok(src);
+        let StmtKind::Generic { items, .. } = &p.body[0].kind else { panic!("{}", src) };
+        assert!(!items.iter().any(|i| matches!(i, Item::Kw(k) if k == "query" || k == "command")), "{}: {:?}", src, items);
+    }
 }
 
 #[test]

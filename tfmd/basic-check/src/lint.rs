@@ -271,10 +271,11 @@ pub fn lint_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis) -> Vec<Diagnos
                 }
                 "execute" => {
                     let first = items.iter().find_map(|i| if let Item::Expr(e) = i { Some(e) } else { None });
-                    let is_command = items.iter().any(|i| matches!(i, Item::Kw(k) if k == "command"));
+                    // (DF-32 X6: no bare name is trusted because of the word `command`; E3: a B0160 statement carries no other finding)
+                    let removed_command = matches!(items.first(), Some(Item::Kw(k)) if k == "command");
                     // a sentence written in place with a name in each `{...}` is not built-up text (names stage 5)
-                    let names_only = matches!(first, Some(Expr::Interp(parts, ..)) if !is_command && basic_syntax::sentence::holes(parts).iter().all(|h| matches!(h, basic_syntax::sentence::Hole::File | basic_syntax::sentence::Hole::Name)));
-                    let literal = matches!(first, Some(Expr::Str(..))) || names_only || (is_command && matches!(first, Some(Expr::Name(..))));
+                    let names_only = matches!(first, Some(Expr::Interp(parts, ..)) if basic_syntax::sentence::holes(parts).iter().all(|h| matches!(h, basic_syntax::sentence::Hole::File | basic_syntax::sentence::Hole::Name)));
+                    let literal = matches!(first, Some(Expr::Str(..))) || names_only || removed_command;
                     if !literal {
                         out.push(lint_diag(info, s.span, "B2012", "EXECUTE of text built at run time; write the sentence in place, execute 'sentence', and pass values with USING params"));
                     }

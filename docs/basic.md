@@ -586,6 +586,8 @@ show --format json`) the converter also renames the positions of described files
 | `fmt(x, 'R2')` | `x 'R2'` (a format after a value) |
 | `stop`, `throw`, `return` | `ABORT` (`CHAIN` and `ENTER`: write `call`) |
 | `case else` | `CASE 1` as the default |
+| `execute 'sentence'` | `execute query 'sentence'` (B0159) |
+| `call name(args)` | `execute command name with args` (B0160) |
 | `const name = value` | `EQUATE name TO value` |
 | `min max len jparse env idiv replace sort` | `minimum maximum length jsonparse getenv div pwr change swap sortl sorts dsort` |
 | `format(x, decimals = 2, width = 10)` and the named formats; `parse(text, 'date')` | `fmt(x, 'R2#10')`, `x 'R2'`, `oconv(x, 'D4/')`, `iconv(x, 'D')` |
@@ -1229,8 +1231,10 @@ branch take no THEN or ELSE, and no ON ERROR - write a `try` ... `catch` for an 
 `if` takes THEN and ELSE (at least one), not ON ERROR; the statements that do branch (the `os...` and `...seq` ones, `read` of a
 list, `readnext`, `savelist`, `execute` ...) run their bodies. `while` and `until` are written inside a `loop`, `for` or `for each`
 (`WHILE is only allowed inside a loop`, B0146 - the code of a plain `exit` or `continue` outside every loop too, which `wmv basic check` shows; a named `exit for` whose loop is not open is B0172); a statement used as a loop's condition (`loop while readseq line from f do`) must be one that
-branches. `execute query` and `execute command` are not built yet and are refused (`EXECUTE QUERY is not built yet: execute
-'sentence'`).
+branches. `execute query` and `execute command` are removed forms: `execute query 'sentence'` is refused as B0159 (write
+`execute 'sentence'`, the same clauses; `wmv basic convert` deletes the word) and `execute command name with args` as B0160 (write
+`call name(args)`; `convert` lists it for a person, since `call` passes by reference and has no CAPTURING or RETURNING). `execute`
+itself is not yet available at run, so a converted program compiles and stops with `sys.feature.not_yet_available`.
 
 **Select lists count against the run's memory.** The list a `select` (or `sselect`) leaves active, a `formlist`, a `getlist` copy, the list
 an `execute` returns, and every list `savelist` keeps by name are charged to the run's memory (`run.memory`) for as long as the run holds

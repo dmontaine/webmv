@@ -841,6 +841,16 @@ impl<'a> Parser<'a> {
         if v.has_keyword("in") {
             self.no_in = true;
         }
+        // DF-32 (E1): `execute query ...` / `execute command ...` - the word is the removed form ONLY as the first item and only when a
+        // value starts right after it; anywhere else `query` / `command` is an ordinary name.  The checker refuses it (B0159 / B0160).
+        if v.name == "execute" {
+            if let Some(Token { tok: Tok::Name(w), .. }) = self.tok() {
+                if matches!(w.as_str(), "query" | "command") && self.value_starts_at(1) {
+                    lead.push(Item::Kw(w.clone()));
+                    self.bump();
+                }
+            }
+        }
         let mut items = if v.name == "while" || v.name == "until" { self.parse_cond_items() } else { self.parse_items() };
         self.no_in = saved_in;
         if !lead.is_empty() {
@@ -1953,6 +1963,16 @@ impl<'a> Parser<'a> {
             Some(Token { tok: Tok::Str(..) | Tok::Num(..) | Tok::At(_) | Tok::IStr(..), .. }) => true,
             Some(Token { tok: Tok::Name(w), .. }) => !self.is_kw(w) && !matches!(w.as_str(), "not" | "is" | "like" | "then" | "else" | "end" | "next" | "where" | "by" | "for"),
             Some(Token { tok: Tok::P(c), .. }) => matches!(c, '(' | '@' | '-' | '+' | '['),
+            _ => false,
+        }
+    }
+
+    /// Does a VALUE start at the token `n` ahead: a string, `$'...'`, a number, a name that is no keyword of the statement, or `(`?
+    fn value_starts_at(&self, n: usize) -> bool {
+        match self.peek(n) {
+            Some(Token { tok: Tok::Str(..) | Tok::IStr(..) | Tok::Num(..), .. }) => true,
+            Some(Token { tok: Tok::Name(w), .. }) => !self.is_kw(w),
+            Some(Token { tok: Tok::P('('), .. }) => true,
             _ => false,
         }
     }

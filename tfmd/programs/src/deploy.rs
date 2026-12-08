@@ -678,6 +678,7 @@ impl Registry {
         for p in &l.problems {
             let (name, rest) = p.split_once(": ").unwrap_or((p.as_str(), ""));
             let code = rest.split_whitespace().next().unwrap_or("");
+            // (DF-32, E2: B0159 is in the batch, so `convert`; B0160 is not, so it says "check": a person writes the call)
             let fix = if basic_check::removed::BATCH_CODES.contains(&code) { "wmv basic convert" } else { "wmv basic check" };
             eprintln!("wmv: the deployed program {} does not compile under this version ({}): see `{} {}`", name, code, fix, name);
         }

@@ -374,6 +374,11 @@ fn grouped_for<'a>(verb: &str, items: &'a [Item], allow_do: bool) -> Vec<Grouped
     g
 }
 
+/// B0159's message (DF-32, M1): the checker (removed.rs) and the compiler's guard say it the same way.
+pub const EXECUTE_QUERY_REMOVED: &str = "EXECUTE QUERY is removed: write execute 'sentence' (the same clauses); `wmv basic convert` rewrites it";
+/// B0160's message (DF-32, M2).
+pub const EXECUTE_COMMAND_REMOVED: &str = "EXECUTE COMMAND is removed: run a program with call name(args); `wmv basic convert` lists it for a person to change";
+
 /// Does the statement `verb items` fit one of its shapes?  `None` when it does (or the verb has no row).  `allow_do`: the statement
 /// is the condition of a loop, which may end in `do`.  ON in place of TO in an OS or sequential write is B0148, not B0147.
 pub fn misfit_items(verb: &str, items: &[Item], allow_do: bool) -> Option<Finding> {
@@ -385,11 +390,12 @@ pub fn misfit_items(verb: &str, items: &[Item], allow_do: bool) -> Option<Findin
         return None;
     }
     let groups = grouped_for(verb, items, allow_do);
+    // DF-32 (E1): the parser reads `query` / `command` as a word only as the first item with a value after it; those are removed forms
     if verb == "execute" {
-        for g in &groups {
-            if g.kw == "query" || g.kw == "command" {
-                return Some(found(format!("EXECUTE {} is not built yet: execute 'sentence'", g.kw.to_ascii_uppercase())));
-            }
+        match items.first() {
+            Some(Item::Kw(k)) if k == "query" => return Some(Finding { code: "B0159", message: EXECUTE_QUERY_REMOVED.to_string() }),
+            Some(Item::Kw(k)) if k == "command" => return Some(Finding { code: "B0160", message: EXECUTE_COMMAND_REMOVED.to_string() }),
+            _ => {}
         }
     }
     if row.shapes.iter().any(|s| fits(s, &groups)) {

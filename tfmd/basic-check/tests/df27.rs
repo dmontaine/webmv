@@ -103,8 +103,7 @@ fn t1_the_short_form_of_each_row_is_refused_with_the_rows_words() {
         ("for i = 1 to 3 while x\nnext i", "FOR takes no WHILE or UNTIL"),
         ("for each y\nnext y", "FOR EACH needs IN and the collection"),
         ("for each k, v in rec delimiter ','\nnext", "FOR EACH key, value takes no DELIMITER"),
-        ("execute query 'list orders'", "EXECUTE QUERY is not built yet: execute 'sentence'"),
-        ("execute command 'x'", "EXECUTE COMMAND is not built yet: execute 'sentence'"),
+        ("execute", "EXECUTE needs the sentence: execute 'LIST ORDERS'"),
     ];
     for (body, words) in cases {
         refused(body, words);
@@ -291,6 +290,9 @@ fn t13_the_words_never_name_the_forms_that_are_not_built() {
         let text = format!("{} {}", info.title, info.explanation);
         assert!(!text.to_lowercase().contains("execute query") && !text.to_lowercase().contains("execute command"), "{}: {}", c, text);
     }
+    // DF-32 (X5): B0147 keeps only "a statement is missing a part"; the two forms are B0159 / B0160 now
+    let text = basic_check::codes::lookup("B0147").expect("B0147").explanation.to_lowercase();
+    assert!(!text.contains("not built yet") && !text.contains("execute query"), "{}", text);
     let d = check_source("t.bas", "subroutine s(a as text) api\nexecute 'list ' : a\nreturn\nend\n", &Options::default());
     let m = d.iter().find(|d| d.code == "B0141").expect("B0141").message.to_lowercase();
     assert!(!m.contains("execute query") && !m.contains("execute command"), "{}", m);

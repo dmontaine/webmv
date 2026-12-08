@@ -2176,8 +2176,8 @@ impl Gen {
                 });
             }
             "execute" => {
-                let kind = if grp(&g, "query").is_some() { 1 } else if grp(&g, "command").is_some() { 2 } else { 0 };
-                let cmd = g.iter().find(|x| x.kw.is_empty() || x.kw == "query" || x.kw == "command").and_then(|x| x.args.first().copied());
+                // (`execute query ...` / `execute command ...` are refused above, by the shapes guard: B0159 / B0160)
+                let cmd = g.iter().find(|x| x.kw.is_empty()).and_then(|x| x.args.first().copied());
                 let Some(cmd) = cmd else { self.dropped(s, verb); return };
                 // an interpolated sentence: each `{...}` is a name, looked up and checked when this runs (names stage 5)
                 match cmd {
@@ -2230,7 +2230,7 @@ impl Gen {
                 }
                 let cap = grp(&g, "capturing").and_then(|x| x.args.first().copied());
                 let ret = grp(&g, "returning").and_then(|x| x.args.first().copied());
-                self.emit(Instr::Execute { kind, nusing: usings.len() as u8, named, capturing: cap.is_some(), returning: ret.is_some(), silent: grp(&g, "silent").is_some() });
+                self.emit(Instr::Execute { nusing: usings.len() as u8, named, capturing: cap.is_some(), returning: ret.is_some(), silent: grp(&g, "silent").is_some() });
                 if let Some(r) = ret {
                     self.store_top(r);
                 }

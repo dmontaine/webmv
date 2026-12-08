@@ -96,8 +96,18 @@ const SHORT: &[&str] = &[
     "writev x on f, id",
     "transaction 1",
     "for each k, v in rec delimiter ','\nnext k",
-    "execute query 'list orders'",
 ];
+
+#[test]
+fn df32_the_removed_execute_forms_are_refused_by_the_generator_with_their_own_codes() {
+    let r = generate_only("execute query 'list orders'");
+    assert_eq!(codes(&r), vec!["B0159"], "{:?}", codes(&r));
+    let r = generate_only("a = 1\nexecute command run_report with a");
+    assert_eq!(codes(&r), vec!["B0160"], "{:?}", codes(&r));
+    // a variable named query / command is an ordinary name
+    let r = generate_only("s = 'x'\nexecute s capturing query");
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+}
 
 #[test]
 fn t4_the_generator_refuses_a_statement_missing_a_part() {

@@ -140,6 +140,10 @@ pub fn describe_json() -> J {
             ])
         })
         .collect();
+    let retired: Vec<J> = crate::codes::RETIRED_CODES
+        .iter()
+        .map(|r| J::obj(vec![("code", J::s(r.code)), ("successor", r.successor.map_or(J::Null, J::s)), ("reason", J::s(r.reason))]))
+        .collect();
     J::obj(vec![
         ("language", J::s("WebMV BASIC")),
         ("reference_version", J::Num(2)),
@@ -171,6 +175,8 @@ pub fn describe_json() -> J {
         ("parameter_marks", J::strs(&["byval", "byref"])),
         ("common_lifetimes", J::strs(&["session", "run"])),
         ("diagnostics", J::Arr(codes)),
+        // DF-32 (C1): the numbers that are never emitted again, each with the code that took its cases (or null) and why; `diagnostics` stays registered codes only
+        ("retired_codes", J::Arr(retired)),
     ])
 }
 

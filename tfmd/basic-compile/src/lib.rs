@@ -162,9 +162,8 @@ pub enum Instr {
     /// Jump when a `rollback` undid the transaction (after a joined block, to leave the one it joined).
     JumpIfAborted(u32),
     /// `[command, using...]` pushes captured (if `capturing`), returning (if `returning`).
-    /// `kind`: 0 plain sentence, 1 query, 2 command.
     /// `named`: bit i set means the i-th `using` argument is a pair (`limit = lim`: its name, then its value) - names stage 5.
-    Execute { kind: u8, nusing: u8, named: u32, capturing: bool, returning: bool, silent: bool },
+    Execute { nusing: u8, named: u32, capturing: bool, returning: bool, silent: bool },
     /// `[item, array, args.., order]` pushes position; flag then/else.  `nargs` 0-2: the field / value path.
     Locate { nargs: u8 },
     /// `ins x before arr<f,v,s>` / `del arr<f,v,s>`: `[x, array, args..]` -> new array.
