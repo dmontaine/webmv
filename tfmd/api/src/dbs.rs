@@ -87,6 +87,12 @@ impl Hub {
     }
 }
 
+/// The subject of a decision the handle makes about a stored record (decrypt, a masked write) with no request in hand: the arms of
+/// `decide` that these ask never read the door.  The one place the handle names a door (listed in the source scan).
+fn store_subject(p: &Principal) -> auth::authz::Subject<'_> {
+    auth::authz::Subject::of_principal(auth::authz::Door::Api, p)
+}
+
 pub struct DbHandle {
     pub name: String,
     pub db: Database,
@@ -197,7 +203,7 @@ impl DbHandle {
     /// True when the caller may read this field in clear: granted, or an elevated admin's break glass.
     pub fn may_decrypt(&self, p: &Principal, file: &str, field: u32) -> bool {
         // (`field.decrypt`: granted; else, in admin mode, a live break-glass entry - asked only on a miss)
-        let subject = auth::authz::Subject::of_principal(auth::authz::Door::Api, p);
+        let subject = store_subject(p);
         auth::authz::decide(&subject, auth::authz::Privilege::FieldDecrypt, &auth::authz::Object::db(&self.name).file(file).field(field), &crate::facts::GlassFacts(self)).is_ok()
     }
 
@@ -316,7 +322,7 @@ impl DbHandle {
             } else if !self.may_decrypt(p, &file.name, f) {
                 if !new_field.is_empty() || old_field.is_some() {
                     // (`field.write_encrypted`: a field masked for this caller is not changed by them)
-                    let subject = auth::authz::Subject::of_principal(auth::authz::Door::Api, p);
+                    let subject = store_subject(p);
                     if let Err(d) = auth::authz::decide(&subject, auth::authz::Privilege::FieldWriteEncrypted, &auth::authz::Object::db(&self.name).masked(true), &auth::authz::NoFacts) {
                         return Err(ApiError::from(d).with("field", auth::jx::s(&crate::recshape::name_at(self, &file.name, f))));
                     }

@@ -154,12 +154,18 @@ fn fail_response(issuer: &str, f: Fail) -> Response {
     }
 }
 
+/// The door of the consent screens and the device page: an app's sign-in pages are the API's own (they have no request context of their
+/// own here).  The one place the sign-in flow names a door (listed in the source scan).
+fn consent_door() -> auth::authz::Door {
+    auth::authz::Door::Api
+}
+
 /// The scopes a role may be offered: a user's read, create, update and delete; a developer's all six.
 ///
 /// `level` is the role the offer is for: `None` when no database was open to the person (every gate closed), and then the offer is
 /// made as for a user - the one default of the consent screens that RUNS today, kept exactly (`oauth.offer` with no level).
 pub(crate) fn offered(level: Option<Level>, asked: &[String]) -> Vec<String> {
-    let subject = auth::authz::Subject::offered_to(level);
+    let subject = auth::authz::Subject::offered_to(consent_door(), level);
     auth::SCOPES
         .iter()
         .filter(|s| asked.iter().any(|a| a == **s) && decide(&subject, Privilege::OauthOffer, &Object::db("").scope(s), &auth::authz::NoFacts).is_ok())
@@ -170,7 +176,7 @@ pub(crate) fn offered(level: Option<Level>, asked: &[String]) -> Vec<String> {
 /// A closed gate or a missing standing that would stop the token: its name and the words for the person.  Open, it gives the role
 /// the gate proved (no default is made up afterwards).
 pub(crate) fn gate_block(api: &Api, u: &User, client: &Client, db: &str, audience: &str) -> Result<Level, (&'static str, String)> {
-    let subject = auth::authz::Subject::person(auth::authz::Door::Api, u);
+    let subject = auth::authz::Subject::person(consent_door(), u);
     auth::authz::consent(&subject, &Object::db(db).people(&client.people).audience_name(audience), &Facts::new(api)).map_err(|d| (d.gate.unwrap_or("gate"), d.detail))
 }
 

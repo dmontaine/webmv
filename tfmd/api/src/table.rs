@@ -32,8 +32,8 @@ use crate::queries::{query_error, ApiHost};
 use crate::records::valid_id;
 use crate::Ctx;
 use auth::jx::{self, Get};
-use crate::facts::ask;
-use auth::authz::{Door, Object, Privilege};
+use crate::facts::{ask, may};
+use auth::authz::{Object, Privilege};
 use http::Response;
 use journal::audit::{self, Action, Entry, Outcome};
 use query::{Input, Params, RunCtx};
@@ -45,7 +45,7 @@ use text::json::{self, Json};
 
 /// `db.develop` for the person of an app's request.
 fn develops(a: &AppCtx) -> bool {
-    ask(Door::App, &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).is_ok()
+    ask(a.door(), &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).is_ok()
 }
 
 /// How long a held result lives after its last use.
@@ -480,7 +480,7 @@ fn list_tree(ff: &FF, conds: Vec<Json>, sort: Option<Json>, limit: Option<usize>
 }
 
 fn run_tree(a: &AppCtx, ctx: &Ctx, tree: &Json, params: &Params) -> ApiResult<query::ResultSet> {
-    let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone() };
+    let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone(), door: a.door() };
     let snap = a.dbh.db.store().snapshot()?;
     let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, a.p.user(), Input::Tree(tree), params, &mut RunCtx::default()).map_err(query_error)?;
     Ok(out.result)
@@ -1243,7 +1243,7 @@ fn commit_pref(a: &AppCtx, ctx: &Ctx, key: &[u8], value: Option<&str>, entry: Op
 fn layout_of(a: &AppCtx, ff: &FF, b: &Json) -> ApiResult<Json> {
     let bad = |m: String| ApiError::new(422, "table.layout_invalid", m);
     let mut items: Vec<(&str, Json)> = Vec::new();
-    let known = |k: &str| ff.field(k).is_some_and(|f| !f.hidden && (f.path.is_empty() || a.p.rights_for(&f.path[0].0).has(auth::Right::Read)));
+    let known = |k: &str| ff.field(k).is_some_and(|f| !f.hidden && (f.path.is_empty() || may(a.door(), &a.p, auth::Right::Read, &a.dbh.name, &f.path[0].0)));
     if let Some(cols) = b.get("columns") {
         let Json::Arr(list) = cols else { return Err(bad("The columns member must be a list of field keys. Send one.".into())) };
         let mut seen = Vec::new();
@@ -1360,7 +1360,7 @@ pub fn put_view(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(_) => return Err(ApiError::bad("The scope must be person or app. Send one of them.")),
     };
     if app_scope {
-        ask(Door::App, &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).map_err(|d| ApiError::from(d.says("Only a developer saves a view for everyone who uses the app. Save it as your own view instead.")))?;
+        ask(a.door(), &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).map_err(|d| ApiError::from(d.says("Only a developer saves a view for everyone who uses the app. Save it as your own view instead.")))?;
     }
     // the same checks as a query: a hidden, masked or encrypted field cannot be saved into a view either
     let src = parse_source(&a, &ff, &b)?;
@@ -1399,7 +1399,7 @@ pub fn delete_view(ctx: &mut Ctx) -> ApiResult<Response> {
     let name = view_name(ctx.param("view"))?.to_string();
     let app_scope = ctx.req.query_param("scope").as_deref() == Some("app");
     if app_scope {
-        ask(Door::App, &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).map_err(|d| ApiError::from(d.says("Only a developer removes a view saved for everyone who uses the app.")))?;
+        ask(a.door(), &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).map_err(|d| ApiError::from(d.says("Only a developer removes a view saved for everyone who uses the app.")))?;
     }
     let (scope, who) = if app_scope { ("app", "") } else { ("person", a.p.user()) };
     let key = pref_key("view", &a.app, &ff.name, scope, who, &name);

@@ -88,6 +88,7 @@ pub(crate) fn stream(ctx: &mut Ctx, format: Format) -> ApiResult<Response> {
     };
     let prefix: Option<Vec<u8>> = ctx.req.query_param("prefix").filter(|p| !p.is_empty()).map(|p| valid_id(&p)).transpose()?;
     let client = ctx.client.clone();
+    let door = ctx.door();
     // ONE snapshot, taken now: what the stream shows is the file as it is at this moment
     let snap = dbh.db.store().snapshot()?;
     let ct = match format {
@@ -97,7 +98,7 @@ pub(crate) fn stream(ctx: &mut Ctx, format: Format) -> ApiResult<Response> {
     Ok(Response::new(200).header("Transfer-Encoding", "chunked").header("Vary", "Accept").header("X-Accel-Buffering", "no").stream(
         ct,
         Box::new(move |sink| {
-            let lens = match Lens::new(&dbh, &p, &file) {
+            let lens = match Lens::new(&dbh, &p, &file, door) {
                 Ok(l) => l,
                 Err(_) => return,
             };

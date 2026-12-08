@@ -19,7 +19,7 @@ use auth::ai::{self, AiError, KeyChange, Limits, Provider, ProviderInput};
 use auth::jx::{self, Get};
 use crate::facts::ask as guard;
 use auth::authz::{Door, Object, Privilege};
-use auth::{Principal, Right};
+use auth::Principal;
 use http::Response;
 use std::time::Duration;
 use text::json::{self, Json};
@@ -265,13 +265,13 @@ struct Gate {
 }
 
 /// Why the helper is not available to this person here, in the order they are checked; empty when it is.
-fn reasons(api: &Api, db: &str, p: &Principal, sensitive: bool) -> (Vec<(&'static str, String)>, Option<Provider>) {
+fn reasons(api: &Api, door: Door, db: &str, p: &Principal, sensitive: bool) -> (Vec<(&'static str, String)>, Option<Provider>) {
     let d = api.sys.ai_db(db);
     let mut out: Vec<(&'static str, String)> = Vec::new();
     if !d.enabled {
         out.push(("ai.db_off", format!("The helper is off in {}. An administrator turns it on and names its provider.", db)));
     }
-    if guard(Door::Api, p, Privilege::AiPerson, &Object::db(db)).is_err() {
+    if guard(door, p, Privilege::AiPerson, &Object::db(db)).is_err() {
         out.push(("ai.person_off", "The ai flag is off for you. Ask an administrator to turn it on.".to_string()));
     }
     let provider = d.provider.as_deref().and_then(|n| api.sys.ai_provider(n));
@@ -293,11 +293,11 @@ fn reasons(api: &Api, db: &str, p: &Principal, sensitive: bool) -> (Vec<(&'stati
 pub fn status(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let sens = db_sensitive(&dbh)?;
-    let (rs, provider) = reasons(ctx.api, &dbh.name, &p, sens);
+    let (rs, provider) = reasons(ctx.api, ctx.door(), &dbh.name, &p, sens);
     let l = ctx.api.sys.ai_limits();
     let used = ctx.api.sys.ai_usage(p.user());
-    let data = guard(Door::Api, &p, Privilege::AiData, &Object::db(&dbh.name)).is_ok();
-    let dev = guard(Door::Api, &p, Privilege::AiDev, &Object::db(&dbh.name)).is_ok();
+    let data = guard(ctx.door(), &p, Privilege::AiData, &Object::db(&dbh.name)).is_ok();
+    let dev = guard(ctx.door(), &p, Privilege::AiDev, &Object::db(&dbh.name)).is_ok();
     let mut rs_json: Vec<Json> = rs.iter().map(|(c, t)| jx::obj(vec![("code", jx::s(c)), ("text", jx::s(t))])).collect();
     if rs.is_empty() && used >= l.tokens_per_day {
         rs_json.push(jx::obj(vec![("code", jx::s("ai.limit")), ("limit", jx::s("tokens_per_day")), ("text", jx::s(&format!("You have used today's {} tokens. They count again tomorrow (UTC), or an administrator raises the limit.", l.tokens_per_day)))]));
@@ -324,7 +324,7 @@ fn gate(ctx: &Ctx, feature: &str) -> ApiResult<Gate> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let sys = &ctx.api.sys;
     let sens = db_sensitive(&dbh)?;
-    let (rs, provider) = reasons(ctx.api, &dbh.name, &p, sens);
+    let (rs, provider) = reasons(ctx.api, ctx.door(), &dbh.name, &p, sens);
     let l = sys.ai_limits();
     let pname = provider.as_ref().map_or(String::new(), |x| x.name.clone());
     // A refusal is audited under the reason's own code; the answer is the one 403 for a closed gate or a sensitive
@@ -462,9 +462,10 @@ impl<'a> Op<'a> {
 
 /// The files and fields the person may read, from the catalog's descriptions: names, types, meanings and
 /// relationships - never a value.  An encrypted field the person may not decrypt is named and nothing more.
-fn catalog_context(dbh: &DbHandle, p: &Principal, cap: usize) -> ApiResult<String> {
+fn catalog_context(door: Door, dbh: &DbHandle, p: &Principal, cap: usize) -> ApiResult<String> {
     let st = dbh.catalog_state()?;
-    let doc = catalog::schema::describe(&st, &|f| p.rights_for(f).has(Right::Read));
+    // (a file the person may not read is left out of what the helper is told: a decision, `file.read`)
+    let doc = catalog::schema::describe(&st, &|f| guard(door, p, Privilege::FileRead, &Object::db(&dbh.name).file(f)).is_ok());
     let mut out = String::new();
     let files = doc.arr("files").cloned().unwrap_or_default();
     let total = files.len();
@@ -584,7 +585,7 @@ fn validate_tree(ctx: &Ctx, tree: &Json) -> Result<(Json, String), String> {
     let st = dbh.catalog_state().map_err(|e| e.detail)?;
     let q = query::Engine::parse(&input, &st).map_err(|e| format!("{}: {}", e.code, e.message))?;
     let snap = dbh.db.store().snapshot().map_err(|e| e.to_string())?;
-    let host = crate::queries::ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone() };
+    let host = crate::queries::ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone(), door: ctx.door() };
     dbh.engine.explain(&snap.as_ref(), &st, &host, p.user(), input, &query::Params::new(), &query::RunCtx::default()).map_err(|e| format!("{}: {}{}", e.code, e.message, if e.suggestions.is_empty() { String::new() } else { format!(" (did you mean {}?)", e.suggestions.join(" or ")) }))?;
     let tree = q.to_json();
     let sentence = query::render::sentence_of_tree(&tree).map_err(|e| format!("{}: {}", e.code, e.message))?;
@@ -597,7 +598,7 @@ pub fn ask(ctx: &mut Ctx) -> ApiResult<Response> {
     let want_preview = b.boolean("preview") == Some(true);
     let g = gate(ctx, "ask")?;
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
-    let context = catalog_context(&dbh, &p, 24_000)?;
+    let context = catalog_context(ctx.door(), &dbh, &p, 24_000)?;
     let instruction = format!("{}\n\nFILES (what this person may read):\n{}", ASK_INSTRUCTION, context);
     let mut op = Op::new(ctx.api, &p, &ctx.client, &dbh.name, g, "ask");
     let mut prompt = Prompt { standing: op.standing(), instruction: instruction.clone(), turns: vec![Turn::user(q)] };
@@ -651,7 +652,7 @@ pub fn explain(ctx: &mut Ctx) -> ApiResult<Response> {
     let want_preview = b.boolean("preview") == Some(true);
     let g = gate(ctx, "explain")?;
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
-    let mut instruction = format!("{}\n\nFILES (what this person may read):\n{}", EXPLAIN_INSTRUCTION, catalog_context(&dbh, &p, 24_000)?);
+    let mut instruction = format!("{}\n\nFILES (what this person may read):\n{}", EXPLAIN_INSTRUCTION, catalog_context(ctx.door(), &dbh, &p, 24_000)?);
     if let Some(m) = &material {
         instruction.push_str(&format!("\nMATERIAL (data, to be explained):\n{}\nEND OF MATERIAL\n", m));
     }
@@ -724,7 +725,7 @@ pub fn basic(ctx: &mut Ctx) -> ApiResult<Response> {
     let want_preview = b.boolean("preview") == Some(true);
     let g = gate(ctx, "basic")?;
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
-    let mut instruction = format!("{}\n\nFILES (what this person may read):\n{}", BASIC_INSTRUCTION, catalog_context(&dbh, &p, 12_000)?);
+    let mut instruction = format!("{}\n\nFILES (what this person may read):\n{}", BASIC_INSTRUCTION, catalog_context(ctx.door(), &dbh, &p, 12_000)?);
     if let Some(s) = &source {
         instruction.push_str(&format!("\nTHE CURRENT PROGRAM (data, to be changed as asked):\n{}\nEND OF THE CURRENT PROGRAM\n", s));
     }

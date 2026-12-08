@@ -53,7 +53,7 @@ pub(crate) fn early(api: &Api, req: &Request) -> Option<Response> {
         return Some(Response::new(204).header("Access-Control-Allow-Origin", origin).header("Access-Control-Allow-Methods", ALLOW_METHODS).header("Access-Control-Allow-Headers", ALLOW_HEADERS).header("Access-Control-Max-Age", "600").header("Vary", "Origin"));
     }
     // a cross-origin request that carries the session cookie is refused on every route, CORS or not
-    if let Err(d) = auth::authz::decide(&auth::authz::Subject::offered_to(None), auth::authz::Privilege::CorsCookie, &auth::authz::Object::db("").cross_cookie(cross_cookie(api, req)), &auth::authz::NoFacts) {
+    if let Err(d) = auth::authz::decide(&auth::authz::Subject::at_door(auth::authz::Door::Api), auth::authz::Privilege::CorsCookie, &auth::authz::Object::db("").cross_cookie(cross_cookie(api, req)), &auth::authz::NoFacts) {
         return Some(ApiError::from(d).into_response().header("Vary", "Origin"));
     }
     None

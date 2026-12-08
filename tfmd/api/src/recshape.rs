@@ -189,6 +189,8 @@ pub(crate) struct Lens<'a> {
     pub p: &'a Principal,
     pub file: &'a FileInfo,
     st: Arc<State>,
+    /// The door the request came through: what the lens asks `decide` at.
+    pub door: auth::authz::Door,
 }
 
 struct Body {
@@ -211,16 +213,16 @@ impl<'a> Lens<'a> {
     /// The lens of a request's file: the catalog as it stands now.
     pub fn of(ctx: &'a crate::Ctx) -> ApiResult<Lens<'a>> {
         let dbh: &'a DbHandle = ctx.dbh()?;
-        Lens::new(dbh, ctx.principal()?, ctx.file()?)
+        Lens::new(dbh, ctx.principal()?, ctx.file()?, ctx.door())
     }
 
-    pub fn new(dbh: &'a DbHandle, p: &'a Principal, file: &'a FileInfo) -> ApiResult<Lens<'a>> {
-        Ok(Lens { dbh, p, file, st: dbh.catalog_state()? })
+    pub fn new(dbh: &'a DbHandle, p: &'a Principal, file: &'a FileInfo, door: auth::authz::Door) -> ApiResult<Lens<'a>> {
+        Ok(Lens { dbh, p, file, st: dbh.catalog_state()?, door })
     }
 
     /// A lens over a catalog state read before (a stream shows many records of one state).
-    pub fn with_state(dbh: &'a DbHandle, p: &'a Principal, file: &'a FileInfo, st: Arc<State>) -> Lens<'a> {
-        Lens { dbh, p, file, st }
+    pub fn with_state(dbh: &'a DbHandle, p: &'a Principal, file: &'a FileInfo, st: Arc<State>, door: auth::authz::Door) -> Lens<'a> {
+        Lens { dbh, p, file, st, door }
     }
 
     fn def(&self) -> Option<&FileDef> {
@@ -280,7 +282,7 @@ impl<'a> Lens<'a> {
         // the whole answer is refused, with the reason a direct ref to that file gives
         if let Some(def) = self.def() {
             for f in def.fields.iter().filter(|f| f.computed.is_some()) {
-                if let Some((target, step)) = catalog::computed::first_unreadable(&self.st, &self.file.name, f, &|n| crate::facts::ask(auth::authz::Door::Api, self.p, auth::authz::Privilege::FileRead, &auth::authz::Object::db(&self.dbh.name).file(n)).is_ok()) {
+                if let Some((target, step)) = catalog::computed::first_unreadable(&self.st, &self.file.name, f, &|n| crate::facts::may(self.door, self.p, auth::Right::Read, &self.dbh.name, n)) {
                     return Err(ApiError::denied("grant", format!("The computed field {} reads the file {} through {}, which you may not read. Ask an administrator for the read right on it.", f.name, target, step)).with("field", jx::s(&f.name)).with("file", jx::s(&target)));
                 }
             }

@@ -12,9 +12,11 @@
 use crate::apps::{audience_of, ff_of_json, frozen_forms_of};
 use crate::dbs::DbHandle;
 use crate::err::{ApiError, ApiResult};
+use crate::facts::ask;
 use crate::Ctx;
+use auth::authz::{Door, Object, Privilege};
 use auth::jx::{self, Get};
-use auth::{Level, Principal, Right};
+use auth::{Level, Principal};
 use catalog::State;
 use http::Response;
 use journal::audit::{self, Action, Entry, Outcome};
@@ -25,14 +27,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use text::json::{self, Json};
 
 /// What the query layer asks of a person whose reach is being checked: only their grants.
-struct GrantHost<'a>(&'a Principal);
+struct GrantHost<'a> {
+    p: &'a Principal,
+    door: Door,
+}
 
 impl query::Host for GrantHost<'_> {
     fn may_read(&self, file: &str) -> bool {
-        self.0.rights_for(file).has(Right::Read)
+        // (`file.read`)
+        ask(self.door, self.p, Privilege::FileRead, &Object::db("").file(file)).is_ok()
     }
     fn may_decrypt(&self, file: &str, pos: u32) -> bool {
-        self.0.can_decrypt(file, pos)
+        // (`field.decrypt`: a member's principal is not in admin mode, so there is no break glass to ask)
+        ask(self.door, self.p, Privilege::FieldDecrypt, &Object::db("").file(file).field(pos)).is_ok()
     }
     fn present(&self, _file: &str, _ks: u32, _id: &[u8], stored: &[u8], _encrypted: &[u32]) -> Vec<u8> {
         stored.to_vec()
@@ -53,7 +60,7 @@ fn members(ctx: &Ctx, db: &str, aud: &Json) -> ApiResult<Vec<(String, Principal)
     for u in sys.users().map_err(ApiError::internal)? {
         let Some(p) = sys.principal(&u, db, None, false) else { continue };
         // (`app.use`: the person listed, or their role named)
-        if crate::facts::ask(auth::authz::Door::Api, &p, auth::authz::Privilege::AppUse, &auth::authz::Object::db(db).audience(Some(&listed))).is_ok() {
+        if ask(ctx.door(), &p, Privilege::AppUse, &Object::db(db).audience(Some(&listed))).is_ok() {
             out.insert(u.name.clone(), p);
         }
     }
@@ -72,7 +79,7 @@ fn placeholder(ty: &str) -> Json {
 }
 
 /// Can `p` run this saved query?  The error of the query layer, when not.
-fn query_ok(st: &State, p: &Principal, qj: &Json) -> Result<(), String> {
+fn query_ok(door: Door, st: &State, p: &Principal, qj: &Json) -> Result<(), String> {
     let mut params = Params::new();
     params.insert("me".into(), Json::Str(p.user().to_string()));
     params.insert("today".into(), Json::Str("2026-01-01".into()));
@@ -86,7 +93,7 @@ fn query_ok(st: &State, p: &Principal, qj: &Json) -> Result<(), String> {
         (_, Some(t)) => query::Query::from_json(t).map_err(|e| e.message)?,
         _ => return Err("the query has neither a sentence nor a tree".into()),
     };
-    let host = GrantHost(p);
+    let host = GrantHost { p, door };
     let r = Resolver::new(st, &host, &params, catalog::value::now_secs());
     r.resolve(&q).map_err(|e| format!("{}: {}", e.code, e.message))?;
     if let Some(w) = qj.get("where_fixed") {
@@ -195,14 +202,14 @@ fn problems(ctx: &Ctx, dbh: &DbHandle, st: &State, loaded: &Loaded, app_json: &J
                     }
                 }
                 for file in files {
-                    if !p.rights_for(&file).has(Right::Read) {
+                    if ask(ctx.door(), &p, Privilege::FileRead, &Object::db(&dbh.name).file(&file)).is_err() {
                         out.push(jx::obj(vec![("who", jx::s(&who)), ("form", jx::s(fname)), ("error", jx::s(&format!("may not read file {}", file)))]));
                     }
                 }
             } else if let Some(q) = e.str("query") {
                 let Some(f) = loaded.file("query", q) else { continue };
                 let Ok(qj) = json::parse(&f.text) else { continue };
-                if let Err(m) = query_ok(st, &p, &qj) {
+                if let Err(m) = query_ok(ctx.door(), st, &p, &qj) {
                     out.push(jx::obj(vec![("who", jx::s(&who)), ("query", jx::s(q)), ("error", jx::s(&m))]));
                 }
             } else if let Some(d) = e.str("dashboard") {
@@ -211,7 +218,7 @@ fn problems(ctx: &Ctx, dbh: &DbHandle, st: &State, loaded: &Loaded, app_json: &J
                 for q in dj.arr("tiles").map(|v| v.as_slice()).unwrap_or(&[]).iter().filter_map(|t| t.str("query")) {
                     let Some(f) = loaded.file("query", q) else { continue };
                     let Ok(qj) = json::parse(&f.text) else { continue };
-                    if let Err(m) = query_ok(st, &p, &qj) {
+                    if let Err(m) = query_ok(ctx.door(), st, &p, &qj) {
                         out.push(jx::obj(vec![("who", jx::s(&who)), ("dashboard", jx::s(d)), ("query", jx::s(q)), ("error", jx::s(&m))]));
                     }
                 }

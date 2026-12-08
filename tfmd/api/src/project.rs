@@ -146,7 +146,7 @@ pub fn get_project_tree(ctx: &mut Ctx) -> ApiResult<Response> {
     // files: fields, refs, indexes - only the files the caller may read
     let mut files = Vec::new();
     for (name, meta) in &st.files {
-        if !p.rights_for(name).has(Right::Read) {
+        if !crate::facts::may(ctx.door(), &p, Right::Read, &dbh.name, name) {
             continue;
         }
         let page = format!("#/db/{}/f/{}", enc(&db), enc(name));
@@ -561,7 +561,7 @@ pub fn get_project_uses(ctx: &mut Ctx) -> ApiResult<Response> {
     };
     let file = meta.row.name.clone();
     // a developer whose grant does not reach the file may not ask where its fields are used
-    crate::facts::ask(auth::authz::Door::Api, &p, auth::authz::Privilege::FileRead, &auth::authz::Object::db(&dbh.name).file(&file)).map_err(|d| ApiError::from(d.says("Your grant does not reach this file, so where its fields are used is not shown to you.")))?;
+    crate::facts::ask(ctx.door(), &p, auth::authz::Privilege::FileRead, &auth::authz::Object::db(&dbh.name).file(&file)).map_err(|d| ApiError::from(d.says("Your grant does not reach this file, so where its fields are used is not shown to you.")))?;
     let Some(fd) = meta.def.as_ref().and_then(|d| d.field(field_in)) else {
         return Err(ApiError::new(422, "field.unknown", format!("The file {} has no field {}.", file, field_in)).with("field", jx::s(field_in)));
     };

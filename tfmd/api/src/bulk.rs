@@ -23,9 +23,8 @@ use crate::recshape::{self, Lens};
 use crate::records::{locked, with_txn};
 use crate::Ctx;
 use crate::facts::ask;
-use auth::authz::{Door, Object, Privilege};
+use auth::authz::{Object, Privilege};
 use auth::jx::{self, Get};
-use auth::Right;
 use http::{timefmt, Response};
 use journal::audit::{self, Action, Entry, Outcome};
 use query::{Input, Params, RunCtx};
@@ -66,7 +65,7 @@ fn open_token(ctx: &Ctx, token: &str) -> ApiResult<Json> {
     let j = json::parse(&text).map_err(|_| bad())?;
     let me = ctx.principal()?;
     let dbname = &ctx.dbh()?.name;
-    ask(Door::Api, me, Privilege::BulkPlan, &Object::db(dbname).owner(j.str("user")).plan_db(j.str("db")))?;
+    ask(ctx.door(), me, Privilege::BulkPlan, &Object::db(dbname).owner(j.str("user")).plan_db(j.str("db")))?;
     if j.num("exp").unwrap_or(0) < audit::now_ms() {
         return Err(ApiError::new(410, "bulk.plan_expired", "The plan expired. Plan again."));
     }
@@ -92,7 +91,7 @@ fn no_update_right(file: &str) -> ApiError {
 fn select(ctx: &Ctx, file: &str, where_: &Json) -> ApiResult<Selected> {
     let (dbh, p) = (ctx.dbh()?, ctx.principal()?);
     let info = dbh.file(file)?.ok_or_else(|| file_missing(file))?;
-    if !p.rights_for(file).has(Right::Update) {
+    if ask(ctx.door(), p, Privilege::FileUpdate, &Object::db(&dbh.name).file(file)).is_err() {
         return Err(no_update_right(file));
     }
     let required = || ApiError::new(422, "bulk.where_required", "A where is required: a condition over the file, such as STATUS = 'open'.");
@@ -107,7 +106,7 @@ fn select(ctx: &Ctx, file: &str, where_: &Json) -> ApiResult<Selected> {
         m.retain(|(k, _)| k != "columns" && k != "sort");
         m.push(("columns".into(), Json::Arr(vec![jx::obj(vec![("expr", jx::obj(vec![("id", jx::b(true))]))])])));
     }
-    let host = ApiHost { dbh, p, client: ctx.client.clone() };
+    let host = ApiHost { dbh, p, client: ctx.client.clone(), door: ctx.door() };
     let snap = dbh.db.store().snapshot()?;
     let mut params = Params::new();
     params.insert("me".into(), Json::Str(p.user().to_string()));
@@ -146,7 +145,7 @@ pub(crate) fn matching_ids(ctx: &Ctx, file: &str, where_: &str) -> ApiResult<Vec
         m.retain(|(k, _)| k != "columns" && k != "sort");
         m.push(("columns".into(), Json::Arr(vec![jx::obj(vec![("expr", jx::obj(vec![("id", jx::b(true))]))])])));
     }
-    let host = ApiHost { dbh, p, client: ctx.client.clone() };
+    let host = ApiHost { dbh, p, client: ctx.client.clone(), door: ctx.door() };
     let snap = dbh.db.store().snapshot()?;
     let mut params = Params::new();
     params.insert("me".into(), Json::Str(p.user().to_string()));
@@ -273,11 +272,11 @@ fn plan_rows(ctx: &mut Ctx, b: &Json) -> ApiResult<Response> {
         return Err(ApiError::new(422, "bulk.too_many", "More records were selected than one bulk update may change. Narrow the selection.").with("count", jx::n(rows.len() as u64)).with("limit", jx::n(max as u64)));
     }
     let info = dbh.file(&file)?.ok_or_else(|| file_missing(&file))?;
-    if !p.rights_for(&file).has(Right::Update) {
+    if ask(ctx.door(), &p, Privilege::FileUpdate, &Object::db(&dbh.name).file(&file)).is_err() {
         return Err(no_update_right(&file));
     }
     prune_undo(&dbh)?;
-    let lens = Lens::new(&dbh, &p, &info)?;
+    let lens = Lens::new(&dbh, &p, &info, ctx.door())?;
     let (mut ok, mut conflicts, mut seen) = (Vec::<RowPlan>::new(), Vec::<Json>::new(), std::collections::BTreeSet::<String>::new());
     for (i, r) in rows.iter().enumerate() {
         let at = |e: ApiError| e.with("index", jx::n(i as u64));
@@ -448,7 +447,7 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
             return Err(ApiError::new(422, "bulk.bad_plan", "The plan token is not valid: it was changed, or it is not from this server. Plan again."));
         }
         let info = dbh.file(&file)?.ok_or_else(|| file_missing(&file))?;
-        if !p.rights_for(&file).has(Right::Update) {
+        if ask(ctx.door(), &p, Privilege::FileUpdate, &Object::db(&dbh.name).file(&file)).is_err() {
             return Err(no_update_right(&file));
         }
         (info, rows.iter().map(|r| r.id.clone().into_bytes()).collect(), rows.iter().map(|r| r.etag.clone()).collect(), rows.into_iter().map(|r| r.set).collect())
@@ -591,7 +590,7 @@ pub fn undo(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let meta_key = format!("bulkmeta/{}", id).into_bytes();
     let meta = dbh.db.store().get(BULK_UNDO_META, &meta_key)?.and_then(|v| json::parse(&String::from_utf8_lossy(&v)).ok()).ok_or_else(|| ApiError::new(404, "bulk.not_found", "There is no such bulk update."))?;
-    ask(Door::Api, &p, Privilege::BulkCancel, &Object::db(&dbh.name).owner(meta.str("runner")))?;
+    ask(ctx.door(), &p, Privilege::BulkCancel, &Object::db(&dbh.name).owner(meta.str("runner")))?;
     if meta.num("expires").unwrap_or(0) < audit::now_ms() {
         return Err(ApiError::new(410, "bulk.undo_expired", "The undo record has expired. It is kept for the number of days the bulk_undo_days setting says."));
     }

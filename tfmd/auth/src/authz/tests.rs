@@ -319,13 +319,14 @@ fn one_decision_reads_no_fact_twice() {
 fn a_form_handler_never_reaches_the_operating_system_even_with_a_trusted_os_program() {
     let mut p = who(Level::Developer);
     p.os = true;
-    let obj = Object::db("main").program("p").approved(true);
+    let obj = Object::db("main").program("p").approved_os(true);
     let none = NoFacts;
-    for door in [Door::FormHandler, Door::Mcp] {
-        let s = Subject::of_principal(door, &p);
-        assert!(decide(&s, Privilege::ProgramOs, &obj, &none).is_err(), "{:?} never reaches the operating system", door);
+    // the door step is an allow list: a form handler, an app and the local door are refused as Never
+    for door in [Door::FormHandler, Door::App, Door::Local] {
+        let d = decide(&Subject::of_principal(door, &p), Privilege::ProgramOs, &obj, &none).unwrap_err();
+        assert_eq!(d.refusal, Some(ProgramRefusal::Never), "{:?} never reaches the operating system", door);
     }
-    for door in [Door::Api, Door::Job, Door::App] {
+    for door in [Door::Api, Door::Mcp, Door::Job] {
         let s = Subject::of_principal(door, &p);
         assert!(decide(&s, Privilege::ProgramOs, &obj, &none).is_ok(), "{:?} may, with the grant and the approval", door);
     }
@@ -334,11 +335,114 @@ fn a_form_handler_never_reaches_the_operating_system_even_with_a_trusted_os_prog
     let s = Subject::of_principal(Door::Api, &plain);
     assert_eq!(decide(&s, Privilege::ProgramOs, &obj, &none).unwrap_err().detail, "the person has no os grant");
     let s = Subject::of_principal(Door::Api, &p);
-    assert_eq!(decide(&s, Privilege::ProgramOs, &Object::db("main"), &none).unwrap_err().detail, "the program is not approved for the operating system");
-    // the agent's principal has lost the grant whatever the person holds
+    let d = decide(&s, Privilege::ProgramOs, &Object::db("main").approved_os(false), &none).unwrap_err();
+    assert_eq!((d.detail.as_str(), d.refusal), ("the program is not approved for the operating system", Some(ProgramRefusal::NotApproved)));
+    // the approval is a fact the door must set: unset is a fault, never a quiet "no"
+    assert_eq!(decide(&s, Privilege::ProgramOs, &Object::db("main"), &none).unwrap_err().status, 500);
+}
+
+#[test]
+fn the_agent_door_reaches_the_os_test_and_is_told_it_has_no_grant() {
+    // F1: MCP runs callProgram with the door open; its principal lost the `os` grant when it was made
     let agent = { let mut q = who(Level::Developer); q.os = true; q.for_agent() };
-    let s = Subject::of_principal(Door::Api, &agent);
-    assert!(decide(&s, Privilege::ProgramOs, &obj, &none).is_err());
+    let obj = Object::db("main").program("p").approved_os(true);
+    let d = decide(&Subject::of_principal(Door::Mcp, &agent), Privilege::ProgramOs, &obj, &NoFacts).unwrap_err();
+    assert_eq!(d.refusal, Some(ProgramRefusal::NoGrant));
+    // and a person's own principal at the same door, were it ever to hold the grant, is not refused by the door
+    let mut person = who(Level::Developer);
+    person.os = true;
+    assert!(decide(&Subject::of_principal(Door::Mcp, &person), Privilege::ProgramOs, &obj, &NoFacts).is_ok());
+}
+
+#[test]
+fn the_three_os_refusals_are_told_apart_by_a_typed_member_at_every_door() {
+    let mut granted = who(Level::Developer);
+    granted.os = true;
+    let plain = who(Level::Developer);
+    for door in [Door::Api, Door::Mcp, Door::App, Door::Job, Door::Local, Door::FormHandler] {
+        let never = os_door_refused(door);
+        let no_grant = decide(&Subject::of_principal(door, &plain), Privilege::ProgramOs, &Object::db("main").approved_os(true), &NoFacts).unwrap_err().refusal;
+        let not_approved = decide(&Subject::of_principal(door, &granted), Privilege::ProgramOs, &Object::db("main").approved_os(false), &NoFacts).unwrap_err().refusal;
+        assert_eq!(no_grant, Some(if never { ProgramRefusal::Never } else { ProgramRefusal::NoGrant }), "{:?}", door);
+        assert_eq!(not_approved, Some(if never { ProgramRefusal::Never } else { ProgramRefusal::NotApproved }), "{:?}", door);
+    }
+}
+
+#[test]
+fn a_definer_program_is_decided_by_its_approval_and_its_role_and_never_by_the_callers_grants() {
+    // the caller's grants play no part: a principal with no rights at all, and one with all, answer the same
+    let mut nothing = who(Level::User);
+    nothing.files.insert("F".into(), Rights::NONE);
+    let all = who(Level::Developer);
+    for p in [&nothing, &all] {
+        let s = Subject::of_principal(Door::Api, p);
+        assert!(decide(&s, Privilege::ProgramDefiner, &Object::db("main").approved_definer(true).runs_as(true), &NoFacts).is_ok());
+        // not approved (an untrusted program): refused
+        let d = decide(&s, Privilege::ProgramDefiner, &Object::db("main").approved_definer(false).runs_as(true), &NoFacts).unwrap_err();
+        assert_eq!(d.refusal, Some(ProgramRefusal::Definer));
+        // a `runs_as` that names no role falls back to the caller's grants (today's answer): refused here
+        assert!(decide(&s, Privilege::ProgramDefiner, &Object::db("main").approved_definer(true).runs_as(false), &NoFacts).is_err());
+    }
+    // both facts are the door's to set
+    let s = Subject::of_principal(Door::Api, &all);
+    assert_eq!(decide(&s, Privilege::ProgramDefiner, &Object::db("main").runs_as(true), &NoFacts).unwrap_err().status, 500);
+    assert_eq!(decide(&s, Privilege::ProgramDefiner, &Object::db("main").approved_definer(true), &NoFacts).unwrap_err().status, 500);
+}
+
+#[test]
+fn a_program_is_refused_a_file_with_encrypted_fields_before_any_grant() {
+    // the encrypted-file test is its own decision and needs no principal: it answers the same for one who holds every right
+    let all = who(Level::Developer);
+    let s = Subject::of_principal(Door::Api, &all);
+    let d = decide(&s, Privilege::ProgramFileEncrypted, &Object::db("main").file("SECRETS").encrypted(true), &NoFacts).unwrap_err();
+    assert_eq!((d.refusal, d.reason), (Some(ProgramRefusal::FileEncrypted), Some("field")));
+    assert!(decide(&s, Privilege::ProgramFileEncrypted, &Object::db("main").file("SECRETS").encrypted(false), &NoFacts).is_ok());
+    // the write test says nothing of encryption: the order is the program side's, encryption first
+    assert!(decide(&s, Privilege::ProgramWrite, &Object::db("main").file("SECRETS"), &NoFacts).is_ok());
+}
+
+#[test]
+fn beyond_the_caller_is_a_plain_question_true_for_a_definer_run_and_an_os_grant() {
+    let plain = who(Level::Developer);
+    let mut os = who(Level::Developer);
+    os.os = true;
+    assert!(runs_beyond_caller(&plain, true), "a RUNS AS run is audited");
+    assert!(runs_beyond_caller(&os, false), "an os grant is audited");
+    assert!(!runs_beyond_caller(&plain, false), "a run that does no more than its caller is not");
+}
+
+#[test]
+fn only_the_api_the_agent_and_the_job_doors_reach_the_os_test() {
+    for door in [Door::Api, Door::Mcp, Door::Job] {
+        assert!(!os_door_refused(door), "{:?}", door);
+    }
+    for door in [Door::FormHandler, Door::App, Door::Local] {
+        assert!(os_door_refused(door), "{:?}", door);
+        let mut p = who(Level::Developer);
+        p.os = true;
+        let d = decide(&Subject::of_principal(door, &p), Privilege::ProgramOs, &Object::db("main").program("p").approved_os(true), &NoFacts).unwrap_err();
+        assert_eq!(d.refusal, Some(ProgramRefusal::Never), "{:?}", door);
+    }
+}
+
+#[test]
+fn the_agent_definer_test_asserts_its_door() {
+    let obj = Object::db("main").runs_as(false);
+    assert!(decide(&Subject::at_door(Door::Mcp), Privilege::AgentDefiner, &obj, &NoFacts).is_ok());
+    assert_eq!(decide(&Subject::at_door(Door::Mcp), Privilege::AgentDefiner, &Object::db("main").runs_as(true), &NoFacts).unwrap_err().code, "mcp.definer_rights");
+    for door in [Door::Api, Door::App, Door::Job, Door::FormHandler, Door::Local] {
+        let d = decide(&Subject::at_door(door), Privilege::AgentDefiner, &obj, &NoFacts).unwrap_err();
+        assert_eq!((d.status, d.code), (500, "server.internal"), "{:?} is not the agent door", door);
+    }
+}
+
+#[test]
+fn the_local_door_decides_a_file_read_as_the_api_does() {
+    let mut only = who(Level::User);
+    only.files.insert("A".into(), Rights::of(&[Right::Read]));
+    let s = Subject::of_principal(Door::Local, &only);
+    assert!(decide(&s, Privilege::FileRead, &Object::db("main").file("A"), &NoFacts).is_ok());
+    assert_eq!(reason(decide(&s, Privilege::FileRead, &Object::db("main").file("B"), &NoFacts)), Some("grant"));
 }
 
 #[test]
@@ -431,7 +535,7 @@ fn the_offer_of_no_open_gate_counts_a_user_and_the_scopes_run_and_deploy_are_a_d
         (None, "run", false),
         (None, "deploy", false),
     ] {
-        let r = decide(&Subject::offered_to(level), Privilege::OauthOffer, &Object::db("").scope(scope), &none);
+        let r = decide(&Subject::offered_to(Door::Api, level), Privilege::OauthOffer, &Object::db("").scope(scope), &none);
         assert_eq!(r.is_ok(), ok, "{:?} {}", level, scope);
     }
 }
@@ -529,8 +633,8 @@ fn pair(p: Privilege) -> (Result<(), Denied>, Result<(), Denied>) {
         Privilege::AiData => (decide(&any_s(&rawp), p, &obj, &none), decide(&any_s(&usr), p, &obj, &none)),
         Privilege::AiDev => (decide(&any_s(&dev), p, &obj, &none), decide(&any_s(&rawp), p, &obj, &none)),
         Privilege::OauthOffer => (
-            decide(&Subject::offered_to(Some(Level::Developer)), p, &obj.clone().scope("run"), &none),
-            decide(&Subject::offered_to(None), p, &obj.clone().scope("run"), &none),
+            decide(&Subject::offered_to(Door::Api, Some(Level::Developer)), p, &obj.clone().scope("run"), &none),
+            decide(&Subject::offered_to(Door::Api, None), p, &obj.clone().scope("run"), &none),
         ),
         Privilege::OauthGate => {
             let ok = Subject::request(Door::Api, &devu, Some(&oauth_tok), false);
@@ -572,7 +676,7 @@ fn pair(p: Privilege) -> (Result<(), Denied>, Result<(), Denied>) {
             (decide(&session_subject(&u, None, false), p, &obj, &open), decide(&session_subject(&u, None, false), p, &obj, &off))
         }
         Privilege::AgentWrite => (decide(&Subject::of_principal(Door::Api, &dev), p, &obj, &none), decide(&Subject::of_principal(Door::Mcp, &dev), p, &obj, &none)),
-        Privilege::AgentDefiner => (decide(&any_s(&dev), p, &obj.clone().runs_as(false), &none), decide(&any_s(&dev), p, &obj.clone().runs_as(true), &none)),
+        Privilege::AgentDefiner => (decide(&Subject::of_principal(Door::Mcp, &dev), p, &obj.clone().runs_as(false), &none), decide(&Subject::of_principal(Door::Mcp, &dev), p, &obj.clone().runs_as(true), &none)),
         Privilege::CorsCookie => (decide(&any_s(&dev), p, &obj.clone().cross_cookie(false), &none), decide(&any_s(&dev), p, &obj.clone().cross_cookie(true), &none)),
         Privilege::ProgramWrite => {
             let mut ro = who(Level::Developer);
@@ -580,9 +684,8 @@ fn pair(p: Privilege) -> (Result<(), Denied>, Result<(), Denied>) {
             (decide(&any_s(&dev), p, &obj.clone().file("F"), &none), decide(&any_s(&ro), p, &obj.clone().file("F"), &none))
         }
         Privilege::ProgramFileEncrypted => (decide(&any_s(&dev), p, &obj.clone().encrypted(false), &none), decide(&any_s(&dev), p, &obj.clone().encrypted(true), &none)),
-        Privilege::ProgramDefiner => (decide(&any_s(&dev), p, &obj.clone().approved(true).runs_as(true), &none), decide(&any_s(&dev), p, &obj.clone().approved(false).runs_as(true), &none)),
-        Privilege::ProgramOs => (decide(&any_s(&osp), p, &obj.clone().approved(true), &none), decide(&any_s(&dev), p, &obj.clone().approved(true), &none)),
-        Privilege::ProgramBeyondCaller => (decide(&any_s(&osp), p, &obj.clone().runs_as(false), &none), decide(&any_s(&dev), p, &obj.clone().runs_as(false), &none)),
+        Privilege::ProgramDefiner => (decide(&any_s(&dev), p, &obj.clone().approved_definer(true).runs_as(true), &none), decide(&any_s(&dev), p, &obj.clone().approved_definer(false).runs_as(true), &none)),
+        Privilege::ProgramOs => (decide(&any_s(&osp), p, &obj.clone().approved_os(true), &none), decide(&any_s(&dev), p, &obj.clone().approved_os(true), &none)),
         Privilege::JobRunAs => (decide(&any_s(&dev), p, &obj, &none), decide(&any_s(&elev), p, &obj, &none)),
     }
 }
@@ -605,8 +708,8 @@ fn every_privilege_has_an_allow_and_a_refusal() {
 fn a_fact_the_door_did_not_set_is_a_fault_and_never_a_quiet_answer() {
     let dev = who(Level::Developer);
     let none = NoFacts;
-    let s = Subject::of_principal(Door::Api, &dev);
-    for p in [Privilege::FieldWriteEncrypted, Privilege::AgentDefiner, Privilege::CorsCookie, Privilege::ProgramFileEncrypted, Privilege::ProgramDefiner, Privilege::ProgramBeyondCaller] {
+    let s = Subject::of_principal(Door::Mcp, &dev);
+    for p in [Privilege::FieldWriteEncrypted, Privilege::AgentDefiner, Privilege::CorsCookie, Privilege::ProgramFileEncrypted, Privilege::ProgramDefiner] {
         let d = decide(&s, p, &Object::db("main"), &none).unwrap_err();
         assert_eq!(d.status, 500, "{:?}", p);
     }
@@ -623,17 +726,6 @@ fn a_fact_the_door_did_not_set_is_a_fault_and_never_a_quiet_answer() {
 }
 
 // ---- Principal's privacy (X6, X7) ----------------------------------------------------------------------------------------------
-
-#[test]
-fn temporary_accessors_for_0b() {
-    // The accessors the program side still reads in 0a; authz-0b deletes each (the list is the test: a name added here is a name
-    // 0b must remove).
-    let mut p = who(Level::Developer);
-    p.os = true;
-    let temporary: [(&str, bool); 1] = [("temp_os_grant", p.temp_os_grant())];
-    assert_eq!(temporary.len(), 1);
-    assert!(temporary.iter().all(|(_, v)| *v));
-}
 
 #[test]
 fn an_agent_principal_has_lost_decrypt_os_and_admin_mode_and_nothing_else() {

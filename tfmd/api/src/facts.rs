@@ -143,8 +143,6 @@ mod tests {
     const ADAPTERS: &[(&str, &str, &str)] = &[
         ("facts.rs", "self.api.sys.token_gate(user, db)", "the fact source reads the store's gate; `decide` asks it"),
         ("refused.rs", "let door = if ctx.mcp {", "the door a refusal is recorded for"),
-        ("queries.rs", "let door = if ctx.mcp {", "the door handed to the Subject on the next line"),
-        ("reports.rs", "let door = if ctx.mcp {", "the door handed to the Subject on the next line"),
         ("operations.rs", "|| ctx.mcp {", "an agent's call is never made a background job: a choice of mode, not a right"),
         ("doorway.rs", "let kind = if id.token.is_some()", "whoami shows what the caller is"),
         ("doorway.rs", "api.sys.principal(&id.user", "whoami shows the person's own standing"),
@@ -218,6 +216,121 @@ mod tests {
         assert!(stale.is_empty(), "an ADAPTERS entry matches no line:\n{}", stale.join("\n"));
     }
 
+    /// The places that name a `Door` themselves (authz-0b, B2, F6): (file, a fragment of the line, why).  A fragment that starts with `=`
+    /// is the whole trimmed line.  A request's door is `ctx.door()` (which wraps `request_door`), an app's is `AppCtx::door`; everything
+    /// else here is a door that IS its own (the agent door's tool, the form handler's run, a job's owner) or a place with no request.
+    ///
+    /// Each row is (crate-relative path, a fragment, the NUMBER of lines it must match in that file, why): more or fewer fails, so a
+    /// second `Door::Local` in `progcli.rs` or another `Door::FormHandler` in `progs.rs` is caught.
+    const DOOR_ROWS: &[(&str, &str, usize, &str)] = &[
+        ("api/src/lib.rs", "=auth::authz::Door::Mcp", 1, "`request_door`: the one derivation of a request's door (`ctx.door()` wraps it)"),
+        ("api/src/lib.rs", "=auth::authz::Door::Api", 1, "`request_door`: the one derivation of a request's door (`ctx.door()` wraps it)"),
+        ("api/src/lib.rs", "Subject::request(auth::authz::Door::Api, &self.user", 1, "`Ident::require_admin`: `system.admin` never reads the door, and an identity has no request context"),
+        ("api/src/mcp.rs", "Subject::request(auth::authz::Door::Mcp, &user", 1, "the agent door's own gates (`mcp.use`)"),
+        ("api/src/agent_writes.rs", "Subject::at_door(auth::authz::Door::Mcp)", 1, "the agent door's own tool: `agent.definer` asserts the door"),
+        ("api/src/oauth.rs", "if door == Door::Mcp { auth::authz::Door::Mcp } else { auth::authz::Door::Api }", 1, "maps the OAuth module's own door onto the decision's"),
+        ("api/src/oauth.rs", "Door::Mcp => {", 1, "the OAuth module's own `Door` (its audience), not the decision's"),
+        ("api/src/oauth.rs", "Door::Api => {", 1, "the OAuth module's own `Door` (its audience), not the decision's"),
+        ("api/src/oauth_flow.rs", "=auth::authz::Door::Api", 1, "`consent_door`: an app's sign-in pages are the API's own, with no request context here"),
+        ("api/src/cors.rs", "Subject::at_door(auth::authz::Door::Api)", 1, "the HTTP layer's own check, before any request context exists (`cors.cookie` never reads the door)"),
+        ("api/src/dbs.rs", "of_principal(auth::authz::Door::Api, p)", 1, "`store_subject`: the handle's decisions about a stored record, with no request in hand (`field.decrypt` and `field.write_encrypted` never read the door)"),
+        ("api/src/apps.rs", "=Door::App", 1, "`AppCtx::door`: an app's own acts are the app door"),
+        ("api/src/progs.rs", "Subject::of_principal(Door::FormHandler, p)", 1, "a form handler's run right: the handler's own door (X12)"),
+        ("api/src/progs.rs", "door: Door::FormHandler,", 1, "a form handler's run never reaches the operating system: its door says so (X12)"),
+        ("api/src/progs.rs", "Subject::of_principal(Door::Job, &p)", 1, "a job runs as its owner: the job door (`job.run_as`)"),
+        ("api/src/reports.rs", "door == auth::authz::Door::Api &&", 1, "a person's own session: the agent door never takes it"),
+        ("programs/src/jobs.rs", "door: auth::authz::Door::Job,", 1, "a job's run is the job door (X12)"),
+        ("server/src/progcli.rs", "auth::authz::Door::Local", 1, "the command line's own door (`--user`): F8"),
+    ];
+
+    /// The display accessors: (file, a fragment of the line, why).  A value that is branched on is a decision and asks `decide`; these are
+    /// serialised as they are.
+    const SHOWN_ROWS: &[(&str, &str, usize, &str)] = &[
+        ("api/src/files.rs", "p.shown_rights_for(&f.name)", 1, "the file list's `rights` member: the names, serialised as they are"),
+        ("api/src/files.rs", "p.shown_rights_for(name)", 1, "the made file's `rights` member: the names, serialised as they are"),
+        ("api/src/files.rs", "p.shown_rights_for(&file)", 1, "the changed file's `rights` member: the names, serialised as they are"),
+    ];
+
+    /// A pattern is found only as a whole word at its start (`rights_for(` is not `shown_rights_for(`).
+    fn word_at_start(code: &str, pat: &str) -> bool {
+        code.match_indices(pat).any(|(i, _)| !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    }
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    fn row_matches(row: &(&str, &str, usize, &str), name: &str, code: &str) -> bool {
+        row.0 == name && match row.1.strip_prefix('=') {
+            Some(whole) => code.trim() == whole,
+            None => code.contains(row.1),
+        }
+    }
+
+    #[test]
+    fn no_decision_reads_rights_or_names_a_door_outside_the_listed_places() {
+        // The compiler keeps `rights_for`, `rights_for_program` and `can_decrypt` private to `auth`; this scan keeps the three names out of
+        // the three crates that used them (a copy of the rule written by hand would not compile there, but a same-named helper would), keeps
+        // the display accessors to their listed lines, and keeps a `Door::` literal out of every place not listed above.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for root in ["src", "../programs/src", "../server/src"] {
+            rust_files(&manifest.join(root), &mut files);
+        }
+        assert!(files.len() > 40, "the scan found only {} files", files.len());
+        let (mut bad, mut door_used, mut shown_used) = (Vec::new(), vec![0usize; DOOR_ROWS.len()], vec![0usize; SHOWN_ROWS.len()]);
+        for path in &files {
+            // the crate-relative path ("api/src/lib.rs"): three crates are scanned, and a bare file name is not one place
+            let crate_dir = manifest.parent().unwrap().canonicalize().unwrap();
+            let name = path.canonicalize().unwrap().strip_prefix(&crate_dir).unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(path).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let mut in_tests = false;
+            for (n, line) in lines.iter().enumerate() {
+                // a file's test module (from `#[cfg(test)]` to the closing brace in column 0) is test code
+                if line.trim() == "#[cfg(test)]" && lines.get(n + 1).is_some_and(|l| l.starts_with("mod ")) {
+                    in_tests = true;
+                }
+                if in_tests {
+                    // (`mod tests;` in its own file ends at once)
+                    in_tests = *line != "}" && !(line.starts_with("mod ") && line.trim_end().ends_with(';'));
+                    continue;
+                }
+                let code = line.split("//").next().unwrap_or("");
+                for pat in ["rights_for(", "rights_for_program(", "can_decrypt("] {
+                    if word_at_start(code, pat) {
+                        bad.push(format!("{}:{}: {} is private to `auth`: ask `decide`", name, n + 1, pat));
+                    }
+                }
+                for pat in ["shown_rights_for(", "shown_rights_for_program("] {
+                    if code.contains(pat) {
+                        match SHOWN_ROWS.iter().position(|r| row_matches(r, &name, code)) {
+                            Some(i) => shown_used[i] += 1,
+                            None => bad.push(format!("{}:{}: a display accessor outside SHOWN_ROWS: {}", name, n + 1, line.trim())),
+                        }
+                    }
+                }
+                // the OAuth module's own `Door` (a different type) is told apart by its path
+                if code.contains("Door::") && !code.contains("oauth::Door::") {
+                    match DOOR_ROWS.iter().position(|r| row_matches(r, &name, code)) {
+                        Some(i) => door_used[i] += 1,
+                        None => bad.push(format!("{}:{}: a `Door::` named outside DOOR_ROWS (use ctx.door() / a.door()): {}", name, n + 1, line.trim())),
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        let off: Vec<_> = DOOR_ROWS.iter().zip(&door_used).chain(SHOWN_ROWS.iter().zip(&shown_used)).filter(|((_, _, want, _), got)| want != *got).map(|((f, frag, want, _), got)| format!("{}: {} matches {} lines, expected {}", f, frag, got, want)).collect();
+        assert!(off.is_empty(), "a row's count of matching lines is not the expected one:\n{}", off.join("\n"));
+    }
+
     #[test]
     fn a_handler_without_the_run_right_is_refused_as_call_program_refuses() {
         // a grant that names the handler program with no Run right: 403 permission.denied, reason grant, a `program` member
@@ -245,6 +358,12 @@ mod tests {
         let nf = crate::ApiError::from(auth::authz::Denied::not_found("db.not_found", "x"));
         assert!(nf.extra.is_empty() && nf.status == 404);
     }
+}
+
+/// `file.<right>` of one file, as the yes or no a flag in a body, a row in or out, or a closure the catalog is handed needs: the caller's
+/// right is decided by `decide` (B1), never read.
+pub(crate) fn may(door: auth::authz::Door, p: &auth::Principal, right: auth::Right, db: &str, file: &str) -> bool {
+    ask(door, p, crate::file_privilege(right), &auth::authz::Object::db(db).file(file)).is_ok()
 }
 
 /// A decision of a handler that needs no fact read: `privilege` of `object` for the principal the door built, through `door`.

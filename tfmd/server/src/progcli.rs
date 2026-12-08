@@ -1142,7 +1142,8 @@ struct ReportHost<'a> {
 
 impl query::Host for ReportHost<'_> {
     fn may_read(&self, file: &str) -> bool {
-        self.principal.is_none_or(|p| p.rights_for(file).has(auth::Right::Read))
+        // (`file.read` at the command line's own door; with no `--user` there is no person to ask)
+        self.principal.is_none_or(|p| auth::authz::decide(&auth::authz::Subject::of_principal(auth::authz::Door::Local, p), auth::authz::Privilege::FileRead, &auth::authz::Object::db(self.db.name()).file(file), &auth::authz::NoFacts).is_ok())
     }
     fn may_decrypt(&self, _file: &str, _pos: u32) -> bool {
         false

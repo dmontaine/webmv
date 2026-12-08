@@ -130,7 +130,7 @@ pub fn default_report(ctx: &mut Ctx) -> ApiResult<Response> {
             items.push((k.to_string(), if k == "format" { Json::Str(v) } else { Json::Num(v) }));
         }
     }
-    let host = ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone() };
+    let host = ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone(), door: ctx.door() };
     let rep = report::default::default_report(&st, &host, &file).map_err(report_error)?;
     let job = prepare_with(&dbh, &p, &st, rep, None, Json::Obj(items), Params::new(), &file.to_ascii_lowercase())?;
     run_job(ctx, &job)
@@ -395,7 +395,7 @@ fn asked_locale(ctx: &Ctx, job: &Job) -> ApiResult<Option<String>> {
     }
     // a person's own session: a cookie, never a token, never the agent door (`session.person` through the API door)
     let interactive = ctx.ident.as_ref().is_some_and(|i| {
-        let door = if ctx.mcp { auth::authz::Door::Mcp } else { auth::authz::Door::Api };
+        let door = ctx.door();
         let subject = auth::authz::Subject::request(door, &i.user, i.token.as_ref(), i.elevated());
         door == auth::authz::Door::Api && i.cookie_id.is_some() && auth::authz::decide(&subject, auth::authz::Privilege::SessionPerson, &auth::authz::Object::db(""), &auth::authz::NoFacts).is_ok()
     });
@@ -404,7 +404,7 @@ fn asked_locale(ctx: &Ctx, job: &Job) -> ApiResult<Option<String>> {
 
 fn work_out(ctx: &Ctx, job: &Job) -> ApiResult<report::Doc> {
     let locale = asked_locale(ctx, job)?;
-    let host = ApiHost { dbh: &job.dbh, p: &job.p, client: ctx.client.clone() };
+    let host = ApiHost { dbh: &job.dbh, p: &job.p, client: ctx.client.clone(), door: ctx.door() };
     let snap = job.dbh.db.store().snapshot()?;
     let now = catalog::value::now_secs();
     let opts = report::RunOpts { today: Some(catalog::value::iso_date((now + job.st.tz.offset_at(now) as i64).div_euclid(86_400))), locale, ..Default::default() };

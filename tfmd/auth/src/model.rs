@@ -128,12 +128,6 @@ impl Rights {
     pub fn names(self) -> Vec<&'static str> {
         [Right::Read, Right::Create, Right::Update, Right::Delete, Right::Run].into_iter().filter(|r| self.has(*r)).map(Right::name).collect()
     }
-    /// What a role gives on every file before any narrowing: everything, for both roles (a
-    /// read-only person is a user whose grants narrow a file to `read`).  Its level is ignored today: the callers in `auth` and
-    /// `api` say `Rights::ALL`; the definer path of the program side (authz-0b) is the one caller left.
-    pub fn of_level(_l: Level) -> Rights {
-        Rights::ALL
-    }
 }
 
 /// A grant's file narrowing in plain words: `only CUSTOMERS (read), ORDERS (read, create, update)`; a file named with no rights reads
@@ -655,6 +649,14 @@ impl Principal {
         Principal { user: user.to_string(), level, files, decrypt, token: None, ai: false, os: false, elevated: false, raw_read: false }
     }
 
+    /// The same principal holding the `os` grant (a person's grant in the database).  Only with the `test-support` feature (or in
+    /// `auth`'s own tests): the program side's tests need a principal the OS test can pass.  A release build does not have it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_os_grant_for_test(mut self) -> Principal {
+        self.os = true;
+        self
+    }
+
     /// The name of the role, for display (`developer`, `user`).
     pub fn role_name(&self) -> &'static str {
         self.level.name()
@@ -665,16 +667,17 @@ impl Principal {
         self.token.as_deref()
     }
 
-    /// TEMPORARY, for the program side (authz-0b deletes it): the `os` grant the runner hands the trust.
-    pub fn temp_os_grant(&self) -> bool {
-        self.os
+    /// The names of the caller's rights on one file, for a body that says them as they are (a file list's `rights`).  DISPLAY ONLY -
+    /// never a decision: what a person may do is asked of `authz::decide` (a value that is branched on is not shown, it is decided).
+    pub fn shown_rights_for(&self, file: &str) -> Vec<&'static str> {
+        self.rights_for(file).names()
     }
 
     /// The caller's rights on one file: the role's, narrowed by the grant.  A grant that names NO file leaves the role's rights
     /// on every file; once it names any file, the person reaches only the files it names, each with exactly the rights listed,
-    /// and a file it does not name gives no rights at all.  Every path asks here, so the rule is one rule.
-    pub fn rights_for(&self, file: &str) -> Rights {
-        // (both roles have every right before the grant narrows it: `Rights::of_level` ignored its level)
+    /// and a file it does not name gives no rights at all.  Private to this crate: `authz::decide` is the one place that reads it.
+    pub(crate) fn rights_for(&self, file: &str) -> Rights {
+        // (both roles have every right before the grant narrows it: said as `Rights::ALL`)
         let base = Rights::ALL;
         match self.files.get(file) {
             Some(r) => base.and(*r),
@@ -686,7 +689,7 @@ impl Principal {
     /// The caller's rights on one deployed program (the `run` right).  A grant may name a program to narrow it, but the files
     /// rule does not reach it: a program the grant does not name keeps the role's rights, because whatever files the program
     /// touches are asked for under the caller's own grants (`rights_for`) when it runs.
-    pub fn rights_for_program(&self, name: &str) -> Rights {
+    pub(crate) fn rights_for_program(&self, name: &str) -> Rights {
         let base = Rights::ALL;
         match self.files.get(name) {
             Some(r) => base.and(*r),
@@ -699,7 +702,7 @@ impl Principal {
         narrowing_words(&self.files)
     }
 
-    pub fn can_decrypt(&self, file: &str, field: u32) -> bool {
+    pub(crate) fn can_decrypt(&self, file: &str, field: u32) -> bool {
         self.decrypt.get(file).is_some_and(|v| v.contains(&field))
     }
 

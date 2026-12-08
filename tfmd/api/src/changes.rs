@@ -14,7 +14,8 @@ use crate::dbs::{DbHandle, FileInfo};
 use crate::err::{ApiError, ApiResult};
 use crate::{paging, recshape, Ctx};
 use auth::jx::{self, Get};
-use auth::{Principal, Right};
+use auth::authz::{Door, Object, Privilege};
+use auth::Principal;
 use http::{timefmt, Response};
 use journal::audit::{Action, Entry, Outcome};
 use std::sync::Arc;
@@ -25,6 +26,8 @@ use text::json::Json;
 struct Teller<'a> {
     dbh: &'a Arc<DbHandle>,
     p: &'a Principal,
+    /// The door the request came through (the change feed shows only what `file.read` allows).
+    door: Door,
     files: Vec<FileInfo>,
     /// Only this file's changes (`?file=NAME`).
     only: Option<String>,
@@ -46,7 +49,7 @@ impl Teller<'_> {
         if self.only.as_deref().is_some_and(|o| o != file.name) {
             return None;
         }
-        if !self.p.rights_for(&file.name).has(Right::Read) {
+        if crate::facts::ask(self.door, self.p, Privilege::FileRead, &Object::db(&self.dbh.name).file(&file.name)).is_err() {
             return None;
         }
         // the keyed ETag of the record as THIS person sees it (null for a delete)
@@ -55,7 +58,7 @@ impl Teller<'_> {
                 .dbh
                 .catalog_state()
                 .ok()
-                .and_then(|st| recshape::Lens::with_state(self.dbh, self.p, file, st).etag_of(&e.record_id, after).ok())
+                .and_then(|st| recshape::Lens::with_state(self.dbh, self.p, file, st, self.door).etag_of(&e.record_id, after).ok())
                 .map_or(Json::Null, |t| jx::s(&t)),
             _ => Json::Null,
         };
@@ -182,7 +185,7 @@ pub fn changes(ctx: &mut Ctx) -> ApiResult<Response> {
     let page = page.expect("a JSON page");
     let lo = if from.is_none() { window_start(journal, count, keep) } else { 0 };
     let mut at = from.unwrap_or(lo).min(count);
-    let mut teller = Teller { dbh: &dbh, p: &p, files: dbh.files()?, only };
+    let mut teller = Teller { dbh: &dbh, p: &p, door: ctx.door(), files: dbh.files()?, only };
     let mut items: Vec<Json> = Vec::new();
     // one more than a page is looked for: that is how the end is known
     'scan: while at < count {
@@ -214,6 +217,7 @@ pub fn changes(ctx: &mut Ctx) -> ApiResult<Response> {
 fn stream(ctx: &Ctx, dbh: Arc<DbHandle>, p: Principal, start: u64, only: Option<String>) -> ApiResult<Response> {
     let sess = ctx.ident()?.session.clone();
     let ping = ctx.api.cfg.sse_ping;
+    let door = ctx.door();
     Ok(Response::new(200).header("X-Accel-Buffering", "no").stream(
         "text/event-stream",
         Box::new(move |sink| {
@@ -221,7 +225,7 @@ fn stream(ctx: &Ctx, dbh: Arc<DbHandle>, p: Principal, start: u64, only: Option<
             let mut next = start;
             let mut seen = dbh.hub.current();
             let mut last_ping = Instant::now();
-            let mut teller = Teller { dbh: &dbh, p: &p, files: dbh.files().unwrap_or_default(), only };
+            let mut teller = Teller { dbh: &dbh, p: &p, door, files: dbh.files().unwrap_or_default(), only };
             if sink.send(b"retry: 3000\n: connected\n\n").is_err() {
                 return;
             }

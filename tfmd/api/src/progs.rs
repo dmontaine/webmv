@@ -94,13 +94,13 @@ fn current(dbh: &DbHandle) -> ApiResult<(Arc<Loaded>, Arc<catalog::State>)> {
 /// Whether `who` may be shown the MESSAGE of a program problem (DF-55 I8): it quotes source text and names fields of the files it
 /// names, so it goes only to a person with Read on every catalog file it names - and only when it names one.  Everyone else sees the
 /// code and the line.
-pub(crate) fn may_see_message(who: &Principal, st: &catalog::State, message: &str) -> bool {
+pub(crate) fn may_see_message(door: Door, who: &Principal, st: &catalog::State, message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     let mut named = 0;
     for tok in lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|t| !t.is_empty()) {
         if let Ok(Some(m)) = st.file(tok) {
             named += 1;
-            if decide(&Subject::of_principal(Door::Api, who), Privilege::FileRead, &Object::db("").file(&m.row.name), &NoFacts).is_err() {
+            if decide(&Subject::of_principal(door, who), Privilege::FileRead, &Object::db("").file(&m.row.name), &NoFacts).is_err() {
                 return false;
             }
         }
@@ -109,17 +109,17 @@ pub(crate) fn may_see_message(who: &Principal, st: &catalog::State, message: &st
 }
 
 /// One program problem as the API says it (E1, E5): `{name, code, line, held}` and `message` for a person who may see it.
-pub(crate) fn problem_json(p: &programs::deploy::ProgramProblem, st: &catalog::State, who: &Principal) -> Json {
+pub(crate) fn problem_json(door: Door, p: &programs::deploy::ProgramProblem, st: &catalog::State, who: &Principal) -> Json {
     let mut v = vec![("name", jx::s(&p.name)), ("code", jx::s(&p.code)), ("line", jx::n(p.line as u64)), ("held", Json::Bool(p.held))];
-    if may_see_message(who, st, &p.message) {
+    if may_see_message(door, who, st, &p.message) {
         v.push(("message", jx::s(&p.message)));
     }
     jx::obj(v)
 }
 
 /// The problems of a deployment as the API says them: always a list, `[]` when there are none.
-pub(crate) fn problems_json(l: &Loaded, st: &catalog::State, who: &Principal) -> Json {
-    Json::Arr(l.problems.iter().map(|p| problem_json(p, st, who)).collect())
+pub(crate) fn problems_json(door: Door, l: &Loaded, st: &catalog::State, who: &Principal) -> Json {
+    Json::Arr(l.problems.iter().map(|p| problem_json(door, p, st, who)).collect())
 }
 
 /// The programs a catalog change newly warned or held (E5, E17): the problems of `after` that `before` did not have (same program, code
@@ -170,7 +170,7 @@ pub(crate) fn report_affected(ctx: &Ctx, dbh: &DbHandle, who: &Principal, before
             .collect();
         dbh.audit_append(&entries).map_err(|m| ApiError::internal(format!("audit: {}", m)))?;
     }
-    Ok(Json::Arr(hit.iter().map(|p| problem_json(p, after_state, who)).collect()))
+    Ok(Json::Arr(hit.iter().map(|p| problem_json(ctx.door(), p, after_state, who)).collect()))
 }
 
 /// `?version=v`: a developer's preview of a kept version.
@@ -438,7 +438,7 @@ pub fn get_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
     };
     // (DF-55 E1) what the catalog does to this version's programs now: always present, `[]` when nothing; the held ones are not in `programs`
     let who = ctx.principal()?.clone();
-    let problems = problems_json(&l, &st, &who);
+    let problems = problems_json(ctx.door(), &l, &st, &who);
     Ok(Response::new(200).json(jx::obj(vec![("deployment", version_json(info, meta.live)), ("programs", Json::Arr(progs)), ("files", Json::Arr(files)), ("forms", Json::Arr(forms)), ("catalog_problems", problems)]).to_text()))
 }
 
@@ -463,7 +463,7 @@ pub fn promote_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
             // apply, refused before anything is applied, listing each op
             // ONE worked-out list: the gate below judges the very operations the apply loop makes
             // (`catalog.admin_op`: with admin mode, nothing is held back; without it, the list of what needs it is judged below)
-            let admin_mode = decide(&Subject::of_principal(Door::Api, ctx.principal()?), Privilege::CatalogAdminOp, &Object::db(&dbh.name).admin_only(Some(true)), &NoFacts).is_ok();
+            let admin_mode = decide(&ctx.subject()?, Privilege::CatalogAdminOp, &Object::db(&dbh.name).admin_only(Some(true)), &NoFacts).is_ok();
             let before = dbh.catalog_state()?;
             let who = actor(ctx);
             let mut gate = |ops: &[Json]| -> Result<(), Json> {
@@ -515,7 +515,7 @@ pub fn promote_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
                     ("changes", studio::diff::diff(&p.old, &p.new)),
                     // (DF-55 E13) what the catalog does to the version now live: a rollback to a version that was live before is promoted
                     // as the catalog leaves it, and says so here
-                    ("catalog_problems", problems_json(&p.new, &st, ctx.principal()?)),
+                    ("catalog_problems", problems_json(ctx.door(), &p.new, &st, ctx.principal()?)),
                 ])
                 .to_text(),
             ))
@@ -732,7 +732,7 @@ pub fn list_programs(ctx: &mut Ctx) -> ApiResult<Response> {
     let mut held: Vec<&programs::deploy::ProgramProblem> = l.problems.iter().filter(|p| p.held).collect();
     held.sort_by(|a, b| a.name.cmp(&b.name));
     for p in held {
-        let mut j = problem_json(p, &st, &who);
+        let mut j = problem_json(ctx.door(), p, &st, &who);
         if let Json::Obj(m) = &mut j {
             m.retain(|(k, _)| k != "message");
             m.push(("callable".into(), Json::Bool(false)));
@@ -745,7 +745,7 @@ pub fn list_programs(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let req = paging::page_req(ctx)?;
     let (items, next) = paging::slice(&req, out)?;
-    let said: Vec<Json> = l.problems.iter().map(|p| jx::s(&if may_see_message(&who, &st, &p.message) { format!("{}: {} {}", p.name, p.code, p.message) } else { format!("{}: {}", p.name, p.code) })).collect();
+    let said: Vec<Json> = l.problems.iter().map(|p| jx::s(&if may_see_message(ctx.door(), &who, &st, &p.message) { format!("{}: {} {}", p.name, p.code, p.message) } else { format!("{}: {}", p.name, p.code) })).collect();
     Ok(paging::respond_with(ctx, items, next, vec![("version", jx::n(l.version)), ("problems", Json::Arr(said))]))
 }
 
@@ -955,7 +955,8 @@ pub(crate) fn run_form_handler(ctx: &Ctx, dbh: &DbHandle, p: &Principal, loaded:
         utc_offset: offset(st),
         env: &env,
         denied_files: denied_files(dbh)?,
-        allow_os: false,
+        // (a form handler never reaches the operating system: its door says so, and `program.os` is decided for it)
+        door: Door::FormHandler,
         cancel: None,
         why: "form handler",
         user_locale: ctx.ident()?.user.locale.clone(),
@@ -1043,7 +1044,7 @@ pub fn call(ctx: &mut Ctx) -> ApiResult<Response> {
     let name = ctx.param("name").to_ascii_lowercase();
     ctx.require_scope("run")?;
     // The run right is checked first, so a caller without it learns nothing about which programs exist.
-    decide(&Subject::of_principal(Door::Api, &p), Privilege::ProgramRun, &Object::db(&dbh.name).program(&name), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&name)))?;
+    decide(&ctx.subject()?, Privilege::ProgramRun, &Object::db(&dbh.name).program(&name), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&name)))?;
     let (loaded, st) = loaded_for(ctx, &dbh)?;
     let not_found = || ApiError::new(404, "call.not_found", "There is no such API subroutine in the live deployment.").with("name", jx::s(&name));
     // DF-55 (I7): a held program is in the deployment but does not run: 409, never 404, 200 or 500 - checked before the kind
@@ -1087,14 +1088,15 @@ pub fn call(ctx: &mut Ctx) -> ApiResult<Response> {
         utc_offset: offset(&st),
         env: &env,
         denied_files: denied_files(&dbh)?,
-        allow_os: true,
+        door: ctx.door(),
         cancel: None,
         why: "call",
         user_locale: ctx.ident()?.user.locale.clone(),
         log: log_hook(ctx.api, &dbh.name),
     });
-    // The programs that could do more than their caller may (definer rights, `os`) are always on the audit trail.
-    if decide(&Subject::of_principal(Door::Api, &p), Privilege::ProgramBeyondCaller, &Object::db(&dbh.name).runs_as(info.runs_as.is_some()), &NoFacts).is_ok() {
+    // The programs that could do more than their caller may (definer rights, `os`) are always on the audit trail.  (Not a permission: a
+    // plain question of `auth`, true meaning "audit it".)
+    if auth::authz::runs_beyond_caller(ctx.principal()?, info.runs_as.is_some()) {
         let e = programs_audit(&dbh, &p, ctx, &format!("call {}", info.name), res.is_ok());
         if let Err(m) = e {
             return Err(ApiError::internal(format!("audit: {}", m)));

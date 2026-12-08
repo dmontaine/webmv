@@ -25,11 +25,13 @@ pub(crate) struct ApiHost<'a> {
     pub(crate) dbh: &'a DbHandle,
     pub(crate) p: &'a Principal,
     pub(crate) client: String,
+    /// The door the request came through (an app's own acts: the app door).
+    pub(crate) door: auth::authz::Door,
 }
 
 impl query::Host for ApiHost<'_> {
     fn may_read(&self, file: &str) -> bool {
-        self.p.rights_for(file).has(Right::Read)
+        crate::facts::may(self.door, self.p, Right::Read, &self.dbh.name, file)
     }
     fn may_decrypt(&self, file: &str, pos: u32) -> bool {
         self.dbh.may_decrypt(self.p, file, pos)
@@ -158,15 +160,14 @@ fn limit_of(b: &Json, key: &str, default: usize, max: usize) -> ApiResult<usize>
 }
 
 /// `catalog.admin_op`: refused when the operation needs admin mode and the caller is not in it; `needs` is asked only then.
-fn ask_admin_op(dbh: &DbHandle, p: &Principal, needs: &dyn Fn() -> Result<bool, String>) -> Result<(), auth::authz::Denied> {
+fn ask_admin_op(ctx: &Ctx, dbh: &DbHandle, p: &Principal, needs: &dyn Fn() -> Result<bool, String>) -> Result<(), auth::authz::Denied> {
     let facts = crate::facts::AdminOpFacts(needs);
-    auth::authz::decide(&auth::authz::Subject::of_principal(auth::authz::Door::Api, p), auth::authz::Privilege::CatalogAdminOp, &auth::authz::Object::db(&dbh.name), &facts)
+    auth::authz::decide(&auth::authz::Subject::of_principal(ctx.door(), p), auth::authz::Privilege::CatalogAdminOp, &auth::authz::Object::db(&dbh.name), &facts)
 }
 
 /// `agent.write`: a request made through the agent door never writes (`says` is the site's own sentence).
 fn agent_never_writes(ctx: &Ctx, p: &Principal, says: &str) -> ApiResult<()> {
-    let door = if ctx.mcp { auth::authz::Door::Mcp } else { auth::authz::Door::Api };
-    crate::facts::ask(door, p, auth::authz::Privilege::AgentWrite, &auth::authz::Object::db("")).map_err(|d| ApiError::from(d.says(says)))
+    crate::facts::ask(ctx.door(), p, auth::authz::Privilege::AgentWrite, &auth::authz::Object::db("")).map_err(|d| ApiError::from(d.says(says)))
 }
 
 /// Whose a held result is: a token's own (a result is bound to the credential that ran the query,
@@ -329,7 +330,7 @@ fn answer(ctx: &Ctx, dbh: &std::sync::Arc<DbHandle>, p: &Principal, b: &Json, in
     let raw = ctx.raw_view()?;
     let st = dbh.catalog_state()?;
     session_params(&mut params, p.user(), &st);
-    let host = ApiHost { dbh, p, client: ctx.client.clone() };
+    let host = ApiHost { dbh, p, client: ctx.client.clone(), door: ctx.door() };
     let snap = dbh.db.store().snapshot()?;
     // List 0 belongs to a run or console session; an API call is a run of its own.
     let mut run_ctx = RunCtx::default();
@@ -385,7 +386,7 @@ pub fn explain_query(ctx: &mut Ctx) -> ApiResult<Response> {
     let mut params = params_of(&b)?;
     let st = dbh.catalog_state()?;
     session_params(&mut params, p.user(), &st);
-    let host = ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone() };
+    let host = ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone(), door: ctx.door() };
     let snap = dbh.db.store().snapshot()?;
     let input = match (sentence, tree) {
         (Some(s), _) => Input::Sentence(s),
@@ -505,7 +506,7 @@ pub fn list_results(ctx: &mut Ctx) -> ApiResult<Response> {
 pub fn get_catalog(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let st = dbh.catalog_state()?;
-    let mut doc = catalog::schema::describe(&st, &|f| p.rights_for(f).has(Right::Read));
+    let mut doc = catalog::schema::describe(&st, &|f| crate::facts::may(ctx.door(), &p, Right::Read, &dbh.name, f));
     // DF-55 (E16): the number of catalog changes made, the same one a change's answer and the audit entries of the programs it
     // affected report as `catalog_version`
     if let Json::Obj(m) = &mut doc {
@@ -581,9 +582,9 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
         }
     };
     let first = || needs_admin(None);
-    ask_admin_op(&dbh, &p, &first).map_err(|d| ApiError::from(d).with("op", jx::s(b.str("op").unwrap_or(""))))?;
+    ask_admin_op(ctx, &dbh, &p, &first).map_err(|d| ApiError::from(d).with("op", jx::s(b.str("op").unwrap_or(""))))?;
     if let Some(f) = b.str("file") {
-        if !p.rights_for(f).has(Right::Update) {
+        if !crate::facts::may(ctx.door(), &p, Right::Update, &dbh.name, f) {
             return Err(ApiError::denied("grant", "You may not change this file's description. Ask an administrator for the update right on it.").with("file", jx::s(f)));
         }
     }
@@ -591,7 +592,7 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     if let Some(Json::Arr(members)) = b.get("members").filter(|_| b.str("op") == Some("define_same_key")) {
         for m in members {
             if let Some(f) = m.str("file") {
-                if !p.rights_for(f).has(Right::Update) {
+                if !crate::facts::may(ctx.door(), &p, Right::Update, &dbh.name, f) {
                     return Err(ApiError::denied("grant", "You may not change this file's description. Ask an administrator for the update right on it.").with("file", jx::s(f)));
                 }
             }
@@ -603,7 +604,7 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     let before_state = dbh.catalog_state()?;
     // (`create_file` with `sensitive` on an adopted file needs admin mode too: `admin_only`, checked above and again on the state read under the lock)
     let again = || needs_admin(Some(&*before_state));
-    ask_admin_op(&dbh, &p, &again).map_err(|d| ApiError::from(d).with("op", jx::s(b.str("op").unwrap_or(""))))?;
+    ask_admin_op(ctx, &dbh, &p, &again).map_err(|d| ApiError::from(d).with("op", jx::s(b.str("op").unwrap_or(""))))?;
     // A change that would break the LIVE deployment (a field a live form or query uses removed or
     // retyped out of its family, a group changed) is refused, with the list of what breaks.
     // DF-55 (I3) the programs of the live deployment BEFORE the change, as the catalog stands now (the same `Loaded` the guard builds; cached).
@@ -638,7 +639,7 @@ pub fn catalog_check(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let b = ctx.json_body()?;
     let file = b.str("file").ok_or_else(|| ApiError::bad("A catalog check needs a file. Send file with the name of the file to check."))?;
-    if !p.rights_for(file).has(Right::Read) {
+    if !crate::facts::may(ctx.door(), &p, Right::Read, &dbh.name, file) {
         return Err(ApiError::new(404, "file.not_found", "There is no such file in this database.").with("file", jx::s(file)));
     }
     dbh.catalog_state()?;
@@ -656,13 +657,13 @@ pub fn catalog_health(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let only = ctx.req.query_param("file");
     if let Some(f) = &only {
-        if !p.rights_for(f).has(Right::Read) {
+        if !crate::facts::may(ctx.door(), &p, Right::Read, &dbh.name, f) {
             return Err(ApiError::new(404, "file.not_found", "There is no such file in this database.").with("file", jx::s(f)));
         }
     }
     dbh.catalog_state()?;
     let levels = ctx.api.sys.health_levels();
-    let doc = db::health::health(&dbh.db, &levels, &|f| p.rights_for(f).has(Right::Read), only.as_deref()).map_err(|e| match e {
+    let doc = db::health::health(&dbh.db, &levels, &|f| crate::facts::may(ctx.door(), &p, Right::Read, &dbh.name, f), only.as_deref()).map_err(|e| match e {
         catalog::Error::NotFound(_) => ApiError::new(404, "file.not_found", "There is no such file in this database.").with("file", jx::s(only.as_deref().unwrap_or(""))),
         e => catalog_error(e),
     })?;
@@ -675,15 +676,16 @@ pub fn catalog_suggest(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let file = ctx.req.query_param("file");
     if let Some(f) = &file {
-        if !p.rights_for(f).has(Right::Read) {
+        if !crate::facts::may(ctx.door(), &p, Right::Read, &dbh.name, f) {
             return Err(ApiError::new(404, "file.not_found", "There is no such file in this database.").with("file", jx::s(f)));
         }
     }
     dbh.catalog_state()?;
     let mut report = dbh.catalog.suggest(file.as_deref()).map_err(catalog_error)?;
     // Only what the caller may read is suggested (a source and its target are both theirs).
-    report.suggestions.retain(|s| p.rights_for(&s.file).has(Right::Read) && p.rights_for(&s.target).has(Right::Read));
-    report.same_key.retain(|s| s.files.iter().all(|f| p.rights_for(f).has(Right::Read)));
+    let (door, db) = (ctx.door(), dbh.name.as_str());
+    report.suggestions.retain(|s| crate::facts::may(door, &p, Right::Read, db, &s.file) && crate::facts::may(door, &p, Right::Read, db, &s.target));
+    report.same_key.retain(|s| s.files.iter().all(|f| crate::facts::may(door, &p, Right::Read, db, f)));
     let req = paging::page_req(ctx)?;
     let mut all: Vec<Json> = report.suggestions.iter().map(|s| s.to_json()).collect();
     all.extend(report.same_key.iter().map(|s| s.to_json()));

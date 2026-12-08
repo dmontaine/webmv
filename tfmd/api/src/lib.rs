@@ -341,12 +341,23 @@ impl Ctx<'_> {
         self.p.as_ref().ok_or_else(|| ApiError::internal("no principal"))
     }
 
+    /// The door this request came through: the agent door for what the MCP server asks on a person's behalf, the API for the rest.  The
+    /// one derivation (B2): a handler never names a `Door` itself.
+    pub(crate) fn door(&self) -> auth::authz::Door {
+        request_door(self.mcp)
+    }
+
+    /// The handler's subject: the principal the door built, at the door the request came through (authz-0b, B2).
+    pub(crate) fn subject(&self) -> ApiResult<Subject<'_>> {
+        Ok(Subject::of_principal(self.door(), self.principal()?))
+    }
+
     /// Ok when the caller is a session, or a token that carries `scope` (`create`, `update`, `delete`, `run`, `deploy`, `read`).
     /// The route-level check covers a route's own scope; a handler that does several kinds of work asks for each.
     pub fn require_scope(&self, scope: &str) -> ApiResult<()> {
         match self.ident.as_ref() {
             Some(i) if i.token.is_some() => {
-                let subject = Subject::request(request_door(self.mcp), &i.user, i.token.as_ref(), false);
+                let subject = Subject::request(self.door(), &i.user, i.token.as_ref(), false);
                 decide(&subject, Privilege::TokenScope, &Object::db("").scope(scope), &auth::authz::NoFacts)?;
                 Ok(())
             }
@@ -950,7 +961,7 @@ fn request_door(mcp: bool) -> auth::authz::Door {
 }
 
 /// The privilege of a file right.
-fn file_privilege(r: auth::Right) -> Privilege {
+pub(crate) fn file_privilege(r: auth::Right) -> Privilege {
     match r {
         auth::Right::Read => Privilege::FileRead,
         auth::Right::Create => Privilege::FileCreate,

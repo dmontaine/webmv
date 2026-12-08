@@ -6,6 +6,13 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## The programs' side asks the same function: no visible change (authz-0b, 8 Dec 2026)
+
+**Changed (internal):** what a program may read, write, delete or reach of the operating system, whose definer rights it runs with, the
+person a job runs as and the file reads of the command line now ask the one function the API's doors ask. Nothing a caller or a program can
+see differs: every status, problem `code` and `reason`, every `sys.*` error code and sentence a program is given, every audit entry, and the
+order in which they are decided, are what they were.
+
 ## Every door asks one function: no visible change (authz-0a, 8 Dec 2026)
 
 **Changed (internal):** the roles and rights checks of the API, the agent door, the sign-in for apps and the apps now all ask one function. Nothing

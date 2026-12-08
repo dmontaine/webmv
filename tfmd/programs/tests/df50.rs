@@ -64,7 +64,7 @@ fn run(t: &T, loaded: Arc<Loaded>, program: &str) -> Result<RunResult, RunFailur
         utc_offset: 0,
         env: &env,
         denied_files: Vec::new(),
-        allow_os: false,
+        door: auth::authz::Door::FormHandler,
         cancel: None,
         why: "call",
         user_locale: None,

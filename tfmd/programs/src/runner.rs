@@ -9,7 +9,8 @@
 
 use crate::approve::{self, Approval};
 use crate::deploy::Loaded;
-use auth::{Level, Principal, Right, Rights};
+use auth::authz::{decide, Door, NoFacts, Object, Privilege, ProgramRefusal, Subject};
+use auth::{Level, Principal};
 use basic_compile::{Kind, Program};
 use basic_vm::{Access, CancelToken, Config, DbContext, Limits, Need, Outcome, OsDenied, OsPermit, OsSession, RunError, SharedBuffer, TagKind, Trust, Value, Vm};
 use std::collections::HashSet;
@@ -34,10 +35,12 @@ pub struct Env {
 
 /// The caller's grants as the VM asks for them: per file, role AND narrowing; a file with
 /// encrypted fields is out of reach (programs read the stored form, so they could not honour
-/// masking, and they never decrypt).
+/// masking, and they never decrypt).  Each answer is `authz::decide`'s (`program.file_encrypted`, then `file.read` /
+/// `program.write` / `file.delete`), told back in the words a program has always been given.
 struct PrincipalAccess {
     p: Principal,
-    denied: Arc<Denied>,
+    door: Door,
+    encrypted: Arc<EncryptedFiles>,
     refusals: Arc<Refusals>,
 }
 
@@ -45,16 +48,17 @@ struct PrincipalAccess {
 /// and every file that has gained one since (DF-8, V3).  Shared by the run's principal access and the definer copies; it follows the
 /// catalog's generation itself, so no signal from the VM is needed: when the generation has moved it is made again from the loaded
 /// state UNION the live catalog rows (a change installs its state before it commits, and a state is only ever loaded from rows).
-struct Denied {
+/// What `decide` is handed as `Object.encrypted`: the set is the programs crate's, the decision is `auth`'s (F9).
+struct EncryptedFiles {
     set: RwLock<HashSet<String>>,
     seen: AtomicU64,
     catalog: Arc<catalog::Catalog>,
     store: Arc<store::ReadOnly>,
 }
 
-impl Denied {
-    fn new(initial: HashSet<String>, catalog: Arc<catalog::Catalog>, store: Arc<store::ReadOnly>) -> Arc<Denied> {
-        let d = Arc::new(Denied { set: RwLock::new(initial), seen: AtomicU64::new(0), catalog, store });
+impl EncryptedFiles {
+    fn new(initial: HashSet<String>, catalog: Arc<catalog::Catalog>, store: Arc<store::ReadOnly>) -> Arc<EncryptedFiles> {
+        let d = Arc::new(EncryptedFiles { set: RwLock::new(initial), seen: AtomicU64::new(0), catalog, store });
         d.refresh();
         d
     }
@@ -246,6 +250,15 @@ fn refuse_encrypted(file: &str) -> String {
     format!("{} has encrypted fields, which a program cannot read or change: use the API", file)
 }
 
+/// `program.file_encrypted` for one file of a run: refused with the program's own sentence (from the refusal's TYPE, never from the
+/// words `Denied` carries); a fault of the decision (not reachable: the door says whether the file is encrypted) keeps its words.
+fn encrypted_test(door: Door, db: &str, file: &str, encrypted: &EncryptedFiles) -> Result<(), String> {
+    decide(&Subject::at_door(door), Privilege::ProgramFileEncrypted, &Object::db(db).file(file).encrypted(encrypted.contains(file)), &NoFacts).map_err(|d| match d.refusal {
+        Some(ProgramRefusal::FileEncrypted) => refuse_encrypted(file),
+        _ => d.detail,
+    })
+}
+
 impl Access for PrincipalAccess {
     fn allow(&self, file: &str, need: Need) -> Result<(), String> {
         self.allow_id(file, need, "")
@@ -256,28 +269,30 @@ impl Access for PrincipalAccess {
     }
 
     fn allow_id(&self, file: &str, need: Need, _id: &str) -> Result<(), String> {
-        if self.denied.contains(file) {
-            return Err(refuse_encrypted(file));
-        }
-        let (right, word) = match need {
-            Need::Read => (Right::Read, "read"),
-            Need::Write => (Right::Update, "write"),
-            Need::Delete => (Right::Delete, "delete"),
-        };
+        // two decisions per operation, in today's order: the encrypted-file test, then the caller's grant (F9)
+        let db = self.refusals.database.as_str();
+        encrypted_test(self.door, db, file, &self.encrypted)?;
         // a program's WRITE creates or replaces: either right allows it (the program does not say which before it writes)
-        let rights = self.p.rights_for(file);
-        if rights.has(right) || (need == Need::Write && rights.has(Right::Create)) {
-            Ok(())
-        } else {
-            Err(format!("{} may not {} it", self.p.actor(), word))
-        }
+        let (privilege, word) = match need {
+            Need::Read => (Privilege::FileRead, "read"),
+            Need::Write => (Privilege::ProgramWrite, "write"),
+            Need::Delete => (Privilege::FileDelete, "delete"),
+        };
+        decide(&Subject::of_principal(self.door, &self.p), privilege, &Object::db(db).file(file), &NoFacts).map_err(|d| {
+            if d.refusal == Some(ProgramRefusal::Grant) || d.reason == Some("grant") {
+                format!("{} may not {} it", self.p.actor(), word)
+            } else {
+                d.detail
+            }
+        })
     }
 }
 
-/// Definer rights: the rights of the role the subroutine declared.
+/// Definer rights: the rights of the role the subroutine declared, which are every right on every file whose fields are not
+/// encrypted (both roles hold every right before a grant narrows it, and a definer run has no grant).
 struct RoleAccess {
-    level: Level,
-    denied: Arc<Denied>,
+    door: Door,
+    encrypted: Arc<EncryptedFiles>,
     refusals: Arc<Refusals>,
 }
 
@@ -290,33 +305,18 @@ impl Access for RoleAccess {
         self.refusals.note(file, need, id, code);
     }
 
-    fn allow_id(&self, file: &str, need: Need, _id: &str) -> Result<(), String> {
-        if self.denied.contains(file) {
-            return Err(refuse_encrypted(file));
-        }
-        let right = match need {
-            Need::Read => Right::Read,
-            Need::Write => Right::Update,
-            Need::Delete => Right::Delete,
-        };
-        if Rights::of_level(self.level).has(right) {
-            Ok(())
-        } else {
-            Err(format!("the definer's role {} may not {}", self.level.name(), match need {
-                Need::Read => "read it",
-                Need::Write => "write it",
-                Need::Delete => "delete from it",
-            }))
-        }
+    fn allow_id(&self, file: &str, _need: Need, _id: &str) -> Result<(), String> {
+        encrypted_test(self.door, &self.refusals.database, file, &self.encrypted)
     }
 }
 
 struct DbTrust {
     approvals: Vec<Approval>,
-    os_grant: bool,
-    allow_os: bool,
+    /// The caller and the door the run came through: what `program.definer` and `program.os` are decided for.
+    principal: Principal,
+    door: Door,
     env: Env,
-    denied: Arc<Denied>,
+    encrypted: Arc<EncryptedFiles>,
     refusals: Arc<Refusals>,
 }
 
@@ -329,26 +329,31 @@ impl DbTrust {
 
 impl Trust for DbTrust {
     fn definer(&self, prog: &Program) -> Option<Arc<dyn Access>> {
-        let a = self.approval_for(prog)?;
-        if !a.definer {
-            return None;
-        }
-        let level = Level::parse_role(prog.runs_as.as_deref()?)?;
+        // approval by digest (the approval's `definer`) and a `runs_as` that names a role; a `runs_as` naming no role falls back to the
+        // caller's grants, as it always has.  The caller's grants play no part in the decision.
+        let approved = self.approval_for(prog).is_some_and(|a| a.definer);
+        let names_a_role = prog.runs_as.as_deref().and_then(Level::parse_role).is_some();
+        let object = Object::db(&self.refusals.database).program(&prog.name).approved_definer(approved).runs_as(names_a_role);
+        decide(&Subject::of_principal(self.door, &self.principal), Privilege::ProgramDefiner, &object, &NoFacts).ok()?;
         // a refusal in a definer's subroutine is recorded under the subroutine's own name (A3)
         let name = if prog.name.is_empty() { self.refusals.program.clone() } else { prog.name.clone() };
-        Some(Arc::new(RoleAccess { level, denied: self.denied.clone(), refusals: Arc::new(self.refusals.for_program(&name)) }))
+        Some(Arc::new(RoleAccess { door: self.door, encrypted: self.encrypted.clone(), refusals: Arc::new(self.refusals.for_program(&name)) }))
     }
 
     fn os_permit(&self, prog: &Program) -> Result<OsPermit, OsDenied> {
-        if !self.allow_os {
-            return Err(OsDenied::Never("this kind of run never reaches the operating system".into()));
-        }
-        if !self.os_grant {
-            return Err(OsDenied::NoGrant);
-        }
-        match self.approval_for(prog) {
-            Some(a) if a.os => Ok(OsPermit { program: a.name.clone(), hash: prog.source_hash, paths: a.paths.clone() }),
-            _ => Err(OsDenied::NotApproved),
+        // the door, the `os` grant, the approval: `decide(program.os)`'s order, told back as the three refusals a program knows
+        let approval = self.approval_for(prog).filter(|a| a.os);
+        let object = Object::db(&self.refusals.database).program(&prog.name).approved_os(approval.is_some());
+        decide(&Subject::of_principal(self.door, &self.principal), Privilege::ProgramOs, &object, &NoFacts).map_err(|d| match d.refusal {
+            Some(ProgramRefusal::NoGrant) => OsDenied::NoGrant,
+            Some(ProgramRefusal::NotApproved) => OsDenied::NotApproved,
+            // the form handler's door: the VM's own gate (`no_os`) stops such a run first, so this is not reached today
+            Some(ProgramRefusal::Never) => OsDenied::Never("this kind of run never reaches the operating system".into()),
+            _ => OsDenied::Never(d.detail),
+        })?;
+        match approval {
+            Some(a) => Ok(OsPermit { program: a.name.clone(), hash: prog.source_hash, paths: a.paths.clone() }),
+            None => Err(OsDenied::NotApproved),
         }
     }
 
@@ -380,8 +385,9 @@ pub struct RunRequest<'a> {
     pub env: &'a Env,
     /// Files with encrypted fields (programs may not touch them).
     pub denied_files: Vec<String>,
-    /// False for runs that never get `os` (triggers, computed fields).
-    pub allow_os: bool,
+    /// The door the run came through (X12): callProgram is the API, or the agent door when MCP asked; a job is `Job`; a form's handler
+    /// is `FormHandler` and never reaches the operating system.  `program.os` is decided for it, and the VM's `no_os` follows it.
+    pub door: Door,
     pub cancel: Option<CancelToken>,
     /// Who the audit trail names beside the program: "job nightly", "call", ...
     pub why: &'a str,
@@ -440,7 +446,7 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
         return Err(RunFailure::Start(format!("{} is a function: call it from a program", req.program)));
     }
     // (V3) the files with encrypted fields: those the caller named, and every file that gains one while the run goes on
-    let denied = Denied::new(req.denied_files.iter().cloned().collect(), req.db.catalog().clone(), req.db.store().clone());
+    let encrypted = EncryptedFiles::new(req.denied_files.iter().cloned().collect(), req.db.catalog().clone(), req.db.store().clone());
     let approvals = approve::list(req.db.store().as_ref()).map_err(RunFailure::Start)?;
     let refusals = Arc::new(Refusals {
         journals: req.db.journals().clone(),
@@ -455,12 +461,15 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
     });
     // the count of reads refused past the cap is written when the run ends, whichever way it ends (A4)
     let _end = EndAudit(refusals.clone());
-    let trust = Arc::new(DbTrust { approvals, os_grant: req.principal.temp_os_grant(), allow_os: req.allow_os, env: req.env.clone(), denied: denied.clone(), refusals: refusals.clone() });
+    // the door step of `program.os`, asked once at the start of the run: a form handler's run never reaches the operating system.  The VM
+    // enforces it (`no_os`, with its own message) before it asks the trust; the grant and the approval are asked at an `os` call.
+    let door_never = auth::authz::os_door_refused(req.door);
+    let trust = Arc::new(DbTrust { approvals, principal: req.principal.clone(), door: req.door, env: req.env.clone(), encrypted: encrypted.clone(), refusals: refusals.clone() });
     let cfg = Config {
         limits: req.limits.clone(),
         clock: basic_vm::Clock { unix_seconds: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0), utc_offset_seconds: req.utc_offset },
         api_run: true,
-        no_os: !req.allow_os,
+        no_os: door_never,
         user_locale: req.user_locale.clone(),
         ..Default::default()
     };
@@ -488,7 +497,7 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
     // The entry program may itself be a definer-rights subroutine (an approved RUNS AS).
     let entry_access: Arc<dyn Access> = match trust.definer(&prog) {
         Some(a) if prog.runs_as.is_some() => a,
-        _ => Arc::new(PrincipalAccess { p: req.principal.clone(), denied, refusals }),
+        _ => Arc::new(PrincipalAccess { p: req.principal.clone(), door: req.door, encrypted, refusals }),
     };
     vm.set_access(entry_access);
     vm.set_trust(trust);

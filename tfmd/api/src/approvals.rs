@@ -23,7 +23,7 @@ use crate::err::{ApiError, ApiResult};
 use crate::paging;
 use crate::{Api, Ctx, CSRF_HEADER};
 use crate::facts::Facts;
-use auth::authz::{decide, Door, Object, Privilege, Subject};
+use auth::authz::{decide, Object, Privilege, Subject};
 use auth::jx::{self, Get};
 use http::{Request, Response};
 use journal::audit::{self, Action, Entry, Outcome};
@@ -427,7 +427,7 @@ fn may_see(ctx: &Ctx, a: &Approval) -> ApiResult<bool> {
 /// `approval.see` / `approval.decide` / `approval.agent_gates` for the approval's person.
 fn approval_ask(ctx: &Ctx, privilege: Privilege, a: &Approval) -> ApiResult<Result<(), auth::authz::Denied>> {
     let i = ctx.ident()?;
-    let subject = Subject::request(Door::Api, &i.user, i.token.as_ref(), i.elevated());
+    let subject = Subject::request(ctx.door(), &i.user, i.token.as_ref(), i.elevated());
     Ok(decide(&subject, privilege, &Object::db(&a.db).owner(Some(&a.user)), &Facts::new(ctx.api)))
 }
 

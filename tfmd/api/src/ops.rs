@@ -82,7 +82,7 @@ fn owners(ctx: &Ctx, db: &str) -> Vec<Owner> {
 /// `ops.all`: every lock of the database (to see, or to release) is an admin's, in admin mode.
 fn ops_all(ctx: &Ctx) -> ApiResult<()> {
     let i = ctx.ident()?;
-    let subject = auth::authz::Subject::request(auth::authz::Door::Api, &i.user, i.token.as_ref(), i.elevated());
+    let subject = auth::authz::Subject::request(ctx.door(), &i.user, i.token.as_ref(), i.elevated());
     auth::authz::decide(&subject, auth::authz::Privilege::OpsAll, &auth::authz::Object::db(ctx.param("db")), &auth::authz::NoFacts)?;
     Ok(())
 }

@@ -539,7 +539,7 @@ fn call_subroutine(c: &Caller, ag: &Agent, a: &Args) -> Result<Outcome, String> 
         return Ok(refused("call.not_found", "There is no API subroutine of that name in the live deployment."));
     };
     let definer = !matches!(info.get("runs_as"), None | Some(Json::Null));
-    if let Err(d) = auth::authz::decide(&auth::authz::Subject::offered_to(None), auth::authz::Privilege::AgentDefiner, &auth::authz::Object::db(&db).runs_as(definer), &auth::authz::NoFacts) {
+    if let Err(d) = auth::authz::decide(&auth::authz::Subject::at_door(auth::authz::Door::Mcp), auth::authz::Privilege::AgentDefiner, &auth::authz::Object::db(&db).runs_as(definer), &auth::authz::NoFacts) {
         return Ok(refused(d.code, &d.detail));
     }
     let params: Vec<(String, String)> = info.arr("params").into_iter().flatten().filter_map(|p| Some((p.str("name")?.to_string(), p.str("direction").unwrap_or("in").to_string()))).collect();

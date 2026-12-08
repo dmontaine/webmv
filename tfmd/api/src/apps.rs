@@ -16,8 +16,8 @@ use crate::paging;
 use crate::queries::{query_error, ApiHost};
 use crate::records::{locked, record_json, valid_id, with_txn};
 use crate::{progs, Ctx};
-use crate::facts::{ask, Facts};
-use auth::authz::{decide, Door, Object, Privilege, Subject};
+use crate::facts::{ask, may, Facts};
+use auth::authz::{decide, Door, Object, Privilege};
 use auth::jx::{self, Get};
 use auth::{Principal, Right};
 use catalog::model::Shape;
@@ -157,6 +157,13 @@ pub(crate) struct AppCtx {
     pub app_json: Json,
 }
 
+impl AppCtx {
+    /// The door of an app's own acts: the app door (F6: an app has no request context of its own, so its door is its own helper).
+    pub(crate) fn door(&self) -> Door {
+        Door::App
+    }
+}
+
 fn not_found() -> ApiError {
     ApiError::new(404, "app.not_found", "There is no such app that you may use. List the apps first.")
 }
@@ -176,9 +183,9 @@ pub(crate) fn audience_of_json(aud: &Json) -> auth::authz::Audience {
     auth::authz::Audience { people: list("people"), roles: list("roles").iter().filter_map(|r| auth::Level::parse_role(r)).collect() }
 }
 
-fn in_audience(aud: &Json, p: &Principal, db: &str) -> bool {
+fn in_audience(door: Door, aud: &Json, p: &Principal, db: &str) -> bool {
     let a = audience_of_json(aud);
-    ask(Door::Api, p, Privilege::AppUse, &Object::db(db).audience(Some(&a))).is_ok()
+    ask(door, p, Privilege::AppUse, &Object::db(db).audience(Some(&a))).is_ok()
 }
 
 /// Resolves an app for the caller: settings, version, audience; the answers that hide an app the
@@ -188,13 +195,13 @@ pub(crate) fn open_app(ctx: &Ctx, app: &str) -> ApiResult<AppCtx> {
     let preview = match ctx.req.query_param("version") {
         None => None,
         Some(v) => {
-            ask(Door::Api, &p, Privilege::AppPreview, &Object::db(&dbh.name)).map_err(|_| not_found())?;
+            ask(ctx.door(), &p, Privilege::AppPreview, &Object::db(&dbh.name)).map_err(|_| not_found())?;
             Some(v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| ApiError::bad("The version must be a whole number. Send the number of a kept version."))?)
         }
     };
     if preview.is_none() {
         // `app.open`: the apps_enabled switch, then the pause for maintenance
-        decide(&Subject::of_principal(Door::Api, &p), Privilege::AppOpen, &Object::db(&dbh.name), &Facts::new(ctx.api))?;
+        decide(&ctx.subject()?, Privilege::AppOpen, &Object::db(&dbh.name), &Facts::new(ctx.api))?;
     }
     let st = dbh.catalog_state()?;
     let loaded = match preview {
@@ -205,7 +212,7 @@ pub(crate) fn open_app(ctx: &Ctx, app: &str) -> ApiResult<AppCtx> {
     let Some(f) = loaded.file("app", app) else { return Err(not_found()) };
     if preview.is_none() {
         match audience_of(&dbh, app)? {
-            Some(aud) if in_audience(&aud, &p, &dbh.name) => {}
+            Some(aud) if in_audience(ctx.door(), &aud, &p, &dbh.name) => {}
             _ => return Err(not_found()),
         }
     }
@@ -261,7 +268,7 @@ pub(crate) fn open_form(a: &AppCtx, form: &str) -> ApiResult<(FF, FileInfo)> {
     }
     let j = frozen_forms(&a.loaded).into_iter().find(|f| f.str("name") == Some(form)).ok_or_else(no)?;
     let ff = ff_of_json(&j).ok_or_else(|| ApiError::internal("a frozen form is damaged"))?;
-    if !a.p.rights_for(&ff.file).has(Right::Read) {
+    if !may(a.door(), &a.p, Right::Read, &a.dbh.name, &ff.file) {
         return Err(no());
     }
     let info = a.dbh.file(&ff.file)?.ok_or_else(no)?;
@@ -502,7 +509,7 @@ pub(crate) fn view_of(a: &AppCtx, ff: &FF, info: &FileInfo, id: &[u8], stored: &
             let Some(fd) = st.files.get(&ff.file).and_then(|m| m.def.as_ref()).and_then(|d| d.field_by_id(f.id)) else { continue };
             // a computed field whose formula reads a file this person may not read is not theirs to see: it is left out of THEIR answer
             // (the rest of the record is theirs), and the answer says so
-            if fd.computed.is_some() && catalog::computed::first_unreadable(st, &ff.file, fd, &|n| p.rights_for(n).has(Right::Read)).is_some() {
+            if fd.computed.is_some() && catalog::computed::first_unreadable(st, &ff.file, fd, &|n| may(a.door(), p, Right::Read, &dbh.name, n)).is_some() {
                 left_out.push(f.key.clone());
                 continue;
             }
@@ -570,7 +577,7 @@ pub(crate) fn path_value(a: &AppCtx, ff: &FF, f: &FFld, cols: &[Vec<u8>]) -> Opt
             return Some(Json::Null);
         }
         let target = st.files.get(&rs.file)?;
-        if !p.rights_for(&target.row.name).has(Right::Read) {
+        if !may(a.door(), p, Right::Read, &dbh.name, &target.row.name) {
             return None;
         }
         let raw = cur_cols.get(hop.pos as usize - 1).map_or(&[][..], |v| v.as_slice());
@@ -714,7 +721,7 @@ pub(crate) fn test_cond(expr: Json, op: &str, param: &str) -> Json {
 }
 
 pub(crate) fn run_ids(a: &AppCtx, ctx: &Ctx, tree: &Json, params: &Params) -> ApiResult<Vec<Vec<u8>>> {
-    let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone() };
+    let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone(), door: a.door() };
     let snap = a.dbh.db.store().snapshot()?;
     let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, a.p.user(), Input::Tree(tree), params, &mut RunCtx::default()).map_err(query_error)?;
     Ok(out.result.rows.iter().filter_map(|r| r.first()).filter_map(|c| if let query::Cell::Text(t) = c { Some(t.clone().into_bytes()) } else { None }).collect())
@@ -749,7 +756,7 @@ pub fn list_apps(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let req = paging::page_req(ctx)?;
     // apps switched off: nothing is published to anyone, so the list is empty (opening one is the closed gate)
-    match decide(&Subject::of_principal(Door::Api, &p), Privilege::AppOpen, &Object::db(&dbh.name), &Facts::new(ctx.api)) {
+    match decide(&ctx.subject()?, Privilege::AppOpen, &Object::db(&dbh.name), &Facts::new(ctx.api)) {
         Ok(()) => {}
         Err(d) if d.gate == Some("apps_enabled") => return Ok(paging::respond(ctx, Vec::new(), None)),
         Err(d) => return Err(d.into()),
@@ -759,7 +766,7 @@ pub fn list_apps(ctx: &mut Ctx) -> ApiResult<Response> {
     let mut out = Vec::new();
     for f in l.files.iter().filter(|f| f.kind == "app") {
         let Some(aud) = audience_of(&dbh, &f.name)? else { continue };
-        if !in_audience(&aud, &p, &dbh.name) {
+        if !in_audience(ctx.door(), &aud, &p, &dbh.name) {
             continue;
         }
         let title = json::parse(&f.text).ok().and_then(|j| j.str("title").map(str::to_string)).unwrap_or_default();
@@ -784,7 +791,7 @@ fn field_id(f: &FFld) -> String {
 /// a form that creates and updates nothing, a file the caller may not write).  A rule that makes a
 /// field read only for some values is not static, so it is not part of this.
 fn field_writable(a: &AppCtx, ff: &FF, f: &FFld) -> bool {
-    f.writable && f.path.is_empty() && !f.masked && !f.hidden && !f.readonly && (ff.allows("create") || ff.allows("update")) && a.p.rights_for(&ff.file).has(Right::Update)
+    f.writable && f.path.is_empty() && !f.masked && !f.hidden && !f.readonly && (ff.allows("create") || ff.allows("update")) && may(a.door(), &a.p, Right::Update, &a.dbh.name, &ff.file)
 }
 
 /// Whether the caller may read the target of every ref a field is reached through (a hop is
@@ -793,7 +800,7 @@ fn field_writable(a: &AppCtx, ff: &FF, f: &FFld) -> bool {
 fn path_readable(a: &AppCtx, f: &FFld) -> bool {
     f.path.iter().all(|(file, hid, _)| {
         let target = a.st.files.get(file).and_then(|m| m.def.as_ref()).and_then(|d| d.field_by_id(*hid)).and_then(|fd| fd.refspec.as_ref()).map(|rs| rs.file.clone());
-        target.is_some_and(|t| a.p.rights_for(&t).has(Right::Read))
+        target.is_some_and(|t| may(a.door(), &a.p, Right::Read, &a.dbh.name, &t))
     })
 }
 
@@ -886,7 +893,7 @@ fn form_description(a: &AppCtx, ff: &FF) -> Json {
             jx::obj(vec![("name", jx::s(name)), ("members", Json::Arr(ids))])
         })
         .collect();
-    let caps = |what: &str, right: Right| ff.allows(what) && a.p.rights_for(&ff.file).has(right);
+    let caps = |what: &str, right: Right| ff.allows(what) && may(a.door(), &a.p, right, &a.dbh.name, &ff.file);
     let mut out = vec![
         ("name", jx::s(&ff.name)),
         ("title", ff.raw.get("title").cloned().unwrap_or(Json::Null)),
@@ -1016,7 +1023,7 @@ fn capital(t: &str) -> String {
 /// A field a search, sort or filter may touch: on the form, not hidden, not masked.
 pub(crate) fn searchable<'a>(a: &AppCtx, ff: &'a FF, key: &str, what: &str) -> ApiResult<&'a FFld> {
     let f = ff.field(key).ok_or_else(|| field_not_on_form(what, key))?;
-    let denied = !f.path.is_empty() && !a.p.rights_for(&f.path[0].0).has(Right::Read);
+    let denied = !f.path.is_empty() && !may(a.door(), &a.p, Right::Read, &a.dbh.name, &f.path[0].0);
     if f.hidden || f.masked || denied {
         return Err(field_not_on_form(what, key));
     }
@@ -1241,7 +1248,7 @@ fn write_core(ctx: &Ctx, a: &AppCtx, ff: &FF, info: &FileInfo, s: &mut txn::Sess
             if !ff.allows("create") {
                 return Err(ApiError::denied("grant", "This form does not allow creating records."));
             }
-            ask(Door::App, &a.p, Privilege::FileCreate, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not create records in file {}.", ff.file))))?;
+            ask(a.door(), &a.p, Privilege::FileCreate, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not create records in file {}.", ff.file))))?;
         }
         (None, _, _) => return Err(ApiError::new(404, "record.not_found", "There is no such record. To create one, send PUT with If-None-Match: *.")),
         (Some(_), How::Create, _) => {
@@ -1258,7 +1265,7 @@ fn write_core(ctx: &Ctx, a: &AppCtx, ff: &FF, info: &FileInfo, s: &mut txn::Sess
             if !ff.allows("update") {
                 return Err(ApiError::denied("grant", "This form does not allow changing records."));
             }
-            ask(Door::App, &a.p, Privilege::FileUpdate, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not change records in file {}.", ff.file))))?;
+            ask(a.door(), &a.p, Privilege::FileUpdate, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not change records in file {}.", ff.file))))?;
             let Some(tag) = tag else { return Err(ApiError::new(428, "precondition.required", "Changing a record needs If-Match with its ETag. Read the record and send the ETag it gave.")) };
             let v = view_of(a, ff, info, id, cur)?;
             if *tag != v.etag && tag != "*" {
@@ -1350,7 +1357,7 @@ fn write_core(ctx: &Ctx, a: &AppCtx, ff: &FF, info: &FileInfo, s: &mut txn::Sess
             if current.as_ref().is_some_and(|c| c == val) || matches!(val, Json::Str(t) if t == MASKED) || (created && matches!(val, Json::Null)) || matches!(val, Json::Str(t) if t.is_empty() && created) {
                 continue;
             }
-            return Err(ApiError::from(ask(Door::App, &a.p, Privilege::FieldWriteEncrypted, &Object::db(&a.dbh.name).masked(true)).err().expect("a masked field is refused").says(format!("The field {} is encrypted and you may not change it here. Leave it out, or send it back as ***.", f.name))).with("field", jx::s(&f.key)));
+            return Err(ApiError::from(ask(a.door(), &a.p, Privilege::FieldWriteEncrypted, &Object::db(&a.dbh.name).masked(true)).err().expect("a masked field is refused").says(format!("The field {} is encrypted and you may not change it here. Leave it out, or send it back as ***.", f.name))).with("field", jx::s(&f.key)));
         }
         if !writable || st.readonly {
             if current.as_ref().is_some_and(|c| c == val) || (created && matches!(val, Json::Null)) {
@@ -1422,7 +1429,7 @@ fn write_core(ctx: &Ctx, a: &AppCtx, ff: &FF, info: &FileInfo, s: &mut txn::Sess
     // the row scope holds for what is about to be written, before anything is: a record that
     // would be outside it is refused, with no write, no trigger and no audit entry
     if let Some(cond) = scope_cond(ff)? {
-        let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone() };
+        let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone(), door: a.door() };
         let snap = a.dbh.db.store().snapshot()?;
         let inside = a.dbh.engine.matches_record(&snap.as_ref(), &a.st, &host, &ff.file, &cond, &session_params(a), id, &incoming).map_err(query_error)?;
         if !inside {
@@ -1502,7 +1509,7 @@ pub fn delete_record(ctx: &mut Ctx) -> ApiResult<Response> {
     if !ff.allows("delete") {
         return Err(ApiError::denied("grant", "This form does not allow deleting records."));
     }
-    ask(Door::App, &a.p, Privilege::FileDelete, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not delete records in file {}.", ff.file))))?;
+    ask(a.door(), &a.p, Privilege::FileDelete, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not delete records in file {}.", ff.file))))?;
     if !in_scope(&a, ctx, &ff, &[id.clone()])?.contains(&id) {
         return Err(no_record());
     }
@@ -1641,7 +1648,7 @@ pub fn lookup(ctx: &mut Ctx) -> ApiResult<Response> {
     let def = a.st.files.get(&ff.file).and_then(|m| m.def.as_ref()).ok_or_else(|| ApiError::internal("no definition"))?;
     let rs = def.field_by_id(f.id).and_then(|d| d.refspec.clone()).ok_or_else(|| ApiError::internal("a ref without its relationship"))?;
     let target = a.st.files.get(&rs.file).ok_or_else(|| ApiError::internal("the target file is gone"))?;
-    ask(Door::App, &a.p, Privilege::FileRead, &Object::db(&a.dbh.name).file(&target.row.name)).map_err(|d| ApiError::from(d.says(format!("You may not read file {}, so you cannot look its records up.", target.row.name))))?;
+    ask(a.door(), &a.p, Privilege::FileRead, &Object::db(&a.dbh.name).file(&target.row.name)).map_err(|d| ApiError::from(d.says(format!("You may not read file {}, so you cannot look its records up.", target.row.name))))?;
     let q = ctx.req.query_param("q").unwrap_or_default().to_ascii_lowercase();
     // the target's title field: its first plain text field that is not encrypted
     let title = target.def.as_ref().and_then(|d| d.fields.iter().filter(|x| x.ty == FieldType::Text && x.shape == Shape::Single && x.pos > 0 && x.computed.is_none() && !target.is_encrypted(x.pos)).min_by_key(|x| x.pos).cloned());
@@ -1725,7 +1732,7 @@ pub fn run_saved_query(ctx: &mut Ctx) -> ApiResult<Response> {
         let cur = tree.get("where").cloned().unwrap_or(Json::Null);
         set_member(&mut tree, "where", if cur == Json::Null { fixed } else { jx::obj(vec![("and", Json::Arr(vec![cur, fixed]))]) });
     }
-    let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone() };
+    let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone(), door: a.door() };
     let snap = a.dbh.db.store().snapshot()?;
     let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, a.p.user(), Input::Tree(&tree), &params, &mut RunCtx::default()).map_err(query_error)?;
     drop(snap);

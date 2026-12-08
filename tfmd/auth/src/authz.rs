@@ -14,7 +14,11 @@
 //! Authentication (an invalid token's 401, a session that ended); CSRF; the rate limit (it sits between `token.gate` and
 //! `token.scope` in the API door, so those two stay two calls, in that order); the ETag and live-deployment guards; the token's
 //! own validity at an approval (`token_ok`); and the local administration socket (`local.rs`, `server/src/admin.rs`): a machine
-//! door, decided by the operating system's own user ids.
+//! door, decided by the operating system's own user ids.  On the program side the VM's own gates that are not about a person stay in
+//! `basic-vm`: `cfg.read_only` (a computed field or a trigger writes nothing) and the df50 `guard_safe` (a safe function is safe by an
+//! allow list); `cfg.no_os` is the VM's ENFORCEMENT of the door step of `program.os`, which the runner asks of `decide` once, at the
+//! start of a run.  `basic-vm` has no dependency on this crate: the `programs` crate's implementations of its `Access` and `Trust`
+//! traits ask `decide` and hand the VM today's words back.
 //!
 //! ## Known differences kept (never fixed here: a change of an answer is its own round)
 //! * MCP has THREE orders.  A plain MCP token ([`Privilege::McpUse`]): `api` gate, developer role, the person's `ai` flag, the
@@ -22,6 +26,8 @@
 //!   BEFORE the role.  The consent screens ([`Privilege::OauthConsent`]): the role before the `ai` flag.  Aligning them is
 //!   DF-61, its own round.
 //! * `Rights::of_level` ignored its level (everything, for both roles): it is [`crate::Rights::ALL`] now, said at its callers.
+//! * The agent door reaches the `os` test of `program.os` (it is told `sys.os.no_grant`, as its principal lost the grant); only a form
+//!   handler is refused by its door (F1).
 //! * A job runs above a token's role when the job was made through a token ([`Privilege::JobRunAs`]): DF-62, not changed here.
 //! * The two defaults that RUN: the offered scopes of the consent screens when every gate is closed (`open` is empty) count the
 //!   person as a user ([`Privilege::OauthOffer`] with a Subject of no level, X11).
@@ -49,6 +55,9 @@ pub enum Door {
     Job,
     /// A form's event handler.
     FormHandler,
+    /// The command line of an operator on this machine (`wmv basic ...` under `--user`): it asks what a person's grants allow, and a
+    /// person's own file reads there are decided like the API's (authz-0b, F8).
+    Local,
 }
 
 /// Every decision there is today, each its own member (never folded, never widened).  A `match` on it has no `_` arm anywhere it
@@ -127,16 +136,14 @@ pub enum Privilege {
     AgentDefiner,
     /// `cors.cookie`: a request from another origin that carries the session cookie is refused.
     CorsCookie,
-    /// `program.write`: a program's WRITE creates or replaces: either right allows it (0b wires it).
+    /// `program.write`: a program's WRITE creates or replaces: either right allows it.
     ProgramWrite,
-    /// `program.file_encrypted`: a program is refused a file with encrypted fields before any grant (0b wires it).
+    /// `program.file_encrypted`: a program is refused a file with encrypted fields before any grant.
     ProgramFileEncrypted,
-    /// `program.definer`: definer rights by approval and `runs_as`, the caller's grants ignored (0b wires it).
+    /// `program.definer`: definer rights by approval and `runs_as`, the caller's grants ignored.
     ProgramDefiner,
-    /// `program.os`: the operating system: `allow_os` of the door, the `os` grant, the approval, in that order (0b wires it).
+    /// `program.os`: the operating system: the door (a form handler never), the `os` grant, the approval, in that order.
     ProgramOs,
-    /// `program.beyond_caller`: a run that could do more than its caller may (definer rights, the `os` grant) is always audited.
-    ProgramBeyondCaller,
     /// `job.run_as`: the owner's principal: no token, never elevated.
     JobRunAs,
 }
@@ -187,13 +194,12 @@ impl Privilege {
             Privilege::ProgramFileEncrypted => "program.file_encrypted",
             Privilege::ProgramDefiner => "program.definer",
             Privilege::ProgramOs => "program.os",
-            Privilege::ProgramBeyondCaller => "program.beyond_caller",
             Privilege::JobRunAs => "job.run_as",
         }
     }
 
     /// Every member, for the tests and the later page.
-    pub const ALL: [Privilege; 44] = [
+    pub const ALL: [Privilege; 43] = [
         Privilege::BreakGlass,
         Privilege::DbUse,
         Privilege::DbDevelop,
@@ -236,7 +242,6 @@ impl Privilege {
         Privilege::ProgramFileEncrypted,
         Privilege::ProgramDefiner,
         Privilege::ProgramOs,
-        Privilege::ProgramBeyondCaller,
         Privilege::JobRunAs,
     ];
 }
@@ -251,13 +256,13 @@ pub struct Subject<'a> {
     /// The request's admin mode (a cookie session of an admin inside the window), as the door found it.
     elevated: bool,
     /// For `oauth.offer`: the role the offer is for, None when no gate was open.
-    level: Option<Level>,
+    offered: Option<Level>,
 }
 
 impl<'a> Subject<'a> {
     /// A request's identity: the person, the token (if any), whether the session is in admin mode.
     pub fn request(door: Door, user: &'a User, token: Option<&'a Token>, elevated: bool) -> Subject<'a> {
-        Subject { door, user: Some(user), token, principal: None, elevated, level: None }
+        Subject { door, user: Some(user), token, principal: None, elevated, offered: None }
     }
 
     /// The same, with the caller's standing in one database (None: the person has none there).
@@ -268,17 +273,22 @@ impl<'a> Subject<'a> {
 
     /// A handler's subject: the principal the door built.  Admin mode and the token are what the principal says.
     pub fn of_principal(door: Door, principal: &'a Principal) -> Subject<'a> {
-        Subject { door, user: None, token: None, principal: Some(principal), elevated: principal.elevated, level: None }
+        Subject { door, user: None, token: None, principal: Some(principal), elevated: principal.elevated, offered: None }
     }
 
     /// A person with no request (a consent screen, a job's owner): only the person is known.
     pub fn person(door: Door, user: &'a User) -> Subject<'a> {
-        Subject { door, user: Some(user), token: None, principal: None, elevated: false, level: None }
+        Subject { door, user: Some(user), token: None, principal: None, elevated: false, offered: None }
     }
 
-    /// The role an offer is made for (`oauth.offer`); None when no database was open to the person.
-    pub fn offered_to(level: Option<Level>) -> Subject<'static> {
-        Subject { door: Door::Api, user: None, token: None, principal: None, elevated: false, level }
+    /// The role an offer is made for (`oauth.offer`) through `door`; None when no database was open to the person.
+    pub fn offered_to(door: Door, level: Option<Level>) -> Subject<'static> {
+        Subject { door, user: None, token: None, principal: None, elevated: false, offered: level }
+    }
+
+    /// A decision that is about nobody in particular, only the door it is asked at (`cors.cookie`, `agent.definer`).
+    pub fn at_door(door: Door) -> Subject<'static> {
+        Subject { door, user: None, token: None, principal: None, elevated: false, offered: None }
     }
 
     pub fn door(&self) -> Door {
@@ -301,8 +311,27 @@ impl<'a> Subject<'a> {
         !self.has_token() && self.is_admin() && self.elevated
     }
 
-    fn level(&self) -> Option<Level> {
+    /// The role the person stands on in the database (the principal's); None when the door found no standing.
+    fn standing_level(&self) -> Option<Level> {
         self.principal.map(|p| p.level)
+    }
+}
+
+/// `program.beyond_caller`, as a plain question and not a privilege: could this run do more than its caller may?  True when the
+/// subroutine runs with definer rights (`runs_as`) or the caller holds the `os` grant: such a run is always put on the audit trail.
+/// An `Ok` here is never a permission.  It takes the principal itself, never a Subject that may have none, so a miswired caller
+/// cannot get a quiet "no audit".
+pub fn runs_beyond_caller(principal: &Principal, runs_as: bool) -> bool {
+    runs_as || principal.os
+}
+
+/// The door step of `program.os`: does this door never reach the operating system?  An exhaustive match with no `_` arm, so a new
+/// door must be placed here.  Api, Mcp and Job go on to the grant test; a form handler, an app and the local door never reach it.
+/// Decide's arm and the program runner both ask this, so the two cannot disagree.
+pub fn os_door_refused(door: Door) -> bool {
+    match door {
+        Door::Api | Door::Mcp | Door::Job => false,
+        Door::FormHandler | Door::App | Door::Local => true,
     }
 }
 
@@ -353,8 +382,12 @@ pub struct Object<'a> {
     pub masked: Option<bool>,
     /// `cors.cookie`: the request is from another origin and carries the session cookie.  None is a fault where a decision needs it.
     pub cross_cookie: Option<bool>,
-    /// An administrator approved the program (`program.definer`: a definer approval naming a role; `program.os`: an os approval).
-    pub approved: bool,
+    /// `program.definer`: an administrator approved the program's definer rights (the approval's `definer`).  None is a fault where a
+    /// decision needs it, never a quiet "no".
+    pub approved_definer: Option<bool>,
+    /// `program.os`: an administrator approved the program for the operating system (the approval's `os`).  None is a fault where a
+    /// decision needs it.
+    pub approved_os: Option<bool>,
     /// `program.file_encrypted`: the file has encrypted fields.
     /// None is a fault where a decision needs it.
     pub encrypted: Option<bool>,
@@ -420,8 +453,12 @@ impl<'a> Object<'a> {
         self.cross_cookie = Some(on);
         self
     }
-    pub fn approved(mut self, on: bool) -> Object<'a> {
-        self.approved = on;
+    pub fn approved_definer(mut self, on: bool) -> Object<'a> {
+        self.approved_definer = Some(on);
+        self
+    }
+    pub fn approved_os(mut self, on: bool) -> Object<'a> {
+        self.approved_os = Some(on);
         self
     }
     pub fn encrypted(mut self, on: bool) -> Object<'a> {
@@ -510,11 +547,38 @@ pub struct Denied {
     pub headers: Vec<(&'static str, String)>,
     /// What the audit entry of a refusal says (the agent door audits each refusal).
     pub note: Option<&'static str>,
+    /// Which of the program side's refusals this is; set only by the arms of the `program.*` privileges (`file.read`, `file.delete` and
+    /// `file.run` of a program's own access are refused by their grant and say so by their `reason`).  The program side maps it back to
+    /// the words a program has always seen, from its own data, never from `detail`.
+    pub refusal: Option<ProgramRefusal>,
+}
+
+/// Why the program side refused (F3): the typed discriminator the trait boundary of the `programs` crate matches on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramRefusal {
+    /// `program.os`: this door never reaches the operating system (a form handler).
+    Never,
+    /// `program.os`: the person has no `os` grant.
+    NoGrant,
+    /// `program.os`: the program is not approved for the operating system.
+    NotApproved,
+    /// `program.file_encrypted`: the file has encrypted fields.
+    FileEncrypted,
+    /// `program.write`: the person's grants do not allow the write.
+    Grant,
+    /// `program.definer`: no approved definer rights.
+    Definer,
 }
 
 impl Denied {
     fn new(status: u16, code: &'static str, reason: Option<&'static str>, detail: impl Into<String>) -> Denied {
-        Denied { status, code, reason, gate: None, detail: detail.into(), headers: Vec::new(), note: None }
+        Denied { status, code, reason, gate: None, detail: detail.into(), headers: Vec::new(), note: None, refusal: None }
+    }
+
+    /// The program side's own kind of refusal (F3).
+    fn program(mut self, refusal: ProgramRefusal) -> Denied {
+        self.refusal = Some(refusal);
+        self
     }
 
     /// The one 403 with its reason.
@@ -623,7 +687,6 @@ fn right_of(p: Privilege) -> Right {
         | Privilege::ProgramFileEncrypted
         | Privilege::ProgramDefiner
         | Privilege::ProgramOs
-        | Privilege::ProgramBeyondCaller
         | Privilege::JobRunAs => Right::Read,
     }
 }
@@ -696,7 +759,7 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
             Ok(())
         }
         Privilege::AppPreview => {
-            if subject.level().is_none_or(|l| l < Level::Developer) {
+            if subject.standing_level().is_none_or(|l| l < Level::Developer) {
                 return Err(app_not_found());
             }
             Ok(())
@@ -746,7 +809,7 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
         }
         Privilege::OauthOffer => {
             // a Subject of no level (every gate closed) counts as a user: the default that runs today (X11)
-            let level = subject.level.unwrap_or(Level::User);
+            let level = subject.offered.unwrap_or(Level::User);
             if level == Level::Developer || !matches!(object.scope, "run" | "deploy") {
                 Ok(())
             } else {
@@ -866,6 +929,10 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
             }
         }
         Privilege::AgentDefiner => {
+            // only the agent door asks this; a Subject of another door is a bug of the caller, a fault like an unset fact
+            if subject.door != Door::Mcp {
+                return Err(Denied::fault("an agent's subroutine call was decided at a door that is not the agent door"));
+            }
             if needs(object.runs_as, "runs_as")? {
                 Err(Denied::new(403, "mcp.definer_rights", None, "That subroutine runs with definer rights, not as its caller. An agent can never ask for it."))
             } else {
@@ -885,46 +952,40 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
             if rights.has(Right::Update) || rights.has(Right::Create) {
                 Ok(())
             } else {
-                Err(Denied::denied("grant", format!("{} may not write it", p.actor())))
+                Err(Denied::denied("grant", format!("{} may not write it", p.actor())).program(ProgramRefusal::Grant))
             }
         }
         Privilege::ProgramFileEncrypted => {
             if needs(object.encrypted, "encrypted")? {
-                Err(Denied::denied("field", format!("{} has encrypted fields, which a program cannot read or change: use the API", object.file)))
+                Err(Denied::denied("field", format!("{} has encrypted fields, which a program cannot read or change: use the API", object.file)).program(ProgramRefusal::FileEncrypted))
             } else {
                 Ok(())
             }
         }
         Privilege::ProgramDefiner => {
-            // approval by digest and `runs_as`: the caller's grants are ignored
+            // approval by digest (the approval's `definer`) and `runs_as` naming a role: the caller's grants are ignored
+            let approved = needs(object.approved_definer, "approved_definer")?;
             let runs_as = needs(object.runs_as, "runs_as")?;
-            if object.approved && runs_as {
+            if approved && runs_as {
                 Ok(())
             } else {
-                Err(Denied::denied("role", "This program has no approved definer rights."))
+                Err(Denied::denied("role", "This program has no approved definer rights.").program(ProgramRefusal::Definer))
             }
         }
         Privilege::ProgramOs => {
-            // in this order: the door, the `os` grant, the approval
-            if matches!(subject.door, Door::FormHandler | Door::Mcp) {
-                return Err(Denied::denied("role", "this kind of run never reaches the operating system"));
+            // in this order: the door, the `os` grant, the approval.  The door step is `os_door_refused`, an exhaustive match: the
+            // agent door reaches the grant test, where its principal (it lost `os` when it was made) is told it has none (F1).
+            if os_door_refused(subject.door) {
+                return Err(Denied::denied("role", "this kind of run never reaches the operating system").program(ProgramRefusal::Never));
             }
             let p = standing(subject, object)?;
             if !p.os {
-                return Err(Denied::denied("grant", "the person has no os grant"));
+                return Err(Denied::denied("grant", "the person has no os grant").program(ProgramRefusal::NoGrant));
             }
-            if !object.approved {
-                return Err(Denied::denied("grant", "the program is not approved for the operating system"));
+            if !needs(object.approved_os, "approved_os")? {
+                return Err(Denied::denied("grant", "the program is not approved for the operating system").program(ProgramRefusal::NotApproved));
             }
             Ok(())
-        }
-        Privilege::ProgramBeyondCaller => {
-            let p = standing(subject, object)?;
-            if needs(object.runs_as, "runs_as")? || p.os {
-                Ok(())
-            } else {
-                Err(Denied::denied("role", "this run does no more than its caller may"))
-            }
         }
         Privilege::JobRunAs => {
             let p = standing(subject, object)?;
@@ -980,7 +1041,7 @@ fn mcp_use(subject: &Subject, object: &Object, facts: &dyn FactSource) -> Result
     if let Err(r) = facts.token_gate(u, &t.db) {
         return Err(token_gate_denied(r).noted("api gate"));
     }
-    if subject.level() != Some(Level::Developer) {
+    if subject.standing_level() != Some(Level::Developer) {
         return Err(Denied::denied("role", "MCP serves the developer role only, and this token's person is not a developer in the token's database. Ask an administrator for the developer role.").noted("developer only"));
     }
     if !u.ai {

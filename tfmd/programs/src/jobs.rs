@@ -537,7 +537,7 @@ pub fn execute(job: &Job, x: Exec, next: Option<u64>) -> Result<JobRun, String> 
         utc_offset: x.utc_offset,
         env: x.env,
         denied_files: x.denied_files,
-        allow_os: true,
+        door: auth::authz::Door::Job,
         cancel: x.cancel,
         why: &format!("job {}", job.id),
         user_locale: x.user_locale,

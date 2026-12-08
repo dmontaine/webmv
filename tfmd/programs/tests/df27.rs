@@ -60,7 +60,7 @@ fn run(d: &db::Database, loaded: std::sync::Arc<programs::deploy::Loaded>, name:
         utc_offset: 0,
         env: &env,
         denied_files: Vec::new(),
-        allow_os: false,
+        door: auth::authz::Door::FormHandler,
         cancel: None,
         why: "call",
         user_locale: None,

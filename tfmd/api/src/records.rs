@@ -430,7 +430,7 @@ pub(crate) fn locked<R>(s: &mut txn::Session, lm: &LockManager, file: u32, id: &
 /// and only on a file that has no described fields.
 fn check_write_form(lens: &Lens, raw: bool) -> ApiResult<()> {
     if raw {
-        crate::facts::ask(auth::authz::Door::Api, lens.p, auth::authz::Privilege::DbDevelop, &auth::authz::Object::db(&lens.dbh.name)).map_err(|d| ApiError::from(d.says("Writing the raw form is a developer's. Write the fields by name.")))?;
+        crate::facts::ask(lens.door, lens.p, auth::authz::Privilege::DbDevelop, &auth::authz::Object::db(&lens.dbh.name)).map_err(|d| ApiError::from(d.says("Writing the raw form is a developer's. Write the fields by name.")))?;
         if lens.described() {
             return Err(ApiError::bad("This file has described fields. Write them by name, without ?view=raw."));
         }
@@ -525,7 +525,7 @@ fn patch_set(ctx: &mut Ctx, id: &[u8], fields: &Json, pre: &Pre, raw: bool, part
         return Err(ApiError::bad("The same_key member is an object of member names, each {\"fields\": {...}, \"etag\": \"...\"}."));
     };
     let st = dbh.catalog_state()?;
-    let lens = Lens::with_state(&dbh, &p, &file, st.clone());
+    let lens = Lens::with_state(&dbh, &p, &file, st.clone(), ctx.door());
     check_write_form(&lens, false)?;
     let Some(main_stored) = dbh.db.store().get(file.ks, id)? else {
         return Err(ApiError::new(404, "record.not_found", "There is no such record."));
@@ -571,7 +571,7 @@ fn patch_set(ctx: &mut Ctx, id: &[u8], fields: &Json, pre: &Pre, raw: bool, part
         match existing {
             Some(pid) => {
                 ctx.require_scope("update").map_err(&at_member)?;
-                if !p.rights_for(&r.file).has(Right::Update) {
+                if !crate::facts::may(ctx.door(), &p, Right::Update, &dbh.name, &r.file) {
                     return Err(at_member(ApiError::denied("grant", format!("You may not update the file {} (the same-key member {}). An administrator may give you that right; nothing was written.", r.file, name))));
                 }
                 ops.push(Op { file: mfile, id: pid, fields: Some(mfields), pre: Pre { if_match: etag.map(|e| vec![e]), none_match_star: false }, patch: true, index });
@@ -581,7 +581,7 @@ fn patch_set(ctx: &mut Ctx, id: &[u8], fields: &Json, pre: &Pre, raw: bool, part
                     return Err(at_member(ApiError::new(422, "field.invalid", "The record has no value in its joining field, so there is no key to share with a new partner. Give the field a value in this write, or create the partner by itself.")));
                 }
                 ctx.require_scope("create").map_err(&at_member)?;
-                if !p.rights_for(&r.file).has(Right::Create) {
+                if !crate::facts::may(ctx.door(), &p, Right::Create, &dbh.name, &r.file) {
                     return Err(at_member(ApiError::denied("grant", format!("You may not create records in the file {} (the same-key member {} has no partner yet). An administrator may give you that right; nothing was written.", r.file, name))));
                 }
                 // a partner is made under the shared key; one that joins by a field holds the key in it too
@@ -754,7 +754,7 @@ pub(crate) fn parse_items(ctx: &mut Ctx, ops_json: &[Json], base: usize, unique:
             _ => (Right::Delete, "delete"),
         };
         ctx.require_scope(scope).map_err(|e| at(i, e))?;
-        if !p.rights_for(fname).has(right) {
+        if !crate::facts::may(ctx.door(), &p, right, &dbh.name, fname) {
             return Err(at(i, ApiError::denied("grant", format!("You may not {} the file {}. An administrator may give you that right.", right.name(), fname))));
         }
         let id_text = o.str("id").ok_or_else(|| bad("Every item needs the id of its record."))?;
@@ -772,7 +772,7 @@ pub(crate) fn parse_items(ctx: &mut Ctx, ops_json: &[Json], base: usize, unique:
         } else {
             None
         };
-        let lens = Lens::with_state(&*dbh, &p, &file, st.clone());
+        let lens = Lens::with_state(&*dbh, &p, &file, st.clone(), ctx.door());
         if let Some(Json::Arr(_)) = &fields {
             check_write_form(&lens, true).map_err(|e| at(i, e))?;
         } else if fields.is_some() {
@@ -817,7 +817,7 @@ pub(crate) fn run_ops(ctx: &mut Ctx, ops: &[Op]) -> ApiResult<Vec<Done>> {
     // a sensitive file's records that were shown are read, and the audit says so
     for (o, d) in ops.iter().zip(&results) {
         if o.file.sensitive && d.status != 204 {
-            let lens = Lens::with_state(&dbh, &p, &o.file, st.clone());
+            let lens = Lens::with_state(&dbh, &p, &o.file, st.clone(), ctx.door());
             if let Ok(Some(stored)) = dbh.db.store().get(o.file.ks, &o.id) {
                 if let Ok(shown) = lens.show_auto(&o.id, &stored, false) {
                     if !shown.clear.is_empty() {
@@ -836,7 +836,7 @@ fn apply(ctx: &Ctx, s: &mut txn::Session, dbh: &DbHandle, p: &Principal, st: &st
     let mut stored: Vec<Option<Vec<u8>>> = Vec::new();
     for o in ops.iter() {
         let i = o.index;
-        let lens = Lens::with_state(dbh, p, &o.file, st.clone());
+        let lens = Lens::with_state(dbh, p, &o.file, st.clone(), ctx.door());
         let cur = s.read(o.file.ks, &o.id)?;
         let kind = match (o.fields.is_some(), o.patch) {
             (false, _) => Kind::Delete,
@@ -877,7 +877,7 @@ fn apply(ctx: &Ctx, s: &mut txn::Session, dbh: &DbHandle, p: &Principal, st: &st
             Some(d) => {
                 let now = s.read(o.file.ks, &o.id)?.unwrap_or_else(|| d.clone());
                 let raw = matches!(o.fields, Some(Json::Arr(_)));
-                let shown = Lens::with_state(dbh, p, &o.file, st.clone()).show_written(&o.id, &now, raw)?;
+                let shown = Lens::with_state(dbh, p, &o.file, st.clone(), ctx.door()).show_written(&o.id, &now, raw)?;
                 Done { status: if existing[i].is_none() { 201 } else { 200 }, body: shown.json }
             }
             None => Done { status: 204, body: Json::Null },
