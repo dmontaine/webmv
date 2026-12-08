@@ -141,8 +141,9 @@ States: `pending`, `approved` (being made), `done`, `failed` (made and refused, 
 ## What an agent can never do
 
 - **Change anything without a person's approval.** With `create`, `update`, `delete`, `deploy` or `run` an agent can ask; with `read` alone it cannot
-  even ask. There is no promote, bulk update, administration or catalog tool at all. A `SELECT ... TO name SAVE` query, which
-  would save a list, is refused through MCP.
+  even ask. There is no promote, bulk update, administration or catalog tool at all. A query with `TO name`, which
+  would make a select list, is refused through MCP (`403 permission.denied`, reason `role`): `run_query` is read-only, nothing is
+  saved or held by name. `explain_query` of such a sentence is answered, as it makes nothing.
 - **Approve its own request**, or anyone else's: the approval routes accept a signed-in person only, never a token.
 - **Be an administrator.** A token is never admin, and no administration route is reachable.
 - **Read or write what is encrypted.** Encrypted fields come back masked through MCP even for a person who holds the right to

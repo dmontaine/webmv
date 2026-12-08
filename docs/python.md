@@ -202,7 +202,9 @@ at its column's scale (`"100.00"`): use `Decimal(cell)` when you calculate.
 
   (`db.query_page("main", result_id, cursor=, page_size=)` fetches one page and `db.drop_result("main", result_id)` drops the answer early.)
 - **CSV:** `text = db.query_csv("main", "LIST ORDERS WHERE STATUS = :s", params={"s": "OPEN"})`.
-- **Saved lists** (`SELECT ... TO name SAVE`): `db.saved_lists("main")`, `db.delete_saved_list("main", "name")`.
+- **Select lists** (`SELECT ... TO name`, then keep the answer with `POST /dbs/{db}/results/{id}/save`): the client needs a token with
+  the `create` scope (an agent's MCP query makes no list); `db.saved_lists("main")`, `db.delete_saved_list("main", "name")`. A person
+  keeps 20 lists in a database, and the least recently used of their own is let go for a 21st ([queries.md](queries.md)).
 - A wrong sentence raises `QueryError` with `e.position` (`{"offset", "length"}`) and `e.suggestions` ([queries.md](queries.md)).
 
 ## Calling subroutines, and deploying a candidate

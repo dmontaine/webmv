@@ -599,7 +599,37 @@ wmv query run 'SELECT ORDERS WHERE STATUS = "OPEN" TO open.orders' --db main
 then `LIST ORDERS AMOUNT USING open.orders`. A list is bound to its file, kept by the **server** for 24 hours, and belongs to the user
 who made it. Through the HTTP API this works (the `USING` query returned O1 and O3). From the command line each `wmv query` is a
 separate process, so the list is gone by the next command (`query.list_missing: there is no select list open.orders (it may have
-expired)`); use the API for lists. Lists that are kept permanently (**saved lists**) are **planned**.
+expired)`); use the API for lists.
+
+A list name is 1 to 128 bytes with no control character and no space (a dot is fine: `open.orders`), else `400 query.list_name`.
+
+**Lists are bounded** (see [limits.md](limits.md)):
+
+- A person keeps at most **20** lists in one database. A new name past 20 lets go of the person's own least recently used list (a
+  `USING`, an explain or a save is a use); `USING` it afterwards answers `404 query.list_missing`, as it does for a list that has
+  expired. Replacing a name you hold lets nothing go.
+- A list holds **cells** of the server's held cells (`query_held_cells`): one for each id of up to 40 bytes, and one for the name. One
+  person's lists together, in every database, hold at most **an eighth** of the cells; past that the person's own least recently used
+  lists in that database are let go to make room. A list that is larger than the share alone is refused with `422 query.limit` (its
+  detail names `query_held_cells`; narrow the SELECT, or ask an administrator to raise the setting). When the person's lists in
+  **other databases** keep a new list past the share, the answer is also `422 query.limit` without a `Retry-After`, its detail naming
+  the other databases and `query_held_cells` (delete a list there, wait for it to expire, or narrow the SELECT). All lists together hold at most
+  **half** of the cells, so held results and tables always keep the rest; when that, or the server's cells, are full the answer is
+  `503 server.busy` with a `Retry-After`. At the smallest automatic setting (1,000,000 cells) a person's share is 125,000 cells, so a
+  `SELECT ... TO` of more than about 125,000 ids is refused there.
+- `GET /system/usage` says how many cells the lists hold now (`held.lists`, a part of `held.cells`).
+- A refused `SELECT ... TO` lets nothing go: the lists you hold stay.
+
+**Who may make a list.** `TO` needs the right to create: a signed-in person's own session, or a token with the `create` scope. A read-only
+token, an agent through MCP, a saved query, an app, a bulk update, a table and a report cannot (`403 permission.denied` for the token
+and for MCP; `400 query.select_to` in an app, a saved query or a report). `EXPLAIN` of a sentence with `TO` still answers: it makes
+nothing.
+
+**Using a kept list.** `USING name` reads the list held in memory, and if there is none, a list **kept** in the database by `POST
+/dbs/{db}/results/{id}/save` (which survives a restart). An answer that came from a kept list says `"from_kept": true`. Saving refuses
+with `409 query.list_replaced` when the name was made again, or let go, since the answer being saved (`404 query.list_missing` when it
+is gone altogether). `DELETE /dbs/{db}/results/{name}` drops your in-memory list of that name and the kept one; it needs the `delete`
+scope and is never done through MCP, and a refusal drops nothing.
 
 ## Sentences written before the query round: `wmv query convert`
 
@@ -739,5 +769,5 @@ order_total`, `WHERE amount_x2 IS INVALID`); a row formula gives one value for e
 `EVAL "formula"` is an ad-hoc computed column of the sentence, in the formula language of [catalog.md](catalog.md#formulas-computed-fields-in-the-basic-formula-language)
 (`LIST orders status EVAL "amount * 2"`; the column is `eval`, then `eval_2`).
 
-**Planned, not in the program yet:** saved (permanent)
-lists, and the blind index for fast equality on an encrypted field (today equality works but needs the decrypt right and scans).
+**Planned, not in the program yet:** the blind index for fast equality on an encrypted field (today equality works but needs the
+decrypt right and scans).  (Kept lists that outlive a restart are built: see "Lists of ids" above.)

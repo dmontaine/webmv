@@ -172,6 +172,15 @@ pub const HELD_RESULT_SECS: u64 = 900;
 /// The held query results one owner keeps in one database (DF-28): a 7th lets go of the owner's own, one already read to its end first, else
 /// the least recently used.  A constant of WebMV, no setting.
 pub const HELD_RESULTS_PER_OWNER: usize = 6;
+/// The saved select lists one owner keeps in memory in one database (DF-29): a 21st name lets go of the owner's own least recently used.
+/// A constant of WebMV, no setting.
+pub const LISTS_PER_OWNER: usize = 20;
+/// One person's select lists, together over the whole server, hold at most the held cells divided by this (DF-29).
+pub const LIST_SHARE_DIVISOR: u64 = 8;
+/// All select lists together hold at most the held cells divided by this, so held results and tables always keep the rest (DF-29).
+pub const LIST_CLASS_DIVISOR: u64 = 2;
+/// How long an in-memory select list lives, in seconds (24 hours).
+pub const LIST_LIFETIME_SECS: u64 = 86_400;
 /// The malloc arenas a `wmv` process may make (DF-28): glibc keeps up to 8 x the cores by default, and the server's memory then grows with the
 /// machine's core count.  A constant of WebMV, no setting; an operator's valid `MALLOC_ARENA_MAX` or `GLIBC_TUNABLES` wins.
 pub const MALLOC_ARENAS: usize = 8;
@@ -557,10 +566,14 @@ pub const ALL: &[Limit] = &[
     row("query.probe", Queries, "Index probe", "How many ids an index probe reads before the planner takes another way", n(QUERY_PROBE as u64), "ids", k("query::eval::Limits"), "not a refusal: the plan says `probe_capped` and the query is answered another way", NotEnforced),
     row("query.by_with", Queries, "BY keys, WHERE conditions, columns", "The number of sort keys, conditions and columns of a query", mem("the size of the request body (and of the query text)"), "", Source::Derived("the request body limit"), "a query longer than the body limit is 413 `http.body_too_large`", NotEnforced),
     row("query.depth", Queries, "Query nesting", "How deeply a query sentence or tree may nest: every bracket, NOT and any / every / no counts one level", n(QUERY_DEPTH as u64), "levels", k("query::MAX_DEPTH"), "the query is refused (400 `query.too_deep`, the position where the depth passed the limit; the command line exits 1 saying \"too deep\")", Boundary("query_nesting_at_and_past_the_limit")),
-    row("query.held_cells", Queries, "Held results", "Cells held by every open query result and every held table together, all databases and all people (server-wide)", mem("the memory of the machine"), "cells", auto("query_held_cells", HELD_CELLS_FORMULA, 1_000, 100_000_000), "a query whose answer would pass it is refused with `503 server.busy` (\"the held results are full\") and nothing is shortened; fetch or let the earlier ones expire, or narrow the query; a table that does not fit pages by keyset", NotEnforced),
+    row("query.held_cells", Queries, "Held results", "Cells held by every open query result and every held table, and saved select lists, together, all databases and all people (server-wide)", mem("the memory of the machine"), "cells", auto("query_held_cells", HELD_CELLS_FORMULA, 1_000, 100_000_000), "a query whose answer would pass it is refused with `503 server.busy` (\"the held results are full\") and nothing is shortened; fetch or let the earlier ones expire, or narrow the query; a table that does not fit pages by keyset", NotEnforced),
     row("query.large_records", Queries, "Large query", "A query answered by scanning a file of more than this many records (because of a condition or a sort no index serves) takes a heavy slot and may wait for it", n(QUERY_LARGE_RECORDS as u64), "records", k("query::plan"), "the query waits for a heavy slot (`run.wait_seconds`), then `503 server.busy`", CheckFn("the_constants_are_the_ones_the_code_enforces")),
     row("query.held_seconds", Queries, "Held result lifetime", "How long an open query result waits to be fetched", n(HELD_RESULT_SECS), "seconds", k("query::run::Engine"), "the result is gone; run the query again", CheckFn("the_constants_are_the_ones_the_code_enforces")),
     row("query.held_per_owner", Queries, "Held query results per owner", "Held query results (answers kept for paging) one owner keeps in one database: per token, or per signed-in person without a token, or per app session - in each database; when a 7th is held, one already read to its end, else the least recently used, is let go to make room; fetching it then answers 404 `query.result_not_found`", n(HELD_RESULTS_PER_OWNER as u64), "results", k("query::lists::Results::put"), "not a refusal: the owner's read-to-end answer, else the least recently used, is let go", CheckFn("held_results_per_owner_lets_go_own_oldest")),
+    row("query.lists_per_owner", Queries, "Select lists per person", "Select lists (`SELECT ... TO name`) one person keeps in memory in one database; a 21st name lets go of the person's own least recently used, and `USING` it then answers 404 `query.list_missing`", n(LISTS_PER_OWNER as u64), "lists", k("query::lists::Lists::put"), "not a refusal: the least recently used of the person's own lists is let go", CheckFn("lists_per_owner_lets_go_own_oldest")),
+    row("query.list_share", Queries, "One person's select lists", "Cells all of one person's select lists hold together, over every database: an eighth of `query.held_cells`; past it the person's own least recently used lists in that database are let go", Value::Text("an eighth of the held cells"), "cells", auto("query_held_cells", "an eighth of the held cells (`query_held_cells`), per person", 125, 12_500_000), "a list larger than the share alone is refused with `422 query.limit` (naming `query_held_cells`); a share held up by the person's lists in other databases is refused the same way; the server's budget or the lists' class bound being full is `503 server.busy` with a Retry-After", CheckFn("list_share_refuses_past_an_eighth")),
+    row("query.list_class", Queries, "All select lists", "Cells all select lists together hold, all people: half of `query.held_cells`, so held results and tables always keep the other half", Value::Text("half of the held cells"), "cells", auto("query_held_cells", "half of the held cells (`query_held_cells`)", 500, 50_000_000), "a list that would pass it is refused with `503 server.busy` and a Retry-After; nothing is let go", CheckFn("list_class_keeps_half_for_results_and_tables")),
+    row("query.list_seconds", Queries, "Select list lifetime", "How long an in-memory select list lives from the SELECT that made it", n(LIST_LIFETIME_SECS), "seconds", k("query::run::Engine"), "the list is gone; `USING` it answers 404 `query.list_missing`; run the SELECT again", CheckFn("the_constants_are_the_ones_the_code_enforces")),
     row("query.page", Queries, "Rows per page of an answer", "`page_size` of a query's answer and of every other list", n(QUERY_PAGE_MAX as u64), "rows", k("api::queries"), "400 `request.invalid` (\"The page_size must be a whole number from 1 to 1000.\"); 100 when left out", Boundary("the_page_and_transaction_limits")),
     row("query.width", Queries, "Column width of the text form", "`width`", n(QUERY_WIDTH_MAX as u64), "characters", k("api::queries"), "400 `request.invalid` (\"width must be 1 to 1000\")", Boundary("the_page_and_transaction_limits")),
     // ---- tables ----
@@ -854,6 +867,12 @@ pub fn limit_json(l: &Limit) -> String {
 /// reading, knows it): the row's `value` is it, and `bounded_by` is null.
 pub fn limit_json_with(l: &Limit, effective: Option<u64>) -> String {
     let given = if matches!(l.source, Source::Auto { .. }) { effective } else { None };
+    // the two list rows are fractions of the cap the setting pins
+    let given = match l.id {
+        "query.list_share" => given.map(|c| c / LIST_SHARE_DIVISOR),
+        "query.list_class" => given.map(|c| c / LIST_CLASS_DIVISOR),
+        _ => given,
+    };
     let value = match (given, l.value) {
         (Some(v), _) => v.to_string(),
         (None, Value::Num(v)) => v.to_string(),

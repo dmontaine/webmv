@@ -465,6 +465,31 @@ impl Vm {
         Ok(())
     }
 
+    /// The bytes a select list holds: each id and its 24 bytes of bookkeeping (what SELECT has always charged as its peak).
+    pub(crate) fn sel_bytes(ids: &[String]) -> usize {
+        ids.iter().map(|i| i.len() + 24).sum()
+    }
+
+    /// Stores `new` in numbered list slot `n` (DF-29 FD29-7): a list is charged to the run's memory with `account(0, bytes)` BEFORE it is
+    /// stored (past `run.memory` the run stops and nothing is stored), and the list it replaces is refunded with `account(bytes, 0)`.
+    pub(crate) fn put_slot(&mut self, n: usize, new: SelList) -> R<()> {
+        self.account(0, Vm::sel_bytes(&new.ids))?;
+        let old = self.session.lists[n].replace(new);
+        if let Some(o) = old {
+            self.account(Vm::sel_bytes(&o.ids), 0)?;
+        }
+        Ok(())
+    }
+
+    /// Empties numbered list slot `n`, refunding what it held (READLIST's take, CLEARSELECT).  READNEXT frees nothing: it only moves `pos`.
+    pub(crate) fn take_slot(&mut self, n: usize) -> R<Option<SelList>> {
+        let old = self.session.lists[n].take();
+        if let Some(o) = &old {
+            self.account(Vm::sel_bytes(&o.ids), 0)?;
+        }
+        Ok(old)
+    }
+
     pub(crate) fn write_out(&mut self, s: &str) -> R<()> {
         self.out_bytes += s.len();
         if self.out_bytes > self.cfg.limits.output {
@@ -1820,7 +1845,8 @@ impl Vm {
         self.system_return = res.status;
         if let Some(l) = res.list {
             self.session.at_vars.insert("selected".into(), l.len().to_string());
-            self.session.lists[0] = Some(SelList::from_ids(l));
+            // the returned list is charged before it is stored; the list it replaces is refunded (DF-29 FD29-7)
+            self.put_slot(0, SelList::from_ids(l))?;
         }
         if capturing {
             let out = res.output.trim_end_matches('\n').replace('\n', "\u{1d}");

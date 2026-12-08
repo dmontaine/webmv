@@ -489,7 +489,7 @@ pub fn run_query(raw: &[Vec<u8>]) -> i32 {
             }
         };
     }
-    let mut ctx = RunCtx { no_indexes: a.flag("no-index"), ..RunCtx::default() };
+    let mut ctx = RunCtx { no_indexes: a.flag("no-index"), may_make_list: true, ..RunCtx::default() };
     let _ = db::rekey::take_retired_message(&database);
     match eng.run(&snap.as_ref(), &st, &CliHost(&database), "command line", input, &params, &mut ctx) {
         Ok(out) => {

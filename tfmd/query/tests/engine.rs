@@ -137,7 +137,7 @@ fn select_lists_are_bound_to_their_file_and_expire() {
         let snap = e.db.store().snapshot().unwrap();
         e.eng.run(&snap.as_ref(), &st, &query::OpenHost, owner, Input::Sentence(s), &Params::new(), ctx)
     };
-    let mut ctx = RunCtx::default();
+    let mut ctx = RunCtx { may_make_list: true, ..RunCtx::default() };
     let o = run(&e, "SELECT ORDERS WHERE STATUS = \"OPEN\" TO open.orders", &mut ctx).unwrap();
     assert_eq!(o.result.selected.as_ref().unwrap().count, 66);
     assert!(ctx.list0.is_none(), "TO a name does not touch list 0");
@@ -179,7 +179,7 @@ fn select_lists_are_bound_to_their_file_and_expire() {
     // It never crosses to another run: an API call has a context of its own.
     assert_eq!(col(&run(&e, "COUNT ORDERS", &mut RunCtx::default()).unwrap().result, "COUNT"), vec!["200"]);
     // Lists expire.
-    e.eng.lists = Lists::new(Duration::from_millis(100));
+    e.eng.lists = std::sync::Arc::new(Lists::new(Duration::from_millis(100)));
     run(&e, "SELECT ORDERS WHERE STATUS = \"OPEN\" TO short", &mut ctx).unwrap();
     assert!(e.eng.lists.get(owner, "short").is_some());
     std::thread::sleep(Duration::from_millis(250));

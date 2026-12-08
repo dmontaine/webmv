@@ -192,12 +192,15 @@ fn a_read_scoped_token_cannot_write_through_any_route_and_each_scope_opens_its_o
     assert_denied(&d.put(&url, &[("If-Match", "\"x\"")], &recn(&[("A", "y")])), "scope", "a deploy scope does not write");
     let cl = env.token_client_scoped("dev1", "main", Level::Developer, &["run".to_string()]);
     assert_ne!(cl.post(&format!("{}/call/hello", DB), "{}").reason(), "scope");
-    // A saved list is a create, even when a query makes it.
+    // A list is a create, even when a query makes it (DF-29 L11): TO needs the create scope; a SELECT without TO, and an explain of a TO
+    // sentence (it makes nothing), a read token may.
     assert_eq!(make_file(&full, "T2", "").status, 201);
     let sentence = r#"{"sentence":"SELECT THINGS TO mine"}"#;
-    assert_eq!(read.post(&format!("{}/query", DB), sentence).status, 200, "a SELECT only holds its list");
+    assert_denied(&read.post(&format!("{}/query", DB), sentence), "scope", "a read token makes no list");
+    assert_eq!(read.post(&format!("{}/query", DB), r#"{"sentence":"SELECT THINGS"}"#).status, 200, "a SELECT with no TO holds nothing by name");
+    assert_eq!(read.post(&format!("{}/query/explain", DB), sentence).status, 200, "an explain of a TO sentence makes nothing");
     assert_denied(&read.post(&format!("{}/results/someone/save", DB), r#"{"name":"mine"}"#), "scope", "a read token saves a list");
-    assert_eq!(w.post(&format!("{}/query", DB), sentence).status, 200);
+    assert_eq!(w.post(&format!("{}/query", DB), sentence).status, 200, "a create scope makes a list");
 }
 
 #[test]
@@ -721,10 +724,15 @@ fn no_admin_promote_bulk_decrypt_or_definer_route_is_reachable_through_a_tool() 
     // Unknown arguments are refused, so a tool takes nothing its schema does not name.
     let (e, t) = tool_out(&tool(&r.agent, "list_files", r#"{"db":"main","admin":true}"#));
     assert!(e && t.contains("mcp.invalid_arguments"), "{}", t);
-    // A SELECT through MCP only holds its list (keeping one is the route /results/{id}/save, which is not a tool).
+    // Through MCP a query makes no list (DF-29 L11: `run_query` is read-only as it says); a SELECT with no TO, and an explain of a TO
+    // sentence, are answered.
     let full_but_mcp = r.env.token_client("dev1", Level::Developer);
     r.env.sys().set_ai("dev1", true, "test").unwrap();
     let (e, t) = tool_out(&tool(&full_but_mcp, "run_query", r#"{"db":"main","sentence":"SELECT THINGS TO mine"}"#));
+    assert!(e && t.contains("permission.denied") && t.contains("role"), "{}", t);
+    let (e, t) = tool_out(&tool(&full_but_mcp, "run_query", r#"{"db":"main","sentence":"SELECT THINGS"}"#));
+    assert!(!e, "{}", t);
+    let (e, t) = tool_out(&tool(&full_but_mcp, "explain_query", r#"{"db":"main","sentence":"SELECT THINGS TO mine"}"#));
     assert!(!e, "{}", t);
     // Nothing an agent did changed a record.
     let before = r.dev.get(&format!("{}/files/THINGS/records", DB)).text();

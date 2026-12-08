@@ -19,7 +19,7 @@ fn rs(rows: usize) -> ResultSet {
 
 /// A SELECT's answer: no rows, a `selected` list.
 fn select_rs() -> ResultSet {
-    ResultSet { selected: Some(Selected { name: None, file: "F".into(), count: 3 }), ..ResultSet::default() }
+    ResultSet { selected: Some(Selected { name: None, file: "F".into(), count: 3, generation: 0 }), ..ResultSet::default() }
 }
 
 fn results() -> (Results, Arc<HeldBudget>) {

@@ -35,6 +35,17 @@ pub struct RunCtx {
     pub list0: Option<ListData>,
     /// Switch every index off (the answer must not change).
     pub no_indexes: bool,
+    /// May `SELECT ... TO name` make an in-memory list (DF-29)?  Closed by default: only the query and sentence routes set it, for a
+    /// session or a token with `create` and never through MCP, and the command line for its own person.  Else `query.select_to`.
+    pub may_make_list: bool,
+}
+
+/// A list name (`to` or `using`): 1 to `limits::LIST_NAME_CHARS` bytes, no control character and no space (the dot is allowed).
+pub fn check_list_name(name: &str) -> QResult<()> {
+    if name.is_empty() || name.len() > limits::LIST_NAME_CHARS || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(QueryError::new("query.list_name", format!("a list name has 1 to {} bytes, no control character and no space", limits::LIST_NAME_CHARS)));
+    }
+    Ok(())
 }
 
 pub struct Output {
@@ -46,19 +57,24 @@ pub struct Output {
 }
 
 pub struct Engine {
-    pub lists: Lists,
+    pub lists: std::sync::Arc<Lists>,
     pub results: Results,
     pub limits: Limits,
 }
 
 impl Engine {
+    /// An engine with a budget of its own (the command line, tests): its lists and its results draw from the same one.
     pub fn new() -> Engine {
-        Engine { lists: Lists::new(Duration::from_secs(24 * 3600)), results: Results::new(Duration::from_secs(limits::HELD_RESULT_SECS), limits::HELD_RESULT_CELLS), limits: Limits::default() }
+        Engine::with_budget(crate::lists::HeldBudget::new(limits::HELD_RESULT_CELLS as u64))
     }
 
-    /// An engine whose held results draw their cells from `budget`, the one the whole server shares.
+    /// An engine whose held results and lists draw their cells from `budget`, the one the whole server shares.
     pub fn with_budget(budget: std::sync::Arc<crate::lists::HeldBudget>) -> Engine {
-        Engine { lists: Lists::new(Duration::from_secs(24 * 3600)), results: Results::with_budget(Duration::from_secs(limits::HELD_RESULT_SECS), budget), limits: Limits::default() }
+        Engine {
+            lists: Lists::with_budget(Duration::from_secs(limits::LIST_LIFETIME_SECS), budget.clone()),
+            results: Results::with_budget(Duration::from_secs(limits::HELD_RESULT_SECS), budget),
+            limits: Limits::default(),
+        }
     }
 
     /// A sentence is read in the new words; an old form is refused with the converted sentence in the text, ready to run.
@@ -72,6 +88,10 @@ impl Engine {
     /// Resolves the input and returns the plan with its probes, without running it.
     pub fn explain(&self, r: &dyn store::Rd, st: &State, host: &dyn Host, owner: &str, input: Input, params: &Params, ctx: &RunCtx) -> QResult<Json> {
         let q = Engine::parse(&input, st)?;
+        // explaining a sentence with TO is allowed: it makes nothing
+        for n in q.to.iter().chain(q.using.iter()) {
+            check_list_name(n)?;
+        }
         let with_evals;
         let st = if q.evals.is_empty() {
             st
@@ -83,20 +103,27 @@ impl Engine {
         let res = Resolver::new(st, host, params, now);
         let rq = res.resolve(&q).map_err(|e| match &input { Input::Sentence(s) => crate::convert::refusal(e.at_param_in(s), s, Some(st)), _ => e })?;
         let run = Run::new(r, st, host, self.limits.clone(), !ctx.no_indexes);
-        let explicit = self.explicit_ids(r, &rq, &q, owner, ctx, false)?;
+        let (explicit, _) = self.explicit_ids(r, &rq, &q, owner, ctx, false)?;
         let (_, info) = run.plan(&rq, explicit)?;
         Ok(info.to_json())
     }
 
-    fn explicit_ids(&self, r: &dyn store::Rd, rq: &Resolved, q: &Query, owner: &str, ctx: &RunCtx, consume: bool) -> QResult<Option<Vec<Vec<u8>>>> {
-        let mut ids: Option<Vec<Vec<u8>>> = q.ids.as_ref().map(|v| v.iter().map(|s| s.as_bytes().to_vec()).collect());
+    /// The ids a query names (typed, or a list), and whether the list was a kept one (not held in memory).  A list is used through its
+    /// `Arc`: nothing is copied.
+    #[allow(clippy::type_complexity)]
+    fn explicit_ids(&self, r: &dyn store::Rd, rq: &Resolved, q: &Query, owner: &str, ctx: &RunCtx, consume: bool) -> QResult<(Option<std::sync::Arc<Vec<Vec<u8>>>>, bool)> {
+        let mut ids: Option<std::sync::Arc<Vec<Vec<u8>>>> = q.ids.as_ref().map(|v| std::sync::Arc::new(v.iter().map(|s| s.as_bytes().to_vec()).collect()));
         let _ = consume;
+        let mut from_kept = false;
         let list = match &q.using {
             Some(name) => match self.lists.get(owner, name) {
                 Some(l) => Some(l),
                 // Not held in memory: a list saved in the database.
                 None => match crate::saved::load(r, owner, name).map_err(|e| QueryError::new("query.list_missing", e))? {
-                    Some(l) => Some(l),
+                    Some(l) => {
+                        from_kept = true;
+                        Some(l)
+                    }
                     None => return Err(QueryError::new("query.list_missing", format!("there is no select list {} (a held list may have expired; keep a held result with POST /dbs/{{db}}/results/{{id}}/save)", name))),
                 },
             },
@@ -107,14 +134,14 @@ impl Engine {
                 return Err(QueryError::new("query.list_mismatch", format!("this list holds {} ids and cannot be used on {}", l.file, rq.file)).suggest(format!("run the query on {}", l.file)));
             }
             ids = Some(match ids {
-                None => l.ids.as_ref().clone(),
+                None => l.ids.clone(),
                 Some(typed) => {
                     let set: std::collections::HashSet<&Vec<u8>> = l.ids.iter().collect();
-                    typed.into_iter().filter(|i| set.contains(i)).collect()
+                    std::sync::Arc::new(typed.iter().filter(|i| set.contains(i)).cloned().collect())
                 }
             });
         }
-        Ok(ids)
+        Ok((ids, from_kept))
     }
 
     /// Does the record (`id`, `data`: its stored form, as the caller would see it) satisfy a
@@ -137,6 +164,13 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub fn run(&self, r: &dyn store::Rd, st: &State, host: &dyn Host, owner: &str, input: Input, params: &Params, ctx: &mut RunCtx) -> QResult<Output> {
         let q = Engine::parse(&input, st)?;
+        // decided before anything is resolved or scanned: a run that may not make a list refuses TO (DF-29)
+        if q.to.is_some() && !ctx.may_make_list {
+            return Err(QueryError::new("query.select_to", "a list can be made only by a query you run yourself: run the SELECT without TO".to_string()));
+        }
+        for n in q.to.iter().chain(q.using.iter()) {
+            check_list_name(n)?;
+        }
         let with_evals;
         let st = if q.evals.is_empty() {
             st
@@ -148,7 +182,7 @@ impl Engine {
         let res = Resolver::new(st, host, params, now);
         let rq = res.resolve(&q).map_err(|e| match &input { Input::Sentence(s) => crate::convert::refusal(e.at_param_in(s), s, Some(st)), _ => e })?;
         let run = Run::new(r, st, host, self.limits.clone(), !ctx.no_indexes);
-        let explicit = self.explicit_ids(r, &rq, &q, owner, ctx, true)?;
+        let (explicit, from_kept) = self.explicit_ids(r, &rq, &q, owner, ctx, true)?;
         // An active list is used once.
         if q.using.is_none() && ctx.list0.as_ref().is_some_and(|l| l.file.eq_ignore_ascii_case(&rq.file)) {
             ctx.list0 = None;
@@ -159,6 +193,7 @@ impl Engine {
         let _slot = if plan.large { catalog::computed::scan_slot().map_err(|m| QueryError::new("server.busy", m))? } else { None };
         let mut result = execute(&run, &rq, cands, &self.lists, owner, ctx)?;
         result.warnings = res.warnings.borrow().clone();
+        result.from_kept = from_kept;
         let (indexes_used, scanned) = (run.index_used.borrow().clone(), run.scanned.get());
         Ok(Output { result, plan, query: q.to_json(), indexes_used, scanned })
     }
@@ -238,11 +273,11 @@ fn visit(run: &Run, rq: &Resolved, cands: Cands, mut f: impl FnMut(Vec<u8>, Rc<V
     let meta = run.meta(&rq.file).ok_or_else(|| QueryError::new("query.unknown_file", rq.file.clone()))?;
     match cands {
         Cands::Ids(ids) => {
-            for id in ids {
+            for id in ids.iter() {
                 // ids are NFC: a typed id finds the record under either spelling (a stored NFD id
                 // from before is found too, and keeps its own spelling)
                 let mut hit = None;
-                for c in txn::id_candidates(rq.ks, &id) {
+                for c in txn::id_candidates(rq.ks, id) {
                     if let Some(d) = run.fetch(&meta, &c)? {
                         hit = Some((c, d));
                         break;
@@ -405,13 +440,12 @@ fn execute(run: &Run, rq: &Resolved, cands: Cands, lists: &Lists, owner: &str, c
         let ids: Vec<Vec<u8>> = rows.iter().map(|r| r.id.clone()).collect();
         let count = ids.len() as u64;
         let data = ListData { file: rq.file.clone(), ids: std::sync::Arc::new(ids) };
+        let mut generation = 0;
         match &rq.to {
-            Some(name) => {
-                lists.put(owner, name, data)
-            }
+            Some(name) => generation = lists.put(owner, name, data)?,
             None => ctx.list0 = Some(data),
         }
-        return Ok(ResultSet { selected: Some(Selected { name: rq.to.clone(), file: rq.file.clone(), count }), row_count: count, ..ResultSet::default() });
+        return Ok(ResultSet { selected: Some(Selected { name: rq.to.clone(), file: rq.file.clone(), count, generation }), row_count: count, ..ResultSet::default() });
     }
     let columns: Vec<ColMeta> = rq
         .columns

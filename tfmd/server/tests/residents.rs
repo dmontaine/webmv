@@ -104,7 +104,7 @@ fn rows_111_to_117_the_capacity_document_has_the_residents_and_the_two_settings_
     let u = usage(&admin);
     for (k, members) in [
         ("bodies", &["in_use_bytes", "allowance_bytes", "counted", "waiting", "refused", "peak_in_use_bytes"][..]),
-        ("held", &["cells", "cap", "results", "tables", "refused", "table_fallbacks"][..]),
+        ("held", &["cells", "cap", "results", "tables", "refused", "table_fallbacks", "lists"][..]),
         ("streams", &["open", "max", "refused", "peak_open"][..]),
     ] {
         for m in members {

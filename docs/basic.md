@@ -1230,6 +1230,12 @@ list, `readnext`, `savelist`, `execute` ...) run their bodies. `while` and `unti
 branches. `execute query` and `execute command` are not built yet and are refused (`EXECUTE QUERY is not built yet: execute
 'sentence'`).
 
+**Select lists count against the run's memory.** The list a `select` (or `sselect`) leaves active, a `formlist`, a `getlist` copy, the list
+an `execute` returns, and every list `savelist` keeps by name are charged to the run's memory (`run.memory`) for as long as the run holds
+them: a run that keeps one more list each time round a loop ends with `sys.limit.memory`. A list leaves the account when
+`clearselect` empties it, `readlist` takes it, `deletelist` deletes it or another list replaces it; `readnext` only moves the position
+and frees nothing. `savelist` keeps a copy, so the copy is charged and the active list is let go.
+
 ## Formulas and `safe` functions
 
 A computed field is written in BASIC as a **formula**: a block `formula NAME as TYPE` ... `end formula` in `formulas/FILE.bas`

@@ -265,6 +265,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 400 | `query.fan_out_sort` | The query sorts by a field that multiplies the rows. Sort by a field of the first file. |
 | 400 | `query.invalid_param` | A parameter does not fit the place it is used. Send a value of the right type. |
 | 400 | `query.list_mismatch` | The saved list belongs to another file than the query reads. Use a list of the same file. |
+| 400 | `query.list_name` | A list name has 1 to 128 bytes, no control character and no space. Send another name. |
 | 400 | `query.missing_param` | The query needs a parameter that was not given. Send it in params. |
 | 400 | `query.mixed_and_or` | AND and OR are mixed without brackets. Bracket the parts to say which binds first. |
 | 400 | `query.not_expressible` | The tree cannot be written as a sentence. Use the tree itself. |
@@ -273,6 +274,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 400 | `query.path` | The path through the relationships is not valid. Name fields that lead from file to file. |
 | 400 | `query.pattern_too_long` | A LIKE pattern has more than 1,000 elements. Use a shorter pattern. |
 | 400 | `query.removed_keyword` | That word was removed from the query language. The detail names its replacement. |
+| 400 | `query.select_to` | A list can be made only by a query you run yourself. Run the SELECT without TO. |
 | 400 | `query.syntax` | The query is not a sentence of the query language. The position member says where; the suggestions member says what was meant. |
 | 400 | `query.too_deep` | The query is nested too deep: more than 128 levels of brackets, NOT and any. The position says where; flatten the condition. |
 | 400 | `query.tree` | The query tree is not valid. Check its shape against the schema. |
@@ -314,7 +316,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 404 | `oauth.client_not_found` | There is no such OAuth client. List the clients to see their names. |
 | 404 | `operation.not_found` | There is no such operation for you. Check the id, or start the work again. |
 | 404 | `program.not_found` | There is no such program in that deployment. |
-| 404 | `query.list_missing` | There is no such saved list. List the saved lists first. |
+| 404 | `query.list_missing` | Run the SELECT ... TO name again; lists last 24 hours. |
 | 404 | `query.not_found` | There is no such query in this app. |
 | 404 | `query.result_not_found` | There is no such held result. It expired, was let go to make room, or is not this session's; run the query again. |
 | 404 | `record.not_found` | There is no such record. |
@@ -363,6 +365,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 409 | `lock.deadlock` | Waiting for the lock would deadlock. Release a lock you hold and try again. |
 | 409 | `oauth.client_exists` | A client of that name exists already. Choose another name. |
 | 409 | `operation.finished` | The operation finished already, so it cannot be cancelled. Read its result. |
+| 409 | `query.list_replaced` | The list was replaced or let go since this answer. Run the SELECT again. |
 | 409 | `query.snapshot_expired` | The read snapshot ran out. Run the query again. |
 | 409 | `record.duplicate` | That record exists already. Use another id, or replace it with If-Match. |
 | 409 | `record.id_exhausted` | No free sequential id was found. Create the record with an id of your own. |
@@ -506,7 +509,7 @@ server-wide bound; 200 a person") and `heavy_runs` (`heavy_slots` times the cost
 `residents_share_bytes`, and `cell_bytes` for the cells) and `source` the others have (`wmv capacity --explain` prints both, and a line
 for each resident). `GET /system/usage` has, besides `heavy` (which gains `large_queries`) and `sessions`: `bodies` (`in_use_bytes`,
 `allowance_bytes`, `counted`, `waiting`, `refused`, `peak_in_use_bytes`), `held` (`cells`, `cap`, `results`, `tables`, `refused`,
-`table_fallbacks`) and `streams` (`open`, `max`, `refused`, `peak_open`).
+`table_fallbacks`, and `lists`: the cells the in-memory select lists hold, a part of `cells`) and `streams` (`open`, `max`, `refused`, `peak_open`).
 
 **When `server.busy` is given** (always with a `Retry-After`, and always before anything was done): the queue of connections is full; a heavy
 request found no slot within `run.wait_seconds`; a request body over 1 MiB found no room in the body allowance (`http_body_allowance`)
@@ -838,7 +841,19 @@ carries `result_id`, `expires_at` (when the hold ends) and `next`, a cursor, wit
 all. One owner (a token, or a signed-in person without one, or an app session) keeps at most 6 held results per database: a 7th lets go
 of one already read to its end, else the least recently used, and fetching that one answers `404 query.result_not_found`; run the query
 again. `POST /dbs/{db}/query/explain` returns `{"plan":{...},"tree":{...}}` without running. Select lists
-(`SELECT ... TO name`, then `USING name`) persist on the server between calls; saving one needs the `create` scope. Parameters are
+(`SELECT ... TO name`, then `USING name`) persist on the server between calls and are bounded: a person keeps 20 in a database (a 21st
+lets go of the person's own least recently used), all of one person's together hold an eighth of `query_held_cells` and all lists
+together half of it (past the person's share the person's own least recently used are let go; a list larger than the share alone is
+`422 query.limit`; the server's cells or the lists' half being full is `503 server.busy` with a `Retry-After`), and `GET /system/usage`
+`held.lists` counts the cells they hold. **`TO` needs the right to create**: a session, or a token with the `create` scope; a token
+without it is `403 permission.denied` (reason `scope`), a request made through MCP is `403 permission.denied` (reason `role`), and an app,
+a saved query, a bulk update, a table or a report refuses it with `400 query.select_to`; `POST /query/explain` of a sentence with `TO`
+still answers. A name is 1 to 128 bytes, no control character, no space (`400 query.list_name`). `USING name` falls back to a list kept
+in the database, and the answer then says `"from_kept": true`. `POST /dbs/{db}/results/{id}/save` keeps the list: it needs the `create`
+scope, and answers `409 query.list_replaced` when the list was made again or let go since that answer (`404 query.list_missing` when it
+is gone). `DELETE /dbs/{db}/results/{name}` drops the caller's in-memory list of that name (compared in lower case) and the kept one;
+when it names a list in either store it asks for the `delete` scope, and refuses MCP, before anything is dropped - a refusal leaves the
+held result and both lists in place. Parameters are
 values, never text spliced into the sentence, so an injection attempt is only a value. Full language: [queries.md](queries.md).
 
 **The sentence of a tree.** `POST /dbs/{db}/query/sentence` with `{"tree": {...}}` (or the tree itself) answers
@@ -1740,7 +1755,7 @@ The table below is generated from the routing table that also serves the API and
 | `querySentence` | `POST /api/v1/dbs/{db}/query/sentence` | read | a developer, or a user when the database's users_read_raw is on | The canonical sentence of a query tree (send {"tree": ...}), from the engine's own renderer: it parses back to the same tree. Nothing is run. A tree that is not a query, or has no sentence that reads back as itself, is refused with the reason. |
 | `listQueryResults` | `GET /api/v1/dbs/{db}/results` | read | a developer, or a user when the database's users_read_raw is on | The caller's held and kept results: {items, next}, each with id, name (null while only held), file, count and expires_at (null when kept). A kept result keeps its id and gains its name; it survives a restart. |
 | `getQueryResult` | `GET /api/v1/dbs/{db}/results/{id}` | read | a developer, or a user when the database's users_read_raw is on | A page of a held answer (it outlives the snapshot that made it, until its expires_at): pass the `next` of a page as `cursor` for the page after it. |
-| `dropQueryResult` | `DELETE /api/v1/dbs/{db}/results/{id}` | read | a developer, or a user when the database's users_read_raw is on | Drop a held answer, or a kept result: {id} is its id or its name (a kept result is found after a restart too). |
+| `dropQueryResult` | `DELETE /api/v1/dbs/{db}/results/{id}` | read | a developer, or a user when the database's users_read_raw is on | Drop a held answer, a kept result, or the caller's in-memory select list: {id} is its id or its name (compared in lower case; a kept result is found after a restart too).  Dropping a list or a kept result needs the delete scope and is never done through MCP; a refusal drops nothing. |
 | `getCatalog` | `GET /api/v1/dbs/{db}/catalog` | read | role developer or higher in the database | The catalog as JSON Schema per file, with the relationships and their reverse names, groups, indexes and the database time zone. Only files the caller may read. |
 | `getCatalogHealth` | `GET /api/v1/dbs/{db}/catalog/health` | read | role developer or higher in the database | The data health of the files the caller may read, counts only: per group the rows and bytes a record holds, its growth, stale writes and level with reason and fix; per field the values that do not fit. A large file is sampled and says so. |
 | `getProjectTree` | `GET /api/v1/dbs/{db}/project/tree` | read | role developer or higher in the database | The live version of the database as one tree: files (fields, refs, indexes; only files the caller may read), forms (controls), reports (bands, elements), queries, dashboards, programs, apps, jobs, diagrams, fragments. Each node has a kind, a name and `open`, the studio page that opens it. |

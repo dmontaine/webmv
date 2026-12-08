@@ -26,7 +26,7 @@ use text::json::Json;
 pub enum Cands {
     All,
     /// Visit these ids, in this order.
-    Ids(Vec<Vec<u8>>),
+    Ids(std::sync::Arc<Vec<Vec<u8>>>),
 }
 
 #[derive(Debug, Clone)]
@@ -436,7 +436,7 @@ impl Run<'_> {
     }
 
     /// Picks the candidate ids. `explicit` (typed ids or a list) overrides the planner.
-    pub fn plan(&self, rq: &Resolved, explicit: Option<Vec<Vec<u8>>>) -> QResult<(Cands, PlanInfo)> {
+    pub fn plan(&self, rq: &Resolved, explicit: Option<std::sync::Arc<Vec<Vec<u8>>>>) -> QResult<(Cands, PlanInfo)> {
         let mut info = PlanInfo { file: rq.file.clone(), sorted: !rq.sort.is_empty() || rq.verb.aggregates(), steps: same_key_steps(rq), ..PlanInfo::default() };
         if let Some(ids) = explicit {
             info.strategy = "ids".into();
@@ -516,6 +516,6 @@ impl Run<'_> {
         ids.dedup();
         info.strategy = if c.rel { "relationship index".into() } else { "index".into() };
         info.notes.push(format!("{} on {} gave {} candidate(s)", c.kind, c.field, ids.len()));
-        Ok((Cands::Ids(ids), info))
+        Ok((Cands::Ids(std::sync::Arc::new(ids)), info))
     }
 }

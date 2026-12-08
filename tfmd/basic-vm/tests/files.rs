@@ -550,3 +550,89 @@ fn real_on_disk_database_runs_a_program() {
     assert!(r.is_ok(), "{:?}", r);
     assert_eq!(buf.text(), "hello\nK1\n");
 }
+
+// ---- DF-29 (FD29-7, T12): a list a run holds is charged to its memory until it leaves ----------------------------------------------
+
+fn df29_db() -> MemDb {
+    let db = plain_db();
+    for i in 0..100 {
+        put(&db, "orders", &format!("id{:04}", i), "x");
+    }
+    db
+}
+
+fn df29_run(src: &str, memory: usize, db: &MemDb) -> Run {
+    let mut c = cfg();
+    c.limits.memory = memory;
+    run_with(src, c, &[], &[], Some(db), None)
+}
+
+#[test]
+fn df29_saving_lists_without_end_stops_with_the_memory_error() {
+    let db = df29_db();
+    // each list is 100 ids of 24 + 6 bytes = 3,000 bytes; 100,000 bytes hold about 30 of them
+    let src = "open 'orders' to f then null else stop 'x'\nn = 0\nloop\n   n = n + 1\n   select f\n   savelist 'n':n then null else null\n   if n >= 500 then\n      exit\n   end if\nrepeat\nprint 'done'\n";
+    let r = df29_run(src, 100_000, &db);
+    assert_eq!(r.result.unwrap_err().code, "sys.limit.memory", "{:?}", r.out);
+}
+
+#[test]
+fn df29_a_run_that_saves_and_deletes_in_a_loop_does_not_stop() {
+    let db = df29_db();
+    let src = "open 'orders' to f then null else stop 'x'\nn = 0\nloop\n   n = n + 1\n   select f\n   savelist 'n' then null else null\n   getlist 'n' then null else null\n   readlist all then null else null\n   deletelist 'n' then null else null\n   if n >= 500 then\n      exit\n   end if\nrepeat\nprint 'done'\n";
+    let r = df29_run(src, 100_000, &db);
+    assert!(matches!(r.result, Ok(Outcome::Finished)), "{:?} {:?}", r.result, r.out);
+    assert_eq!(r.out, "done\n");
+}
+
+#[test]
+fn df29_replacing_and_clearing_a_held_list_refunds_it() {
+    let db = df29_db();
+    // a hundred SELECTs into slot 0 each replace the last; CLEARSELECT empties it; READNEXT frees nothing but moves the position
+    let src = "open 'orders' to f then null else stop 'x'\nn = 0\nloop\n   n = n + 1\n   select f\n   readnext id then null else null\n   if n >= 500 then\n      exit\n   end if\nrepeat\nclearselect\nselect f\nformlist 'a':@fm:'b'\nclearselect\nprint 'done'\n";
+    let r = df29_run(src, 100_000, &db);
+    assert!(matches!(r.result, Ok(Outcome::Finished)), "{:?} {:?}", r.result, r.out);
+    assert_eq!(r.out, "done\n");
+}
+
+/// An executor that leaves a list of 100 ids active, as an EXECUTEd SELECT does (C22: `wmv basic run` has no EXECUTE yet).
+struct Selecting;
+impl Executor for Selecting {
+    fn execute(&mut self, _req: &ExecRequest) -> Result<ExecResult, String> {
+        Ok(ExecResult { list: Some((0..100).map(|i| format!("id{:04}", i)).collect()), ..Default::default() })
+    }
+}
+
+fn df29_exec(src: &str, memory: usize) -> Run {
+    let db = df29_db();
+    let prog = build(src);
+    let mut c = cfg();
+    c.limits.memory = memory;
+    let mut vm = Vm::new(c, std::sync::Arc::new(Default::default()), prog, vec![]);
+    let buf = SharedBuffer::new();
+    vm.set_output(Box::new(buf.clone()));
+    vm.set_db(db.context());
+    vm.set_executor(Box::new(Selecting));
+    let result = vm.run();
+    Run { result, out: buf.text(), vm }
+}
+
+#[test]
+fn df29_an_executed_selects_list_is_charged_and_refunded() {
+    // each EXECUTE replaces list 0: the old list is refunded, the new one charged first - 500 of them fit in 100,000 bytes
+    let r = df29_exec("n = 0\nloop\n   n = n + 1\n   execute 'SELECT ORDERS'\n   if n >= 500 then\n      exit\n   end if\nrepeat\nprint 'done'\n", 100_000);
+    assert!(matches!(r.result, Ok(Outcome::Finished)), "{:?} {:?}", r.result, r.out);
+    // kept by SAVELIST under a name each time, the lists add up and the run stops with the memory error
+    let r = df29_exec("n = 0\nloop\n   n = n + 1\n   execute 'SELECT ORDERS'\n   savelist 'n':n then null else null\n   if n >= 500 then\n      exit\n   end if\nrepeat\nprint 'done'\n", 100_000);
+    assert_eq!(r.result.unwrap_err().code, "sys.limit.memory");
+}
+
+#[test]
+fn df29_a_list_that_does_not_fit_is_not_stored() {
+    let db = df29_db();
+    // one list of 3,000 bytes against a memory of 2,000 more than the run's own baseline cannot be held: the error comes at the SELECT
+    let src = "open 'orders' to f then null else stop 'x'\nselect f\nprint 'not reached'\n";
+    let r = df29_run(src, 2_000, &db);
+    assert_eq!(r.result.unwrap_err().code, "sys.limit.memory");
+    assert_eq!(r.out, "");
+}

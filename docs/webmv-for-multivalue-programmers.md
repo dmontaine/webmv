@@ -378,9 +378,12 @@ A delete of a record that others point at is `sys.trigger.refused`. Read more: [
 
 **In WebMV.** In a program, `select f` and `readnext` still run, and there are two shorter forms: `select(order in orders where ...)`
 gives a list of ids, and `for each order in orders where ...` walks the records. In a query, `SELECT file WHERE ... TO name` makes a
-named list that the **server** holds for 24 hours for the person who made it, and `USING name` reads it. Lists that are kept
-permanently (**saved lists**) are not built yet: a permanent question is a saved query. Numbered lists and `getlist 'x' to 2` are
-refused.
+named list that the **server** holds for 24 hours for the person who made it (at most 20 in a database; a 21st lets go of the
+person's own least recently used, and a person's lists together hold a fixed share of the server's memory), and `USING name` reads
+it. A list can also be **kept** in the database: `POST /dbs/{db}/results/{id}/save` keeps the answer of a `SELECT ... TO name`, and
+`USING name` reads it after a restart, saying `"from_kept": true`. In a program the list `select` leaves active, and every list `savelist` keeps, is
+charged to the run's memory (`run.memory`) until `clearselect`, `readlist`, `deletelist` or a new list takes it out. Numbered lists
+and `getlist 'x' to 2` are refused.
 
 **How to do it in WebMV.** In a program:
 

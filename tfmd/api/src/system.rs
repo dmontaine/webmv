@@ -227,6 +227,8 @@ pub fn get_usage(ctx: &mut Ctx) -> ApiResult<Response> {
             ("tables", jx::n(h.tables)),
             ("refused", jx::n(h.refused)),
             ("table_fallbacks", jx::n(h.table_fallbacks)),
+            // the cells the select lists hold (part of `cells`)
+            ("lists", jx::n(h.lists)),
         ]),
     ));
     let s = ctx.api.cfg.streams.usage();

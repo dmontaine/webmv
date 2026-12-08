@@ -25,7 +25,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// A list of ids of one file.
@@ -38,47 +38,252 @@ pub struct ListData {
 struct Entry {
     data: ListData,
     expires: Instant,
+    /// The cells this list holds in the budget (its ids and its name).
+    cells: u64,
+    /// The generation: the counter value at `put`.  A replacement is a new generation (also the tie-break of "least recently used").
+    made: u64,
+    /// The counter value at the last use (`put`, `get`); never a clock, so lists made within a millisecond still have one order.
+    last: u64,
 }
 
+struct ListState {
+    map: HashMap<(String, String), Entry>,
+    /// The per-`Lists` counter `made` and `last` come from.
+    seq: u64,
+}
+
+/// The cells one list holds: for each id ceil((len + 24) / 64), plus the same for its name (DF-29 L2).
+pub fn list_cells(name: &str, ids: &[Vec<u8>]) -> u64 {
+    let per = |n: usize| (n as u64 + 24).div_ceil(limits::HELD_CELL_BYTES);
+    ids.iter().map(|i| per(i.len())).fold(per(name.len()), |a, c| a.saturating_add(c))
+}
+
+/// The in-memory select lists of one database (DF-29): at most `limits::LISTS_PER_OWNER` per owner, their cells taken from the server's
+/// `HeldBudget` (a person's share and the lists' class bound as well), 24 hours from the SELECT.  The `Lists` lock is never held with
+/// another `Lists` lock or with a `Results` lock.
 pub struct Lists {
     ttl: Duration,
-    inner: Mutex<HashMap<(String, String), Entry>>,
+    budget: Arc<HeldBudget>,
+    inner: Mutex<ListState>,
 }
 
 impl Lists {
-    /// Lists last `ttl` (the design's default is 24 hours).
+    /// Lists last `ttl` (the design's default is `limits::LIST_LIFETIME_SECS`); a budget of their own, the engine's top of the `auto` range
+    /// (the command line, tests).  Not known to a server's sweep (it has no `Arc`): `with_budget` makes the registered kind.
     pub fn new(ttl: Duration) -> Lists {
-        Lists { ttl, inner: Mutex::new(HashMap::new()) }
+        Lists::unregistered(ttl, HeldBudget::new(limits::HELD_RESULT_CELLS as u64))
     }
 
-    fn purge(m: &mut HashMap<(String, String), Entry>) {
+    fn unregistered(ttl: Duration, budget: Arc<HeldBudget>) -> Lists {
+        Lists { ttl, budget, inner: Mutex::new(ListState { map: HashMap::new(), seq: 0 }) }
+    }
+
+    /// Lists that draw their cells from the server's one budget and are known to its sweep of expired lists.
+    pub fn with_budget(ttl: Duration, budget: Arc<HeldBudget>) -> Arc<Lists> {
+        let l = Arc::new(Lists::unregistered(ttl, budget.clone()));
+        budget.register_lists(&l);
+        l
+    }
+
+    pub fn ttl_secs(&self) -> u64 {
+        self.ttl.as_secs()
+    }
+
+    /// Takes what has expired out of the map and gives its cells back (under the lock); the entries are freed by the caller after it.
+    fn purge(&self, st: &mut ListState) -> Vec<Entry> {
         let now = Instant::now();
-        m.retain(|_, e| e.expires > now);
+        let gone: Vec<(String, String)> = st.map.iter().filter(|(_, e)| e.expires <= now).map(|(k, _)| k.clone()).collect();
+        let mut out = Vec::with_capacity(gone.len());
+        for k in gone {
+            if let Some(e) = st.map.remove(&k) {
+                let _ = self.budget.exchange(e.cells, 0, &k.0);
+                out.push(e);
+            }
+        }
+        out
     }
 
-    pub fn put(&self, owner: &str, name: &str, data: ListData) {
-        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Lists::purge(&mut m);
-        m.insert((owner.to_string(), name.to_ascii_lowercase()), Entry { data, expires: Instant::now() + self.ttl });
+    /// Lets go of what has expired (the server's sweep of every open database).
+    pub fn sweep(&self) {
+        let dead;
+        {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            dead = self.purge(&mut st);
+        }
+        drop(dead);
+    }
+
+    /// Makes (or replaces) the list `name` of `owner`; the generation of the new entry.  The owner's own least recently used lists are let go
+    /// to stay within `LISTS_PER_OWNER` and the person's share; ONE exchange with the budget decides, and a refusal lets nothing go.
+    /// `422 query.limit` when the list alone is over the share, or the person's lists in other databases hold the share;
+    /// `503 server.busy` when the server's budget or the lists' class bound is full.
+    pub fn put(&self, owner: &str, name: &str, data: ListData) -> QResult<u64> {
+        let key = (owner.to_string(), name.to_ascii_lowercase());
+        let new_cells = list_cells(&key.1, &data.ids);
+        let share = self.budget.list_share();
+        if new_cells > share {
+            return Err(QueryError::new(
+                "query.limit",
+                format!(
+                    "the list is larger than one person may hold ({} cells; one person's lists together may hold {}, an eighth of the setting query_held_cells): narrow the SELECT, or ask an administrator to raise query_held_cells",
+                    new_cells, share
+                ),
+            ));
+        }
+        let mut swept = false;
+        loop {
+            let dead;
+            let outcome;
+            {
+                let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let mut gone = self.purge(&mut st);
+                outcome = self.attempt(&mut st, &key, &data, new_cells, &mut gone);
+                dead = gone;
+            }
+            drop(dead);
+            match outcome {
+                Ok(gen) => return Ok(gen),
+                Err(ListRefusal::Share | ListRefusal::Class) if !swept => {
+                    // the expired lists of every open database are let go once, with no `Lists` lock held, and the exchange tried again
+                    swept = true;
+                    self.budget.sweep_lists();
+                }
+                Err(ListRefusal::Share) => {
+                    return Err(QueryError::new(
+                        "query.limit",
+                        format!(
+                            "the person's select lists in other databases hold their share ({} cells, an eighth of the setting query_held_cells): delete a list in the other database, wait for it to expire, or narrow the SELECT",
+                            share
+                        ),
+                    ));
+                }
+                Err(ListRefusal::Class) => {
+                    return Err(QueryError::new("server.busy", format!("the select lists are full: all lists together may hold {} cells; wait for some to expire, or narrow the SELECT", self.budget.list_class())));
+                }
+                Err(ListRefusal::Budget) => {
+                    return Err(QueryError::new("server.busy", format!("the held results are full: holding this list would pass {} cells for the whole server; wait for some to expire, or narrow the SELECT", self.budget.cap())));
+                }
+            }
+        }
+    }
+
+    fn attempt(&self, st: &mut ListState, key: &(String, String), data: &ListData, new_cells: u64, dead: &mut Vec<Entry>) -> Result<u64, ListRefusal> {
+        let replaced = st.map.get(key).map_or(0, |e| e.cells);
+        let is_new = !st.map.contains_key(key);
+        // the owner's others, least recently used first
+        let mut others: Vec<(&(String, String), &Entry)> = st.map.iter().filter(|(k, _)| k.0 == key.0 && *k != key).collect();
+        others.sort_by_key(|(_, e)| (e.last, e.made));
+        let mut victims: Vec<(String, String)> = Vec::new();
+        let mut victim_cells = 0u64;
+        if is_new {
+            while others.len() - victims.len() >= limits::LISTS_PER_OWNER {
+                let (k, e) = others[victims.len()];
+                victims.push(k.clone());
+                victim_cells = victim_cells.saturating_add(e.cells);
+            }
+        }
+        let share = self.budget.list_share();
+        let person = self.budget.person_cells(&key.0);
+        while person.saturating_sub(replaced).saturating_sub(victim_cells).saturating_add(new_cells) > share && victims.len() < others.len() {
+            let (k, e) = others[victims.len()];
+            victims.push(k.clone());
+            victim_cells = victim_cells.saturating_add(e.cells);
+        }
+        self.budget.exchange(replaced.saturating_add(victim_cells), new_cells, &key.0)?;
+        for v in victims {
+            if let Some(e) = st.map.remove(&v) {
+                dead.push(e);
+            }
+        }
+        st.seq += 1;
+        let made = st.seq;
+        if let Some(old) = st.map.insert(key.clone(), Entry { data: data.clone(), expires: Instant::now() + self.ttl, cells: new_cells, made, last: made }) {
+            dead.push(old);
+        }
+        Ok(made)
     }
 
     pub fn get(&self, owner: &str, name: &str) -> Option<ListData> {
-        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Lists::purge(&mut m);
-        m.get(&(owner.to_string(), name.to_ascii_lowercase())).map(|e| e.data.clone())
+        self.get_gen(owner, name).map(|(d, _)| d)
     }
 
+    /// The list and its generation.  A use: the list is the owner's most recently used.
+    pub fn get_gen(&self, owner: &str, name: &str) -> Option<(ListData, u64)> {
+        let dead;
+        let out;
+        {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            dead = self.purge(&mut st);
+            st.seq += 1;
+            let seq = st.seq;
+            out = st.map.get_mut(&(owner.to_string(), name.to_ascii_lowercase())).map(|e| {
+                e.last = seq;
+                (e.data.clone(), e.made)
+            });
+        }
+        drop(dead);
+        out
+    }
+
+    /// Is there a list of that name for `owner`?  Not a use.
+    pub fn has(&self, owner: &str, name: &str) -> bool {
+        let dead;
+        let out;
+        {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            dead = self.purge(&mut st);
+            out = st.map.contains_key(&(owner.to_string(), name.to_ascii_lowercase()));
+        }
+        drop(dead);
+        out
+    }
+
+    /// Lets go of the list, giving its cells back.
     pub fn drop_list(&self, owner: &str, name: &str) -> bool {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).remove(&(owner.to_string(), name.to_ascii_lowercase())).is_some()
+        let gone;
+        {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            gone = st.map.remove(&(owner.to_string(), name.to_ascii_lowercase()));
+            if let Some(e) = &gone {
+                let _ = self.budget.exchange(e.cells, 0, owner);
+            }
+        }
+        gone.is_some()
     }
 
     pub fn names(&self, owner: &str) -> Vec<(String, String, usize)> {
-        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Lists::purge(&mut m);
-        let mut v: Vec<(String, String, usize)> = m.iter().filter(|((o, _), _)| o == owner).map(|((_, n), e)| (n.clone(), e.data.file.clone(), e.data.ids.len())).collect();
+        let dead;
+        let mut v: Vec<(String, String, usize)>;
+        {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            dead = self.purge(&mut st);
+            v = st.map.iter().filter(|((o, _), _)| o == owner).map(|((_, n), e)| (n.clone(), e.data.file.clone(), e.data.ids.len())).collect();
+        }
+        drop(dead);
         v.sort();
         v
     }
+}
+
+impl Drop for Lists {
+    /// A database that is closed (a restore, a rekey) gives every cell back.
+    fn drop(&mut self) {
+        let st = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        for (k, e) in st.map.iter() {
+            let _ = self.budget.exchange(e.cells, 0, &k.0);
+        }
+    }
+}
+
+/// Why `HeldBudget::exchange` said no.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListRefusal {
+    /// The person's lists would pass their share.
+    Share,
+    /// All lists together would pass the class bound.
+    Class,
+    /// The server's held cells would pass the cap.
+    Budget,
 }
 
 /// What is held in memory for paging, counted in cells: the held query results of every database and the held tables of every session
@@ -92,6 +297,12 @@ pub struct HeldBudget {
     tables: AtomicU64,
     refused: AtomicU64,
     table_fallbacks: AtomicU64,
+    /// The cells select lists hold (a part of `cells`), changed only under `shares`' lock.
+    lists: AtomicU64,
+    /// Person -> the cells of their select lists in every database (DF-29 FD29-11).
+    shares: Mutex<HashMap<String, u64>>,
+    /// The open databases' lists, for the sweep of expired ones before a refusal.
+    registry: Mutex<Vec<Weak<Lists>>>,
 }
 
 /// What `GET /system/usage` says of the held results and tables (names row 129).
@@ -103,6 +314,8 @@ pub struct HeldUsage {
     pub tables: u64,
     pub refused: u64,
     pub table_fallbacks: u64,
+    /// The cells the select lists hold (part of `cells`).
+    pub lists: u64,
 }
 
 /// Which holder takes cells.
@@ -110,11 +323,87 @@ pub struct HeldUsage {
 pub enum Holder {
     Result,
     Table,
+    /// A select list: `take` / `give_back` move only its cells (the person's share and the lists' own bound are `exchange`'s).
+    List,
 }
 
 impl HeldBudget {
     pub fn new(cap: u64) -> Arc<HeldBudget> {
-        Arc::new(HeldBudget { cap: AtomicU64::new(cap), cells: AtomicU64::new(0), results: AtomicU64::new(0), tables: AtomicU64::new(0), refused: AtomicU64::new(0), table_fallbacks: AtomicU64::new(0) })
+        Arc::new(HeldBudget {
+            cap: AtomicU64::new(cap),
+            cells: AtomicU64::new(0),
+            results: AtomicU64::new(0),
+            tables: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
+            table_fallbacks: AtomicU64::new(0),
+            lists: AtomicU64::new(0),
+            shares: Mutex::new(HashMap::new()),
+            registry: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// One person's share of the cells, over the whole server: the cap divided by `limits::LIST_SHARE_DIVISOR`.
+    pub fn list_share(&self) -> u64 {
+        self.cap() / limits::LIST_SHARE_DIVISOR
+    }
+
+    /// What all select lists together may hold: the cap divided by `limits::LIST_CLASS_DIVISOR`.
+    pub fn list_class(&self) -> u64 {
+        self.cap() / limits::LIST_CLASS_DIVISOR
+    }
+
+    /// The cells of `person`'s select lists, in every database.
+    pub fn person_cells(&self, person: &str) -> u64 {
+        self.shares.lock().unwrap_or_else(|e| e.into_inner()).get(person).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn register_lists(&self, l: &Arc<Lists>) {
+        let mut r = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        r.retain(|w| w.strong_count() > 0);
+        r.push(Arc::downgrade(l));
+    }
+
+    /// Lets go of the expired lists of every open database, one `Lists` lock at a time.
+    pub fn sweep_lists(&self) {
+        let live: Vec<Arc<Lists>> = self.registry.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(|w| w.upgrade()).collect();
+        for l in live {
+            l.sweep();
+        }
+    }
+
+    /// One exchange of a select list's cells: `old` (the list replaced and the lists let go with it) become `new`, for `person`.  ONE
+    /// decision: a shrinking exchange (`new <= old`) always succeeds (the cap may have been lowered under what is held); a growing one
+    /// needs the person's share (`<=` cap / 8), the lists' class bound (`<=` cap / 2) and the server's cap.  Saturating arithmetic.
+    pub fn exchange(&self, old: u64, new: u64, person: &str) -> Result<(), ListRefusal> {
+        let mut shares = self.shares.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = shares.get(person).copied().unwrap_or(0);
+        if new > old {
+            if mine.saturating_sub(old).saturating_add(new) > self.list_share() {
+                return Err(ListRefusal::Share);
+            }
+            if self.lists.load(Ordering::SeqCst).saturating_sub(old).saturating_add(new) > self.list_class() {
+                return Err(ListRefusal::Class);
+            }
+        }
+        let mut cur = self.cells.load(Ordering::SeqCst);
+        loop {
+            let next = cur.saturating_sub(old).saturating_add(new);
+            if new > old && next > self.cap() {
+                return Err(ListRefusal::Budget);
+            }
+            match self.cells.compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(c) => cur = c,
+            }
+        }
+        let _ = self.lists.try_update(Ordering::SeqCst, Ordering::SeqCst, |c| Some(c.saturating_sub(old).saturating_add(new)));
+        let now = mine.saturating_sub(old).saturating_add(new);
+        if now == 0 {
+            shares.remove(person);
+        } else {
+            shares.insert(person.to_string(), now);
+        }
+        Ok(())
     }
 
     pub fn set_cap(&self, cap: u64) {
@@ -141,6 +430,7 @@ impl HeldBudget {
         match holder {
             Holder::Result => self.results.fetch_add(1, Ordering::SeqCst),
             Holder::Table => self.tables.fetch_add(1, Ordering::SeqCst),
+            Holder::List => self.lists.fetch_add(cells, Ordering::SeqCst),
         };
         true
     }
@@ -148,11 +438,12 @@ impl HeldBudget {
     /// Gives back what a holder of the kind took.
     pub fn give_back(&self, holder: Holder, cells: u64) {
         let _ = self.cells.try_update(Ordering::SeqCst, Ordering::SeqCst, |c| Some(c.saturating_sub(cells)));
-        let n = match holder {
-            Holder::Result => &self.results,
-            Holder::Table => &self.tables,
+        let (n, by) = match holder {
+            Holder::Result => (&self.results, 1),
+            Holder::Table => (&self.tables, 1),
+            Holder::List => (&self.lists, cells),
         };
-        let _ = n.try_update(Ordering::SeqCst, Ordering::SeqCst, |c| Some(c.saturating_sub(1)));
+        let _ = n.try_update(Ordering::SeqCst, Ordering::SeqCst, |c| Some(c.saturating_sub(by)));
     }
 
     /// Counts a result the budget had no room for (the caller answers busy).
@@ -173,6 +464,7 @@ impl HeldBudget {
             tables: self.tables.load(Ordering::SeqCst),
             refused: self.refused.load(Ordering::SeqCst),
             table_fallbacks: self.table_fallbacks.load(Ordering::SeqCst),
+            lists: self.lists.load(Ordering::SeqCst),
         }
     }
 }

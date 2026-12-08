@@ -6,6 +6,26 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Saved select lists are bounded (DF-29, 8 Dec 2026)
+
+**Fixed:** old: `SELECT ... TO name` made a list of any size, any number of names, kept for 24 hours and counted against nothing; a
+read-only token or an agent's `run_query` could make them; a BASIC run could keep one more list each time round a loop without end;
+new: a person keeps **20** lists in a database (a 21st lets go of the person's own least recently used), all of one person's lists hold
+at most an eighth of `query_held_cells` over the whole server and all lists together half of it (`query.lists_per_owner`,
+`query.list_share`, `query.list_class`, `query.list_seconds` in [limits.md](limits.md); `GET /system/usage` `held.lists`). At the
+smallest automatic setting a person's share is 125,000 cells, so a `SELECT ... TO` of more ids than that is refused (`422 query.limit`)
+where it used to work; raise `query_held_cells`. A list that does not fit the server's cells is `503 server.busy` with a `Retry-After`.
+
+**Changed (a tightening):** `TO` needs the `create` scope (a token) or a signed-in session; a read-only token is `403 permission.denied`
+(reason `scope`); a query through MCP (`run_query`) is `403 permission.denied` (reason `role`), `explain_query` of it is still answered;
+an app, a saved query, a bulk update, a table and a report refuse it with the new `400 query.select_to`. List names are 1 to 128 bytes
+with no control character and no space, else `400 query.list_name`. `POST /results/{id}/save` answers `409 query.list_replaced` when the
+list was made again or let go since the answer. `DELETE /results/{name}` drops the in-memory list as well as the kept one, and asks
+for the `delete` scope (and refuses MCP) before it drops anything - old: a token without `delete` lost its held result and then got the
+403. An answer from a kept list says `"from_kept": true`. `query.list_missing`'s hint now says "Run the SELECT ... TO name again; lists
+last 24 hours." In BASIC the lists a run holds (an active list, `formlist`, `getlist`, an `execute`d list, `savelist`) count against
+`run.memory` until they leave ([basic.md](basic.md)).
+
 ## A statement missing a part it needs is refused, never dropped (DF-27, DF-32, 8 Dec 2026)
 
 **Fixed (DF-27):** old: a statement that lacked a part it needs compiled to nothing and ran with status 0 - `oswrite x on 'p'` wrote

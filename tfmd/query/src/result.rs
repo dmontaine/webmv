@@ -39,6 +39,8 @@ pub struct Selected {
     pub name: Option<String>,
     pub file: String,
     pub count: u64,
+    /// The generation of the in-memory list this SELECT made (0 for list 0): the save route refuses a list that was replaced since.
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -54,6 +56,8 @@ pub struct ResultSet {
     /// LIMIT n cut the answer.
     pub limited: bool,
     pub selected: Option<Selected>,
+    /// `USING name` was answered from the person's kept list (saved in the database), not from one held in memory.
+    pub from_kept: bool,
     /// Not errors: things the writer of the query would want to know (shown on standard error by
     /// the command line, in `warnings` in JSON).
     pub warnings: Vec<String>,
@@ -185,6 +189,9 @@ impl ResultSet {
         }
         if self.limited {
             items.push(("limited", jx::b(true)));
+        }
+        if self.from_kept {
+            items.push(("from_kept", jx::b(true)));
         }
         if let Some(s) = &self.selected {
             items.push(("selected", jx::obj(vec![("list", s.name.as_deref().map_or(Json::Null, jx::s)), ("file", jx::s(&s.file)), ("count", jx::n(s.count))])));

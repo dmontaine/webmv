@@ -342,7 +342,16 @@ fn the_constants_are_the_ones_the_code_enforces() {
     let held = query::run::Engine::new().results.caps();
     assert_eq!((held.0 as u64, held.1.as_secs()), (HELD_RESULT_CELLS as u64, num("query.held_seconds")));
     assert!(matches!(find("query.held_cells").map(|l| l.source), Some(Source::Auto { setting: "query_held_cells", .. })));
-    assert!(find("table.held_total").is_none(), "the cell cap replaces the total of held tables");
+    // DF-29: the select lists' lifetime, count, share and class bound are the registry's
+    assert_eq!(query::run::Engine::new().lists.ttl_secs(), num("query.list_seconds"));
+    assert_eq!(LISTS_PER_OWNER as u64, num("query.lists_per_owner"));
+    let b = query::HeldBudget::new(80_000);
+    assert_eq!((b.list_share(), b.list_class()), (80_000 / LIST_SHARE_DIVISOR, 80_000 / LIST_CLASS_DIVISOR));
+    assert_eq!((LIST_SHARE_DIVISOR, LIST_CLASS_DIVISOR), (8, 2));
+    assert!(matches!(find("query.list_share").map(|l| l.source), Some(Source::Auto { setting: "query_held_cells", .. })));
+    assert!(matches!(find("query.list_class").map(|l| l.source), Some(Source::Auto { setting: "query_held_cells", .. })));
+    assert!(find("query.held_cells").is_some_and(|l| l.bounds.contains("and saved select lists")));
+    assert!(find("table.held_total").is_none(),"the cell cap replaces the total of held tables");
     assert_eq!(q.large_records as u64, num("query.large_records"));
     assert_eq!(num("http.body_counted_from"), BODY_COUNTED_FROM);
     assert_eq!(num("http.body_wait_seconds"), BODY_WAIT_SECS);

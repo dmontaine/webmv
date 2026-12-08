@@ -265,7 +265,7 @@ pub fn run_query(ctx: &mut Ctx) -> ApiResult<Response> {
         (_, Some(t)) => Input::Tree(t),
         _ => unreachable!("checked"),
     };
-    answer(ctx, &dbh, &p, &b, input, params)
+    answer(ctx, &dbh, &p, &b, input, params, true)
 }
 
 /// `POST /dbs/{db}/queries/{name}/run` (`{params?, page_size?}`): a saved query of the LIVE version, with its fixed condition and
@@ -301,11 +301,13 @@ pub fn run_saved(ctx: &mut Ctx) -> ApiResult<Response> {
         }
     }
     let tree = sq.to_tree().map_err(query_error)?;
-    answer(ctx, &dbh, &p, &b, Input::Tree(&tree), params)
+    // a saved query makes no list: the engine refuses TO (`query.select_to`, DF-29 FD29-3)
+    answer(ctx, &dbh, &p, &b, Input::Tree(&tree), params, false)
 }
 
-/// The answer of a run: one snapshot, the rows as JSON (or csv or text), a held result paged by `next`.
-fn answer(ctx: &Ctx, dbh: &std::sync::Arc<DbHandle>, p: &Principal, b: &Json, input: Input, mut params: Params) -> ApiResult<Response> {
+/// The answer of a run: one snapshot, the rows as JSON (or csv or text), a held result paged by `next`.  `may_make_list`: the route is
+/// one a person may make a select list by (`POST /query`), and then only a session or a token with `create`, never MCP, does.
+fn answer(ctx: &Ctx, dbh: &std::sync::Arc<DbHandle>, p: &Principal, b: &Json, input: Input, mut params: Params, may_make_list: bool) -> ApiResult<Response> {
     let page = page_size_of(b)?;
     let format = b.str("format").unwrap_or("json").to_string();
     if !matches!(format.as_str(), "json" | "csv" | "text") {
@@ -319,6 +321,17 @@ fn answer(ctx: &Ctx, dbh: &std::sync::Arc<DbHandle>, p: &Principal, b: &Json, in
     let snap = dbh.db.store().snapshot()?;
     // List 0 belongs to a run or console session; an API call is a run of its own.
     let mut run_ctx = RunCtx::default();
+    if may_make_list {
+        // decided before anything is scanned (DF-29 L11): MCP stays read-only, a token needs `create`, a session may
+        let wants_to = query::Engine::parse(&input, &st).map(|q| q.to.is_some()).unwrap_or(false);
+        if wants_to && ctx.mcp {
+            return Err(ApiError::denied("role", "Making a select list (TO) is a write to memory, and a request made through the agent door never writes. Run the SELECT without TO."));
+        }
+        if wants_to {
+            ctx.require_scope("create")?;
+        }
+        run_ctx.may_make_list = !ctx.mcp && ctx.require_scope("create").is_ok();
+    }
     let out = dbh.engine.run(&snap.as_ref(), &st, &host, &p.user, input, &params, &mut run_ctx).map_err(query_error)?;
     drop(snap);
     match format.as_str() {
@@ -423,14 +436,23 @@ pub fn query_results(ctx: &mut Ctx) -> ApiResult<Response> {
 pub fn drop_result(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let key = ctx.param("id").to_string();
-    let held = dbh.engine.results.drop_result(&result_owner(&p), &key);
     let kept = {
         let snap = dbh.db.store().snapshot()?;
         query::saved::find(&snap.as_ref(), &p.user, &key).map_err(ApiError::internal)?
     };
+    let in_memory = dbh.engine.lists.has(&p.user, &key);
+    // a name that matches a list in either store: the right to delete and the agent door's refusal come BEFORE anything is dropped, the
+    // held result included, so a refused DELETE leaves the held result, the in-memory list and the kept list all in place (DF-29 FD29-5)
+    if kept.is_some() || in_memory {
+        if ctx.mcp {
+            return Err(ApiError::denied("role", "Dropping a list is a write, and a request made through the agent door never writes. Drop the list from a session of your own."));
+        }
+        ctx.require_scope("delete")?;
+    }
+    let held = dbh.engine.results.drop_result(&result_owner(&p), &key);
+    let dropped_list = dbh.engine.lists.drop_list(&p.user, &key);
     let mut dropped_kept = false;
     if let Some(k) = kept {
-        ctx.require_scope("delete")?;
         let mut s = dbh.db.session();
         s.set_identity(&p.actor(), &ctx.client);
         s.begin();
@@ -440,7 +462,7 @@ pub fn drop_result(ctx: &mut Ctx) -> ApiResult<Response> {
         }
         dropped_kept = true;
     }
-    if held || dropped_kept {
+    if held || dropped_kept || dropped_list {
         Ok(Response::new(204))
     } else {
         Err(ApiError::new(404, "query.result_not_found", "There is no such held or kept result. It expired, was dropped or is not yours; run the query again."))
@@ -665,7 +687,10 @@ pub fn save_result(ctx: &mut Ctx) -> ApiResult<Response> {
         return Err(ApiError::new(400, "query.list_mismatch", "Only the result of a SELECT holds a list of ids to keep. Run a SELECT ... TO name and save its result."));
     };
     let from = sel.name.clone().unwrap_or_default();
-    let data = dbh.engine.lists.get(&p.user, &from).ok_or_else(|| ApiError::new(404, "query.list_missing", "The list this result made is gone from memory. Run the SELECT again."))?;
+    let (data, generation) = dbh.engine.lists.get_gen(&p.user, &from).ok_or_else(|| ApiError::new(404, "query.list_missing", "The list this result made is gone from memory. Run the SELECT again."))?;
+    if generation != sel.generation || !data.file.eq_ignore_ascii_case(&sel.file) {
+        return Err(ApiError::new(409, "query.list_replaced", "The list was replaced or let go since this answer; run the SELECT again."));
+    }
     let mut s = dbh.db.session();
     s.set_identity(&p.actor(), &ctx.client);
     s.begin();

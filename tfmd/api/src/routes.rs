@@ -831,7 +831,7 @@ pub static ROUTES: &[Route] = &[
         query: &[],
         headers: &[],
         request: None,
-        responses: &[(200, "The usage: {heavy: {...}, sessions, bodies: {in_use_bytes, allowance_bytes, counted, waiting, refused, peak_in_use_bytes}, held: {cells, cap, results, tables, refused, table_fallbacks}, streams: {open, max, refused, peak_open}}.", None)],
+        responses: &[(200, "The usage: {heavy: {...}, sessions, bodies: {in_use_bytes, allowance_bytes, counted, waiting, refused, peak_in_use_bytes}, held: {cells, cap, results, tables, refused, table_fallbacks, lists (the cells select lists hold, part of cells)}, streams: {open, max, refused, peak_open}}.", None)],
         handler: system::get_usage,
     },
     Route {
@@ -1105,7 +1105,7 @@ pub static ROUTES: &[Route] = &[
         path: "/dbs/{db}/results/{id}",
         root: false,
         access: Access::RawRead,
-        summary: "Drop a held answer, or a kept result: {id} is its id or its name (a kept result is found after a restart too).",
+        summary: "Drop a held answer, a kept result, or the caller's in-memory select list: {id} is its id or its name (compared in lower case; a kept result is found after a restart too).  Dropping a list or a kept result needs the delete scope and is never done through MCP; a refusal drops nothing.",
         query: &[],
         headers: &[("X-CSRF-Token", "The session's CSRF token (cookie sessions).")],
         request: None,
@@ -1220,7 +1220,7 @@ pub static ROUTES: &[Route] = &[
         query: &[],
         headers: &[("X-CSRF-Token", "The session's CSRF token (cookie sessions).")],
         request: Some("SaveListRequest"),
-        responses: &[(200, "Kept.", None), (404, "No such held result.", Some("Problem")), (400, "Not the result of a SELECT, or not a name.", Some("Problem"))],
+        responses: &[(200, "Kept.", None), (404, "No such held result, or its list is gone.", Some("Problem")), (400, "Not the result of a SELECT, or not a name.", Some("Problem")), (409, "The list was replaced or let go since this answer.", Some("Problem"))],
         handler: queries::save_result,
     },
     Route {

@@ -680,15 +680,18 @@ impl Vm {
                         Err(e) => return self.failed(e, cl),
                     }
                 };
-                let bytes: usize = ids.iter().map(|i| i.len() + 24).sum();
-                self.account(0, bytes)?;
-                self.account(bytes, 0)?;
                 let count = ids.len();
-                self.session.at_vars.insert("selected".into(), count.to_string());
                 if *to_var {
+                    // a list in a variable is a value of the run (a peak check, as it always was)
+                    let bytes = Vm::sel_bytes(&ids);
+                    self.account(0, bytes)?;
+                    self.account(bytes, 0)?;
+                    self.session.at_vars.insert("selected".into(), count.to_string());
                     self.push(Value::List(SelList::from_ids(ids)));
                 } else {
-                    self.session.lists[n as usize] = Some(SelList::from_ids(ids));
+                    // a list in a slot is held, so it is charged for as long as it is (DF-29 FD29-7)
+                    self.put_slot(n as usize, SelList::from_ids(ids))?;
+                    self.session.at_vars.insert("selected".into(), count.to_string());
                 }
             }
             FileOp::ReadNext { from } => {
@@ -737,7 +740,7 @@ impl Vm {
                 if !(0..=10).contains(&n) {
                     return Err(Raise::new("sys.select.invalid_list_no", "Select list number out of range"));
                 }
-                match self.session.lists[n as usize].take() {
+                match self.take_slot(n as usize)? {
                     Some(l) => self.push(Value::Str(l.ids[l.pos..].join("\u{1d}"))),
                     None => {
                         self.flag = 1;
@@ -752,30 +755,39 @@ impl Vm {
                     return Err(Raise::new("sys.select.invalid_list_no", "Select list number out of range"));
                 }
                 let ids: Vec<String> = if arr.is_empty() { Vec::new() } else { arr.split('\u{1d}').map(|x| x.to_string()).collect() };
-                self.session.at_vars.insert("selected".into(), ids.len().to_string());
+                let count = ids.len();
                 if *to_var {
+                    self.session.at_vars.insert("selected".into(), count.to_string());
                     self.push(Value::List(SelList::from_ids(ids)));
                 } else {
-                    self.session.lists[n as usize] = Some(SelList::from_ids(ids));
+                    self.put_slot(n as usize, SelList::from_ids(ids))?;
+                    self.session.at_vars.insert("selected".into(), count.to_string());
                 }
             }
             FileOp::ClearSelect { all, has_n } => {
                 let n = if *has_n { self.pop_i()? } else { 0 };
                 if *all {
-                    for l in self.session.lists.iter_mut() {
-                        *l = None;
+                    for i in 0..self.session.lists.len() {
+                        self.take_slot(i)?;
                     }
                 } else if (0..=10).contains(&n) {
-                    self.session.lists[n as usize] = None;
+                    self.take_slot(n as usize)?;
                 } else {
                     return Err(Raise::new("sys.select.invalid_list_no", "Select list number out of range"));
                 }
             }
             FileOp::SaveList => {
                 let name = self.pop_s()?;
-                match self.session.lists[0].take() {
-                    Some(l) => {
-                        self.session.saved_lists.insert(name.to_ascii_lowercase(), l.ids[l.pos..].to_vec());
+                // the copy is charged BEFORE it is stored; the slot's list is refunded as it leaves, and a saved list of the name it
+                // replaces (FD29-7)
+                let copy: Option<Vec<String>> = self.session.lists[0].as_ref().map(|l| l.ids[l.pos..].to_vec());
+                match copy {
+                    Some(ids) => {
+                        self.account(0, Vm::sel_bytes(&ids))?;
+                        self.take_slot(0)?;
+                        if let Some(old) = self.session.saved_lists.insert(name.to_ascii_lowercase(), ids) {
+                            self.account(Vm::sel_bytes(&old), 0)?;
+                        }
                     }
                     None => self.flag = 1,
                 }
@@ -786,15 +798,16 @@ impl Vm {
                 if !(0..=10).contains(&n) {
                     return Err(Raise::new("sys.select.invalid_list_no", "Select list number out of range"));
                 }
-                match self.session.saved_lists.get(&name.to_ascii_lowercase()) {
-                    Some(ids) => self.session.lists[n as usize] = Some(SelList::from_ids(ids.clone())),
+                match self.session.saved_lists.get(&name.to_ascii_lowercase()).cloned() {
+                    Some(ids) => self.put_slot(n as usize, SelList::from_ids(ids))?,
                     None => self.flag = 1,
                 }
             }
             FileOp::DeleteList => {
                 let name = self.pop_s()?;
-                if self.session.saved_lists.remove(&name.to_ascii_lowercase()).is_none() {
-                    self.flag = 1;
+                match self.session.saved_lists.remove(&name.to_ascii_lowercase()) {
+                    Some(old) => self.account(Vm::sel_bytes(&old), 0)?,
+                    None => self.flag = 1,
                 }
             }
             FileOp::GetRec { or_new } => {

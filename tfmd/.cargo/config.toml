@@ -19,6 +19,9 @@ offline = true
 # `cargo build -j N` / `cargo test -- --test-threads=N` on a bigger machine.  Raised to 4 the same day: the owner added memory (11 GB).
 # 1 Dec 2026: 10 cores and dynamic memory (owner: "you now have more cores available"); a release build at 6 jobs took 1 minute with
 # 9 GB still available - builds at 6.  Tests stay at 4 threads (the browser tests' timing budgets).
+# 8 Dec 2026 (test-time plan E3 / E4): every cargo command runs in .claude/heavy.sh's box, which sets CARGO_BUILD_JOBS itself from the
+# box's memory and the cores (2 GB a job, at most half the cores: 11-16 on dsk) - `jobs` below only matters outside the box.  The test
+# threads stay 4 until the workspace has passed cleanly twice at WS_PAR 6 (they multiply).
 [build]
 jobs = 6
 

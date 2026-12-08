@@ -501,7 +501,7 @@ fn discovery_finds_planted_refs_at_their_match_rate_and_applies_nothing() {
 fn save_list(e: &Env, sentence: &str, owner: &str, keep: bool) -> Output {
     let st = e.db.catalog().state();
     let snap = e.db.store().snapshot().unwrap();
-    let mut ctx = RunCtx::default();
+    let mut ctx = RunCtx { may_make_list: true, ..RunCtx::default() };
     let out = e.eng.run(&snap.as_ref(), &st, &OpenHost, owner, Input::Sentence(sentence), &Params::new(), &mut ctx).unwrap();
     drop(snap);
     // a SELECT's list is held; keeping it is a separate call (the API's POST /results/{id}/save): here, the sentence's own name
