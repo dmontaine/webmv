@@ -29,6 +29,7 @@ mod changes;
 mod cors;
 mod doorway;
 mod exports;
+mod facts;
 mod idempotency;
 mod operations;
 mod ops;
@@ -75,6 +76,7 @@ pub use registry::{Problem, ALSO, PROBLEMS, REASONS};
 pub use routes::{scope_of, scope_of_request, Access, Route, AGENT_ROUTES, ROUTES};
 pub use sessions::{ApiSession, Mfa, Pending};
 
+use auth::authz::{decide, Denied, Object, Privilege, Subject};
 use auth::jx::{self, Get};
 use auth::{Level, Principal, System, Token, User};
 use dbs::Databases;
@@ -277,13 +279,12 @@ impl Ident {
     /// Ok when this request is an admin's, in admin mode: `auth.forbidden` for a token or a
     /// person without the admin role, `auth.elevation_required` for an admin not in admin mode.
     pub fn require_admin(&self, what: &str) -> ApiResult<()> {
-        if self.token.is_some() || !self.user.admin {
-            return Err(ApiError::denied("role", if what.is_empty() { "This needs the admin role." } else { what }.to_string()));
-        }
-        if !self.elevated() {
-            return Err(ApiError::denied("admin_mode", "This is administration. Enter admin mode first with POST /api/v1/system/session/elevate."));
-        }
-        Ok(())
+        let subject = Subject::request(auth::authz::Door::Api, &self.user, self.token.as_ref(), self.elevated());
+        decide(&subject, Privilege::SystemAdmin, &Object::db(""), &auth::authz::NoFacts).map_err(|d| {
+            // (the handler's own sentence for a token or a person without the role, and the short sentence for admin mode)
+            let text = if d.reason == Some("role") { if what.is_empty() { "This needs the admin role." } else { what }.to_string() } else { "This is administration. Enter admin mode first with POST /api/v1/system/session/elevate.".to_string() };
+            ApiError::from(d.says(text))
+        })
     }
 }
 
@@ -343,8 +344,12 @@ impl Ctx<'_> {
     /// Ok when the caller is a session, or a token that carries `scope` (`create`, `update`, `delete`, `run`, `deploy`, `read`).
     /// The route-level check covers a route's own scope; a handler that does several kinds of work asks for each.
     pub fn require_scope(&self, scope: &str) -> ApiResult<()> {
-        match self.ident.as_ref().and_then(|i| i.token.as_ref()) {
-            Some(t) if !t.has_scope(scope) => Err(ApiError::denied("scope", format!("This token's scopes ({}) do not include {}, which this needs. Make a token with that scope.", t.scopes.join(", "), scope)).header("WWW-Authenticate", &format!("Bearer error=\"insufficient_scope\", scope=\"{}\"", scope))),
+        match self.ident.as_ref() {
+            Some(i) if i.token.is_some() => {
+                let subject = Subject::request(request_door(self.mcp), &i.user, i.token.as_ref(), false);
+                decide(&subject, Privilege::TokenScope, &Object::db("").scope(scope), &auth::authz::NoFacts)?;
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -426,10 +431,12 @@ pub fn clear_cookie() -> String {
 }
 
 /// What a route asks of the caller in one database.
+#[derive(Clone, Copy)]
 enum Need {
     Role(Level),
     File(auth::Right),
     RawRead,
+    Promote,
 }
 
 impl Api {
@@ -758,24 +765,25 @@ impl Api {
                 let route_db = ctx.params.iter().find(|(k, _)| k == "db").map(|(_, v)| v.as_str());
                 t.scopes = oauth::gate_of(self, &t, &u, oauth::Door::Api, route_db, route.id, &req.path, ctx.mcp)?;
             } else {
+                let gate = || decide(&Subject::request(request_door(ctx.mcp), &u, Some(&t), false), Privilege::TokenGate, &Object::db(&t.db), &facts::Facts::new(self));
                 if matches!(u.state, auth::State::Locked | auth::State::Removed) || u.locked_until > now {
                     self.sessions.remove_token(&t.id);
                     // A service user disabled with its owner says so; a locked person's token is just not valid.
-                    if let (true, Err(r)) = (u.service, self.sys.token_gate(&u, &t.db)) {
-                        return Err(err::gate_error(r));
+                    if let (true, Err(d)) = (u.service, gate()) {
+                        return Err(d.into());
                     }
                     return Err(invalid());
                 }
                 // The API gates: the user's api flag and the database's api_enabled switch, at every request.
-                if let Err(r) = self.sys.token_gate(&u, &t.db) {
-                    return Err(err::gate_error(r));
-                }
+                gate()?;
             }
             let session = self.sessions.for_token(&t.id, || ApiSession::new(&u.name, Some(&t.id), &ctx.client, now, Pending::none()));
             if !session.alive() {
                 return Err(invalid());
             }
-            Ident { user: u, token: Some(t), session, cookie_id: None, elevated_until: None }
+            let ident = Ident { user: u, token: Some(t), session, cookie_id: None, elevated_until: None };
+            debug_assert!(ident.token.is_some() != ident.cookie_id.is_some(), "an identity is a token or a cookie, exactly one");
+            ident
         } else if let Some(id) = cookie_value(req, COOKIE) {
             let Some(session) = self.sessions.find(id, now) else {
                 return Err(ApiError::new(401, "auth.required", "The session has ended. Sign in again.").header("Set-Cookie", &clear_cookie()));
@@ -811,7 +819,9 @@ impl Api {
             }
             // An agent's act never carries admin mode, whoever approved it.
             let elevated_until = if ctx.mcp { None } else { session.elevated_until(now, &u) };
-            Ident { user: u, token: None, session, cookie_id: Some(id.to_string()), elevated_until }
+            let ident = Ident { user: u, token: None, session, cookie_id: Some(id.to_string()), elevated_until };
+            debug_assert!(ident.token.is_some() != ident.cookie_id.is_some(), "an identity is a token or a cookie, exactly one");
+            ident
         } else {
             return Err(ApiError::new(401, "auth.required", "Sign in with POST /api/v1/system/session, or send a bearer token.").header("WWW-Authenticate", "Bearer"));
         };
@@ -831,20 +841,21 @@ impl Api {
         // A token does only what its scopes allow, whatever its role and the person's rights are.
         if let Some(t) = &ident.token {
             let need = routes::scope_of_request(route, req);
-            if !t.has_scope(need) {
-                return Err(ApiError::denied("scope", format!("This token's scopes ({}) do not include {}, which this route needs. Make a token with that scope.", t.scopes.join(", "), need)).header("WWW-Authenticate", &format!("Bearer error=\"insufficient_scope\", scope=\"{}\"", need)));
-            }
+            let subject = Subject::request(request_door(ctx.mcp), &ident.user, Some(t), false);
+            decide(&subject, Privilege::TokenScope, &Object::db("").scope(need), &facts::Facts::new(self))
+                .map_err(|d| ApiError::from(d.says(format!("This token's scopes ({}) do not include {}, which this route needs. Make a token with that scope.", t.scopes.join(", "), need))))?;
         }
         ctx.ident = Some(ident);
+        let in_admin_mode = {
+            let i = ctx.ident.as_ref().expect("identified");
+            Subject::request(request_door(ctx.mcp), &i.user, i.token.as_ref(), i.elevated()).in_admin_mode()
+        };
         match route.access {
             Access::Pending | Access::Active => Ok(()),
             Access::Session => {
-                if ctx.ident.as_ref().is_some_and(|i| i.token.is_some()) {
-                    if route.id == "createToken" {
-                        return Err(ApiError::denied("role", "A token cannot create tokens. Sign in as the person to make one."));
-                    }
-                    return Err(ApiError::denied("role", "An API token never decides an agent's approval. The person does, in a signed-in session."));
-                }
+                let i = ctx.ident.as_ref().expect("identified");
+                let subject = Subject::request(request_door(ctx.mcp), &i.user, i.token.as_ref(), i.elevated());
+                decide(&subject, Privilege::SessionPerson, &Object::db("").route(route.id), &facts::Facts::new(self))?;
                 Ok(())
             }
             Access::Admin => self.authorise_admin(ctx, route, false),
@@ -852,13 +863,17 @@ impl Api {
             Access::Db(min) => self.authorise_db(ctx, Need::Role(min)),
             Access::File(r) => self.authorise_db(ctx, Need::File(r)),
             Access::RawRead => self.authorise_db(ctx, Need::RawRead),
-            Access::Promote => self.authorise_promote(ctx, route),
+            // Promotion: an admin in admin mode (as any admin route); otherwise a developer of the database in a cookie session, and
+            // only while the database's `developers_promote` is on.  A token never promotes, whatever the setting says.
+            Access::Promote => {
+                if in_admin_mode {
+                    self.authorise_admin(ctx, route, true)
+                } else {
+                    self.authorise_db(ctx, Need::Promote)
+                }
+            }
             Access::DevOrAdmin => {
-                let (token, admin, elevated) = {
-                    let i = ctx.ident.as_ref().expect("identified");
-                    (i.token.is_some(), i.user.admin, i.elevated())
-                };
-                if !token && admin && elevated {
+                if in_admin_mode {
                     self.authorise_admin(ctx, route, true)
                 } else {
                     self.authorise_db(ctx, Need::Role(Level::Developer))
@@ -868,117 +883,80 @@ impl Api {
         }
     }
 
-    /// Promotion: an admin in admin mode (as any admin route); otherwise a developer of the
-    /// database in a cookie session, and only while the database's `developers_promote` is on.
-    /// A token never promotes, whatever the setting says: an agent holding one asks a person.
-    fn authorise_promote(&self, ctx: &mut Ctx, route: &Route) -> ApiResult<()> {
-        let (token, admin, elevated) = {
-            let i = ctx.ident.as_ref().expect("identified");
-            (i.token.is_some(), i.user.admin, i.elevated())
-        };
-        if !token && admin && elevated {
-            return self.authorise_admin(ctx, route, true);
-        }
-        self.authorise_db(ctx, Need::Role(Level::Developer))?;
-        let name = ctx.param("db").to_string();
-        if token {
-            return Err(ApiError::denied("role", "An API token never promotes a deployment. Promote from a signed-in session."));
-        }
-        if !self.sys.developers_promote(&name) {
-            return Err(if admin {
-                ApiError::denied("admin_mode", "Promoting is administration. Enter admin mode first, or an admin may turn on developers_promote for this database.")
-            } else {
-                ApiError::denied("role", format!("Only an admin promotes a deployment in {}, because its developers_promote setting is off.", name))
-            });
-        }
-        Ok(())
-    }
-
     /// The admin role's routes: only a cookie session of a person holding the admin role, in
     /// admin mode. Not the admin role: `auth.forbidden` (a token never carries admin rights, so
     /// it is refused the same way); the role but not in admin mode: `auth.elevation_required`.
     /// Every request let through is an audit entry naming the person and "elevated".
     fn authorise_admin(&self, ctx: &mut Ctx, route: &Route, in_db: bool) -> ApiResult<()> {
         let ident = ctx.ident.as_ref().expect("identified");
-        if ident.token.is_some() {
-            return Err(ApiError::denied("role", "An API token never carries admin rights. Administer from a signed-in session in admin mode."));
-        }
-        if !ident.user.admin {
-            return Err(ApiError::denied("role", "This needs the admin role."));
-        }
-        if !ident.elevated() {
-            return Err(ApiError::denied("admin_mode", "This is administration. Enter admin mode first with POST /api/v1/system/session/elevate, the admin password and a second-factor code."));
-        }
-        let mut dbh = None;
-        if in_db {
-            let name = ctx.param("db");
-            let Some(h) = self.dbs.get(name)? else {
-                return Err(ApiError::new(404, "db.not_found", format!("There is no database {} that you may use.", name)));
-            };
-            dbh = Some(h);
-        }
+        let subject = Subject::request(request_door(ctx.mcp), &ident.user, ident.token.as_ref(), ident.elevated());
+        let facts = facts::Facts::new(self);
+        // (the database's existence is the last fact of `db.admin`: after the token, admin role and admin mode tests)
+        decide(&subject, if in_db { Privilege::DbAdmin } else { Privilege::SystemAdmin }, &Object::db(ctx.param("db")), &facts)?;
         // (the live usage figures are polled every few seconds: they are not an act worth an audit entry each time)
         if route.id != "systemUsage" {
             self.sys
                 .audit_note(&ident.user.name, &ctx.client, journal::audit::Action::PermissionChange, journal::audit::Outcome::Success, route.id, &auth::Note::new("elevate.used", format!("elevated: {} {}", ctx.req.method, ctx.req.path)).s("method", &ctx.req.method).s("path", &ctx.req.path))
                 .map_err(ApiError::internal)?;
         }
-        if let Some(h) = dbh {
+        if in_db {
             ctx.p = Some(self.sys.admin_principal(&ident.user, ctx.param("db")));
-            ctx.db = Some(h);
+            ctx.db = facts.db();
         }
         Ok(())
     }
 
     fn authorise_db(&self, ctx: &mut Ctx, need: Need) -> ApiResult<()> {
         let name = ctx.param("db").to_string();
-        let not_found = || ApiError::new(404, "db.not_found", format!("There is no database {} that you may use.", name));
         let ident = ctx.ident.as_ref().expect("identified");
-        let Some(dbh) = self.dbs.get(&name)? else { return Err(not_found()) };
-        let Some(mut p) = self.sys.principal(&ident.user, &name, ident.token.as_ref(), ident.elevated()) else { return Err(not_found()) };
-        if ctx.mcp {
-            // Whatever the person holds, an agent reads encrypted fields masked, and no program of
-            // an agent's reaches the operating system.
-            p.decrypt.clear();
-            p.os = false;
-            p.elevated = false;
-        }
-        // who and where are known from here on, even when a check below refuses (a refused write is noted in the database's audit trail)
-        ctx.p = Some(p.clone());
-        ctx.db = Some(dbh.clone());
-        let raw_off = || {
-            ApiError::gate("users_read_raw", format!("Users do not read raw records in {}. Use the published applications, or an admin may turn on users_read_raw for this database.", name))
+        let Some(dbh) = self.dbs.get(&name)? else { return Err(ApiError::from(Denied::not_found("db.not_found", format!("There is no database {} that you may use.", name)))) };
+        // Whatever the person holds, an agent reads encrypted fields masked, and no program of an agent's reaches the operating system.
+        let principal = self.sys.principal(&ident.user, &name, ident.token.as_ref(), ident.elevated()).map(|p| if ctx.mcp { p.for_agent() } else { p });
+        let subject = Subject::request(request_door(ctx.mcp), &ident.user, ident.token.as_ref(), ident.elevated()).with_principal(principal.as_ref());
+        let facts = facts::Facts::with_db(self, dbh.clone());
+        let object = Object::db(&name);
+        // the role first; a file route then asks the file's existence and the file's rights
+        let mut result = match need {
+            Need::Role(Level::User) => decide(&subject, Privilege::DbUse, &object, &facts),
+            Need::Role(Level::Developer) => decide(&subject, Privilege::DbDevelop, &object, &facts),
+            Need::RawRead => decide(&subject, Privilege::DbRawRead, &object, &facts),
+            Need::Promote => decide(&subject, Privilege::DbPromote, &object, &facts),
+            Need::File(r) => decide(&subject, if r == auth::Right::Read { Privilege::DbRawRead } else { Privilege::DbDevelop }, &object, &facts),
         };
-        match need {
-            Need::Role(min) => {
-                if p.level < min {
-                    return Err(ApiError::forbidden(format!("This needs the {} role in {}.", min.name(), name)));
-                }
-            }
-            Need::RawRead => {
-                if p.level < Level::Developer && !p.raw_read {
-                    return Err(raw_off());
-                }
-            }
-            Need::File(r) => {
-                if p.level < Level::Developer && !(r == auth::Right::Read && p.raw_read) {
-                    return if r == auth::Right::Read { Err(raw_off()) } else { Err(ApiError::forbidden(format!("This needs the developer role in {}.", name))) };
-                }
-                let fname = ctx.param("file").to_string();
-                let Some(file) = dbh.file(&fname)? else {
-                    return Err(ApiError::new(404, "file.not_found", format!("There is no file {} in {}.", fname, name)));
-                };
-                // a PUT that creates (If-None-Match: *) needs the create right, one that replaces the update right
-                let r = if r == auth::Right::Update && ctx.req.method == "PUT" && ctx.req.header("if-none-match").is_some_and(|v| v.trim() == "*") { auth::Right::Create } else { r };
-                if !p.rights_for(&fname).has(r) {
-                    return Err(ApiError::denied("grant", format!("You may not {} the file {}. An administrator may give you that right.", r.name(), fname)));
-                }
-                ctx.file = Some(file);
-            }
+        if let (Ok(()), Need::File(r)) = (&result, need) {
+            let fname = ctx.param("file").to_string();
+            // a PUT that creates (If-None-Match: *) needs the create right, one that replaces the update right
+            let r = if r == auth::Right::Update && ctx.req.method == "PUT" && ctx.req.header("if-none-match").is_some_and(|v| v.trim() == "*") { auth::Right::Create } else { r };
+            result = decide(&subject, file_privilege(r), &Object::db(&name).file(&fname).exists(), &facts);
         }
-        ctx.p = Some(p);
-        ctx.db = Some(dbh);
+        // who and where are known from here on, even when a check refuses (a refused write is noted in the database's audit trail)
+        if let Some(p) = &principal {
+            ctx.p = Some(p.clone());
+            ctx.db = Some(dbh);
+        }
+        result?;
+        ctx.file = facts.take_file();
         Ok(())
+    }
+}
+
+/// The door a request came through: the agent door for what the MCP server asks on a person's behalf, the API for the rest.
+fn request_door(mcp: bool) -> auth::authz::Door {
+    if mcp {
+        auth::authz::Door::Mcp
+    } else {
+        auth::authz::Door::Api
+    }
+}
+
+/// The privilege of a file right.
+fn file_privilege(r: auth::Right) -> Privilege {
+    match r {
+        auth::Right::Read => Privilege::FileRead,
+        auth::Right::Create => Privilege::FileCreate,
+        auth::Right::Update => Privilege::FileUpdate,
+        auth::Right::Delete => Privilege::FileDelete,
+        auth::Right::Run => Privilege::FileRun,
     }
 }
 

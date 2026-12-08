@@ -455,7 +455,7 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
     });
     // the count of reads refused past the cap is written when the run ends, whichever way it ends (A4)
     let _end = EndAudit(refusals.clone());
-    let trust = Arc::new(DbTrust { approvals, os_grant: req.principal.os, allow_os: req.allow_os, env: req.env.clone(), denied: denied.clone(), refusals: refusals.clone() });
+    let trust = Arc::new(DbTrust { approvals, os_grant: req.principal.temp_os_grant(), allow_os: req.allow_os, env: req.env.clone(), denied: denied.clone(), refusals: refusals.clone() });
     let cfg = Config {
         limits: req.limits.clone(),
         clock: basic_vm::Clock { unix_seconds: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0), utc_offset_seconds: req.utc_offset },

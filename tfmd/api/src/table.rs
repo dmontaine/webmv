@@ -32,7 +32,8 @@ use crate::queries::{query_error, ApiHost};
 use crate::records::valid_id;
 use crate::Ctx;
 use auth::jx::{self, Get};
-use auth::Level;
+use crate::facts::ask;
+use auth::authz::{Door, Object, Privilege};
 use http::Response;
 use journal::audit::{self, Action, Entry, Outcome};
 use query::{Input, Params, RunCtx};
@@ -41,6 +42,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::Reader;
 use text::json::{self, Json};
+
+/// `db.develop` for the person of an app's request.
+fn develops(a: &AppCtx) -> bool {
+    ask(Door::App, &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).is_ok()
+}
 
 /// How long a held result lives after its last use.
 pub const HELD_TTL: Duration = Duration::from_secs(limits::HELD_TABLE_SECS);
@@ -148,7 +154,7 @@ impl Drop for Held {
 
 fn owner_of(ctx: &Ctx, a: &AppCtx) -> ApiResult<String> {
     let ident = ctx.ident()?;
-    Ok(format!("{}\u{0}{:p}", a.p.user, Arc::as_ptr(&ident.session)))
+    Ok(format!("{}\u{0}{:p}", a.p.user(), Arc::as_ptr(&ident.session)))
 }
 
 // ---- errors -----------------------------------------------------------------------------------------
@@ -476,7 +482,7 @@ fn list_tree(ff: &FF, conds: Vec<Json>, sort: Option<Json>, limit: Option<usize>
 fn run_tree(a: &AppCtx, ctx: &Ctx, tree: &Json, params: &Params) -> ApiResult<query::ResultSet> {
     let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone() };
     let snap = a.dbh.db.store().snapshot()?;
-    let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, &a.p.user, Input::Tree(tree), params, &mut RunCtx::default()).map_err(query_error)?;
+    let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, a.p.user(), Input::Tree(tree), params, &mut RunCtx::default()).map_err(query_error)?;
     Ok(out.result)
 }
 
@@ -766,7 +772,7 @@ pub fn query(ctx: &mut Ctx) -> ApiResult<Response> {
     let digest = src.digest(&a, &ff);
     let owner = owner_of(ctx, &a)?;
     let key = app_key(&a.dbh)?;
-    let user = a.p.user.clone();
+    let user = a.p.user().to_string();
     let mut params = session_params(&a);
     let conds = src.conds(&a, &ff, &mut params)?;
     let prev = match b.str("direction") {
@@ -951,7 +957,7 @@ pub fn query(ctx: &mut Ctx) -> ApiResult<Response> {
     // ---- totals and break rows
     let totals_req = totals_of(&a, &ff, &b)?;
     let min = ctx.api.sys.table_min_count();
-    let privileged = a.p.level >= Level::Developer;
+    let privileged = develops(&a);
     let totals = if totals_req.is_empty() { Json::Null } else { totals_json(&a, ctx, &ff, &conds, &params, &totals_req, min, privileged)? };
     let breaks = match b.str("break") {
         None => Json::Null,
@@ -1281,7 +1287,7 @@ fn layout_of(a: &AppCtx, ff: &FF, b: &Json) -> ApiResult<Json> {
 pub fn get_layout(ctx: &mut Ctx) -> ApiResult<Response> {
     let a = open_app(ctx, ctx.param("app"))?;
     let (ff, _) = open_form(&a, ctx.param("form"))?;
-    let stored = a.dbh.db.store().get(store::ks::APP_VIEWS, &pref_key("layout", &a.app, &ff.name, "person", &a.p.user, ""))?;
+    let stored = a.dbh.db.store().get(store::ks::APP_VIEWS, &pref_key("layout", &a.app, &ff.name, "person", a.p.user(), ""))?;
     let layout = stored.and_then(|v| json::parse(&String::from_utf8_lossy(&v)).ok()).unwrap_or(Json::Null);
     Ok(Response::new(200).json(jx::obj(vec![("layout", layout)]).to_text()))
 }
@@ -1295,14 +1301,14 @@ pub fn put_layout(ctx: &mut Ctx) -> ApiResult<Response> {
     if text.len() > MAX_STORED {
         return Err(ApiError::new(422, "table.layout_invalid", "The layout is too large. Keep fewer columns."));
     }
-    commit_pref(&a, ctx, &pref_key("layout", &a.app, &ff.name, "person", &a.p.user, ""), Some(&text), None)?;
+    commit_pref(&a, ctx, &pref_key("layout", &a.app, &ff.name, "person", a.p.user(), ""), Some(&text), None)?;
     Ok(Response::new(200).json(jx::obj(vec![("layout", layout)]).to_text()))
 }
 
 pub fn delete_layout(ctx: &mut Ctx) -> ApiResult<Response> {
     let a = open_app(ctx, ctx.param("app"))?;
     let (ff, _) = open_form(&a, ctx.param("form"))?;
-    commit_pref(&a, ctx, &pref_key("layout", &a.app, &ff.name, "person", &a.p.user, ""), None, None)?;
+    commit_pref(&a, ctx, &pref_key("layout", &a.app, &ff.name, "person", a.p.user(), ""), None, None)?;
     Ok(Response::new(204))
 }
 
@@ -1333,10 +1339,10 @@ pub fn list_views(ctx: &mut Ctx) -> ApiResult<Response> {
     let a = open_app(ctx, ctx.param("app"))?;
     let (ff, _) = open_form(&a, ctx.param("form"))?;
     let mut views = views_under(&a, &ff, "app", "")?;
-    views.extend(views_under(&a, &ff, "person", &a.p.user)?);
+    views.extend(views_under(&a, &ff, "person", a.p.user())?);
     let req = paging::page_req(ctx)?;
     let (items, next) = paging::slice(&req, views)?;
-    Ok(paging::respond_with(ctx, items, next, vec![("can_save_for_app", jx::b(a.p.level >= Level::Developer))]))
+    Ok(paging::respond_with(ctx, items, next, vec![("can_save_for_app", jx::b(develops(&a)))]))
 }
 
 pub fn put_view(ctx: &mut Ctx) -> ApiResult<Response> {
@@ -1353,8 +1359,8 @@ pub fn put_view(ctx: &mut Ctx) -> ApiResult<Response> {
         Some("app") => true,
         Some(_) => return Err(ApiError::bad("The scope must be person or app. Send one of them.")),
     };
-    if app_scope && a.p.level < Level::Developer {
-        return Err(ApiError::denied("role", "Only a developer saves a view for everyone who uses the app. Save it as your own view instead."));
+    if app_scope {
+        ask(Door::App, &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).map_err(|d| ApiError::from(d.says("Only a developer saves a view for everyone who uses the app. Save it as your own view instead.")))?;
     }
     // the same checks as a query: a hidden, masked or encrypted field cannot be saved into a view either
     let src = parse_source(&a, &ff, &b)?;
@@ -1372,7 +1378,7 @@ pub fn put_view(ctx: &mut Ctx) -> ApiResult<Response> {
     if text.len() > MAX_STORED {
         return Err(ApiError::new(422, "table.view_invalid", "The view is too large. Save fewer filters or columns."));
     }
-    let (scope, who) = if app_scope { ("app", "") } else { ("person", a.p.user.as_str()) };
+    let (scope, who) = if app_scope { ("app", "") } else { ("person", a.p.user()) };
     let key = pref_key("view", &a.app, &ff.name, scope, who, &name);
     if a.dbh.db.store().get(store::ks::APP_VIEWS, &key)?.is_none() && views_under(&a, &ff, scope, who)?.len() >= MAX_SAVED {
         return Err(ApiError::new(422, "table.view_invalid", format!("A person keeps at most {} saved views. Remove one first.", MAX_SAVED)));
@@ -1392,10 +1398,10 @@ pub fn delete_view(ctx: &mut Ctx) -> ApiResult<Response> {
     let (ff, _) = open_form(&a, ctx.param("form"))?;
     let name = view_name(ctx.param("view"))?.to_string();
     let app_scope = ctx.req.query_param("scope").as_deref() == Some("app");
-    if app_scope && a.p.level < Level::Developer {
-        return Err(ApiError::denied("role", "Only a developer removes a view saved for everyone who uses the app."));
+    if app_scope {
+        ask(Door::App, &a.p, Privilege::DbDevelop, &Object::db(&a.dbh.name)).map_err(|d| ApiError::from(d.says("Only a developer removes a view saved for everyone who uses the app.")))?;
     }
-    let (scope, who) = if app_scope { ("app", "") } else { ("person", a.p.user.as_str()) };
+    let (scope, who) = if app_scope { ("app", "") } else { ("person", a.p.user()) };
     let key = pref_key("view", &a.app, &ff.name, scope, who, &name);
     if a.dbh.db.store().get(store::ks::APP_VIEWS, &key)?.is_none() {
         return Err(ApiError::new(404, "table.view_not_found", "There is no such saved view. List the views first."));

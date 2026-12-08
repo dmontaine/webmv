@@ -13,7 +13,7 @@ use crate::paging;
 use crate::recshape::{Lens, Shown};
 use crate::Ctx;
 use auth::jx::{self, Get};
-use auth::{Level, Principal, Right};
+use auth::{Principal, Right};
 use http::Response;
 use journal::audit::{self, Action, Entry, Outcome};
 use locks::{LockManager, Mode, Target};
@@ -430,9 +430,7 @@ pub(crate) fn locked<R>(s: &mut txn::Session, lm: &LockManager, file: u32, id: &
 /// and only on a file that has no described fields.
 fn check_write_form(lens: &Lens, raw: bool) -> ApiResult<()> {
     if raw {
-        if lens.p.level < Level::Developer {
-            return Err(ApiError::forbidden("Writing the raw form is a developer's. Write the fields by name."));
-        }
+        crate::facts::ask(auth::authz::Door::Api, lens.p, auth::authz::Privilege::DbDevelop, &auth::authz::Object::db(&lens.dbh.name)).map_err(|d| ApiError::from(d.says("Writing the raw form is a developer's. Write the fields by name.")))?;
         if lens.described() {
             return Err(ApiError::bad("This file has described fields. Write them by name, without ?view=raw."));
         }

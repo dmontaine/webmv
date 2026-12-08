@@ -120,6 +120,25 @@ impl ApiError {
     }
 }
 
+/// What a refusal of `auth::authz::decide` says, as the problem document: its status, `code`, `reason`, the switch of a closed gate
+/// and the headers - the members in the order `ApiError::denied` and `ApiError::gate` always gave them.
+impl From<auth::authz::Denied> for ApiError {
+    fn from(d: auth::authz::Denied) -> ApiError {
+        // (the code is `decide`'s own: the registry test reads the codes of `auth/src/authz.rs` as it does these sources)
+        let mut e = ApiError { status: d.status, code: std::borrow::Cow::Borrowed(d.code), detail: d.detail, headers: Vec::new(), extra: Vec::new() };
+        if let Some(r) = d.reason {
+            e = e.with("reason", jx::s(r));
+        }
+        if let Some(g) = d.gate.filter(|_| d.reason == Some("gate")) {
+            e = e.with("gate", jx::s(g));
+        }
+        for (k, v) in &d.headers {
+            e = e.header(k, v);
+        }
+        e
+    }
+}
+
 /// Refuses a body that carries a member renamed in V1 (`old`), naming the new name: an old member is never silently ignored.
 pub(crate) fn refuse_old_members(body: &Json, table: &[(&str, &str)]) -> Result<(), ApiError> {
     for (old, new) in table {
@@ -130,12 +149,6 @@ pub(crate) fn refuse_old_members(body: &Json, table: &[(&str, &str)]) -> Result<
         }
     }
     Ok(())
-}
-
-/// The 403 of a closed token gate (`auth::TokenRefusal`): `permission.denied`, `reason: gate`, and the switch that is off.
-pub fn gate_error(r: auth::TokenRefusal) -> ApiError {
-    let switch = if r.code == "token.api_disabled" { "api_enabled" } else { "api" };
-    ApiError::gate(switch, r.detail)
 }
 
 /// True for the internal error of a request that was in flight when the files under it were swapped (a rekey's phase 1, a restore's swap):

@@ -272,15 +272,15 @@ pub(crate) fn device_page(api: &Api, req: &Request, req_id: &str, addr: &str) ->
     let mut gates: Vec<(String, &'static str, String)> = Vec::new();
     for d in &dbs {
         match gate_block(api, &user, &client, d, &audience) {
-            None => open.push(d.clone()),
-            Some((g, why)) => gates.push((d.clone(), g, why)),
+            Ok(_) => open.push(d.clone()),
+            Err((g, why)) => gates.push((d.clone(), g, why)),
         }
     }
     let code_plain = drec.str("user_code").unwrap_or("").to_string();
     let hash = confirm_hash(api, &session.csrf, &user.name, &code_plain);
     if get(&form, "decision").is_none() {
         // the first answer: show who asked, and ask for the confirmation
-        let best = open.iter().filter_map(|d| api.sys.level_in(&user, d)).max().unwrap_or(Level::User);
+        let best = open.iter().filter_map(|d| api.sys.level_in(&user, d)).max();
         let offered_now = offered(best, &asked);
         let stale = offered_now.iter().any(|s| s != "read") && !open.is_empty() && crate::oauth_flow::is_stale(api, &session, now);
         let mut b = format!("<p class=\"who\">Signed in as <strong>{}</strong></p>", esc(&user.name));
@@ -357,11 +357,11 @@ pub(crate) fn device_page(api: &Api, req: &Request, req_id: &str, addr: &str) ->
                     _ => return page(403, "Refused", "<div class=\"err\"><p>Pick one of the databases the device may use.</p></div>"),
                 },
             };
-            if let Some((gate, why)) = gate_block(api, &user, &client, &db, &audience) {
-                return page(403, "Refused", &format!("<div class=\"err\"><p>A gate is closed ({}): {}</p></div><p>Nothing was given to the device.</p>", esc(gate), esc(&why)));
-            }
-            let level = api.sys.level_in(&user, &db).unwrap_or(Level::User);
-            let allowed = offered(level, &asked);
+            let level = match gate_block(api, &user, &client, &db, &audience) {
+                Ok(level) => level,
+                Err((gate, why)) => return page(403, "Refused", &format!("<div class=\"err\"><p>A gate is closed ({}): {}</p></div><p>Nothing was given to the device.</p>", esc(gate), esc(&why))),
+            };
+            let allowed = offered(Some(level), &asked);
             let mut chosen: Vec<String> = Vec::new();
             for (k, v) in &form {
                 if k == "scope" && allowed.contains(v) && !chosen.contains(v) {
@@ -505,10 +505,10 @@ pub(crate) fn grant_device(api: &Api, req_id: &str, addr: &str, client: &Client,
     if matches!(user.state, auth::State::Locked | auth::State::Removed) {
         return json_error(api, 400, "access_denied", "The person's account is locked or removed.");
     }
-    if let Some((gate, why)) = gate_block(api, &user, client, &db, &audience) {
-        return json_error(api, 400, "access_denied", &format!("The gate {} is closed: {}", gate, why));
-    }
-    let level = sys.level_in(&user, &db).unwrap_or(Level::User);
+    let level = match gate_block(api, &user, client, &db, &audience) {
+        Ok(level) => level,
+        Err((gate, why)) => return json_error(api, 400, "access_denied", &format!("The gate {} is closed: {}", gate, why)),
+    };
     let scopes: Vec<String> = json_list(&d, "scopes").into_iter().filter(|s| client.device_scopes.iter().any(|c| c == s) && s != "deploy").collect();
     let scopes = auth::normalise_scopes(&scopes).unwrap_or_else(|_| vec!["read".to_string()]);
     // a device's sign-in lasts seven days at most

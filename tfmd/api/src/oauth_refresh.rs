@@ -108,10 +108,10 @@ pub(crate) fn grant_refresh(api: &Api, req_id: &str, addr: &str, client: &Client
     if matches!(user.state, auth::State::Locked | auth::State::Removed) {
         return json_error(api, 400, "access_denied", "The person's account is locked or removed.");
     }
-    if let Some((gate, why)) = crate::oauth_flow::gate_block(api, &user, client, &a.db, &a.audience) {
-        return json_error(api, 400, "access_denied", &format!("The gate {} is closed: {}", gate, why));
-    }
-    let level = sys.level_in(&user, &a.db).unwrap_or(Level::User);
+    let level = match crate::oauth_flow::gate_block(api, &user, client, &a.db, &a.audience) {
+        Ok(level) => level,
+        Err((gate, why)) => return json_error(api, 400, "access_denied", &format!("The gate {} is closed: {}", gate, why)),
+    };
     // a narrower scope is honoured; a wider one, or another resource, is refused
     let scopes = match narrowed(&a, form) {
         Ok(s) => s,

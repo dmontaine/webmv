@@ -136,11 +136,15 @@ pub fn sign_out(ctx: &mut Ctx) -> ApiResult<Response> {
     Ok(Response::new(204).header("Set-Cookie", &clear_cookie()))
 }
 
+/// `session.person`: a handler that is a person's own session's, refused to a token in the words and with the reason it states.
+fn session_only(id: &crate::Ident, reason: &'static str, says: &str) -> ApiResult<()> {
+    let subject = auth::authz::Subject::request(auth::authz::Door::Api, &id.user, id.token.as_ref(), id.elevated());
+    auth::authz::decide(&subject, auth::authz::Privilege::SessionPerson, &auth::authz::Object::db(""), &auth::authz::NoFacts).map_err(|d| ApiError::from(d.because(reason).says(says)))
+}
+
 pub fn second_factor(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
-    if id.cookie_id.is_none() {
-        return Err(ApiError::denied("scope", "A token has no second factor. Sign in as the person to do this."));
-    }
+    session_only(id, "scope", "A token has no second factor. Sign in as the person to do this.")?;
     let (user, s) = (id.user.clone(), id.session.clone());
     let b = ctx.json_body_or_empty()?;
     let code = b.str("code").map(str::to_string);
@@ -217,9 +221,7 @@ pub fn second_factor(ctx: &mut Ctx) -> ApiResult<Response> {
 
 pub fn change_password(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
-    if id.cookie_id.is_none() {
-        return Err(ApiError::denied("scope", "A token cannot change a password. Sign in as the person to do this."));
-    }
+    session_only(id, "scope", "A token cannot change a password. Sign in as the person to do this.")?;
     let (user, s) = (id.user.clone(), id.session.clone());
     let b = ctx.json_body()?;
     let current = req_str(&b, "current")?;
@@ -247,9 +249,7 @@ pub fn change_password(ctx: &mut Ctx) -> ApiResult<Response> {
 /// asks for the sign-in password again; changing an existing one needs admin mode.
 pub fn set_admin_password(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
-    if id.cookie_id.is_none() {
-        return Err(ApiError::denied("scope", "A token has no admin password. Sign in as the person to do this."));
-    }
+    session_only(id, "scope", "A token has no admin password. Sign in as the person to do this.")?;
     let (user, s, elevated) = (id.user.clone(), id.session.clone(), id.elevated_until);
     if !user.admin {
         return Err(ApiError::denied("role", "This needs the admin role."));
@@ -289,9 +289,7 @@ pub fn set_admin_password(ctx: &mut Ctx) -> ApiResult<Response> {
 /// `POST /system/session/elevate`: admin mode, by the admin password and a second-factor code.
 pub fn elevate(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
-    if id.token.is_some() || id.cookie_id.is_none() {
-        return Err(ApiError::denied("scope", "A token cannot enter admin mode: tokens never carry admin rights. Sign in as the person to do this."));
-    }
+    session_only(id, "scope", "A token cannot enter admin mode: tokens never carry admin rights. Sign in as the person to do this.")?;
     let (user, s) = (id.user.clone(), id.session.clone());
     if !user.admin {
         // Before anything is read from the request: someone who does not hold the role has no admin mode.
@@ -342,11 +340,9 @@ fn not_acceptable(field: &str, detail: impl Into<String>) -> ApiError {
 
 pub fn create_token(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
-    if id.token.is_some() {
-        // a token never makes a token (a leaked token must not mint itself a longer life): the reason is `role`, as for every route that
-        // needs a person's session
-        return Err(ApiError::denied("role", "A token never makes a token. Sign in as the person and make it in a session."));
-    }
+    // a token never makes a token (a leaked token must not mint itself a longer life): the reason is `role`, as for every route that
+    // needs a person's session
+    session_only(id, "role", "A token never makes a token. Sign in as the person and make it in a session.")?;
     let me = id.user.clone();
     let actor = actor_of(id);
     let b = ctx.json_body()?;
@@ -371,9 +367,7 @@ pub fn create_token(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     // The two API gates: the user's api flag and the database's api_enabled switch.
     if let Some(u) = target_user.as_ref().filter(|u| u.grants.contains_key(db)) {
-        if let Err(r) = ctx.api.sys.token_gate(u, db) {
-            return Err(crate::err::gate_error(r));
-        }
+        auth::authz::decide(&auth::authz::Subject::person(auth::authz::Door::Api, u), auth::authz::Privilege::TokenGate, &auth::authz::Object::db(db), &crate::facts::Facts::new(ctx.api))?;
     }
     // Scopes: `read` unless the person chooses more (design principle 3).  `write` and `call` are retired and refused,
     // naming what replaces them.

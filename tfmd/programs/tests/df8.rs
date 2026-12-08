@@ -64,16 +64,24 @@ fn stored(d: &db::Database, file: &str, id: &str) -> String {
 }
 
 fn dev() -> Principal {
-    Principal { user: "dev".into(), level: Level::Developer, files: BTreeMap::new(), decrypt: BTreeMap::new(), token: None, ai: false, os: false, elevated: false, raw_read: false }
+    Principal::for_test("dev", Level::Developer, BTreeMap::new(), BTreeMap::new())
 }
 
 /// A developer whose grant names only these files (every other file gives no rights at all).
 fn dev_with(files: &[&str]) -> Principal {
-    let mut p = dev();
-    for f in files {
-        p.files.insert(f.to_string(), Rights::ALL);
+    narrowed(files, &[])
+}
+
+/// A developer whose grant names these files with all rights, and these with the rights given.
+fn narrowed(all: &[&str], some: &[(&str, Rights)]) -> Principal {
+    let mut files = BTreeMap::new();
+    for f in all {
+        files.insert(f.to_string(), Rights::ALL);
     }
-    p
+    for (f, r) in some {
+        files.insert(f.to_string(), *r);
+    }
+    Principal::for_test("dev", Level::Developer, files, BTreeMap::new())
 }
 
 fn deploy(t: &T, reg: &Registry, bundle: &[(&str, &str)]) {
@@ -296,8 +304,7 @@ fn a_refusal_names_the_record_the_statement_asked_for_and_is_empty_only_where_no
             ("del2", "delete customers, 'Q1'\n"),
         ],
     );
-    let mut ro = dev_with(&["ORDERS"]);
-    ro.files.insert("CUSTOMERS".into(), Rights::of(&[Right::Read]));
+    let ro = narrowed(&["ORDERS"], &[("CUSTOMERS", Rights::of(&[Right::Read]))]);
     // a read refused at a grant gap names the record - in a call and in a job
     for why in ["call", "job j1"] {
         let from = t.db.journals().audit.count();
@@ -435,8 +442,7 @@ fn a_refused_write_names_its_access_and_the_true_code() {
     let reg = Registry::new(t.db.catalog().scope);
     deploy(&t, &reg, &[("wr2", "write 'z' to customers, 'C9'\n")]);
     let from = t.db.journals().audit.count();
-    let mut p = dev_with(&["ORDERS"]);
-    p.files.insert("CUSTOMERS".into(), Rights::of(&[Right::Read]));
+    let p = narrowed(&["ORDERS"], &[("CUSTOMERS", Rights::of(&[Right::Read]))]);
     let r = run_call(&t, &reg, "wr2", &p, "call", Vec::new());
     assert_eq!(code_of(&r), "sys.permission.denied");
     let got = refused(&t.db, from, "write.refused");

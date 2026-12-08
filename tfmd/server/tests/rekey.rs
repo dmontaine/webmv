@@ -191,7 +191,7 @@ fn a_read_that_began_in_phase_two_and_ran_past_its_end_is_served_and_a_value_sti
     let file = dbh.file("pat").unwrap().unwrap();
     let mut decrypt = std::collections::BTreeMap::new();
     decrypt.insert("pat".to_string(), vec![2u32]);
-    let clinician = auth::Principal { user: "clin".into(), level: Level::Developer, files: Default::default(), decrypt, token: None, ai: false, os: false, elevated: false, raw_read: false };
+    let clinician = auth::Principal::for_test("clin", Level::Developer, Default::default(), decrypt);
     let _ = record::enc::take_retired();
     let (shown, masked, clear) = dbh.present(&clinician, &file, b"p1", &in_the_snapshot);
     assert_eq!((masked, clear), (Vec::<u32>::new(), vec![2]), "the value of the snapshot opens with the kept root it was sealed under");

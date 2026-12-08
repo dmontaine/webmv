@@ -196,17 +196,17 @@ impl DbHandle {
 
     /// True when the caller may read this field in clear: granted, or an elevated admin's break glass.
     pub fn may_decrypt(&self, p: &Principal, file: &str, field: u32) -> bool {
-        if p.can_decrypt(file, field) {
-            return true;
-        }
-        // Break glass is an admin's, and only while the session is in admin mode.
-        if !p.elevated {
-            return false;
-        }
+        // (`field.decrypt`: granted; else, in admin mode, a live break-glass entry - asked only on a miss)
+        let subject = auth::authz::Subject::of_principal(auth::authz::Door::Api, p);
+        auth::authz::decide(&subject, auth::authz::Privilege::FieldDecrypt, &auth::authz::Object::db(&self.name).file(file).field(field), &crate::facts::GlassFacts(self)).is_ok()
+    }
+
+    /// A live break-glass entry of this person for this field (the fact `field.decrypt` asks, only for a person in admin mode).
+    pub(crate) fn live_glass(&self, user: &str, file: &str, field: u32) -> bool {
         let now = Instant::now();
         let mut g = self.glass.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|x| x.until > now);
-        g.iter().any(|x| x.user == p.user && x.file == file && x.field == field)
+        g.iter().any(|x| x.user == user && x.file == file && x.field == field)
     }
 
     /// The stored bytes of a record as the caller may see them: encrypted fields in clear for
@@ -315,7 +315,11 @@ impl DbHandle {
                 }
             } else if !self.may_decrypt(p, &file.name, f) {
                 if !new_field.is_empty() || old_field.is_some() {
-                    return Err(ApiError::denied("field", "Changing an encrypted field needs the right to decrypt it. Ask an administrator for that grant.").with("field", auth::jx::s(&crate::recshape::name_at(self, &file.name, f))));
+                    // (`field.write_encrypted`: a field masked for this caller is not changed by them)
+                    let subject = auth::authz::Subject::of_principal(auth::authz::Door::Api, p);
+                    if let Err(d) = auth::authz::decide(&subject, auth::authz::Privilege::FieldWriteEncrypted, &auth::authz::Object::db(&self.name).masked(true), &auth::authz::NoFacts) {
+                        return Err(ApiError::from(d).with("field", auth::jx::s(&crate::recshape::name_at(self, &file.name, f))));
+                    }
                 }
             } else if !new_field.is_empty() {
                 data = record::enc::encrypt_field_ring(&self.field_ring(file, f), self.bound(file, f), id, f as usize, &data).map_err(ApiError::internal)?;

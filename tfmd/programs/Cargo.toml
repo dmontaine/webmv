@@ -24,5 +24,6 @@ text = { path = "../text" }
 oslayer = { path = "../oslayer" }
 
 [dev-dependencies]
+auth = { path = "../auth", features = ["test-support"] }
 # DF-8: a test holds a record lock to pause a run while a catalog change is made
 locks = { path = "../locks" }

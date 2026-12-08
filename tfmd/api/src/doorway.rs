@@ -64,7 +64,7 @@ pub fn whoami(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let role = match (&principal, &id.token) {
         (_, Some(t)) => jx::s(t.role.name()),
-        (Some(p), None) => jx::s(p.level.name()),
+        (Some(p), None) => jx::s(p.role_name()),
         (None, None) if id.user.admin => jx::s("admin"),
         _ => Json::Null,
     };
@@ -75,8 +75,9 @@ pub fn whoami(ctx: &mut Ctx) -> ApiResult<Response> {
     };
     // rights: what the role may do in the database, narrowed to the token's scopes
     let rights: Vec<&str> = match &principal {
-        Some(p) => {
-            let all = auth::Rights::of_level(p.level).names();
+        Some(_) => {
+            // (both roles have every right before the grant narrows it: said as `Rights::ALL`)
+            let all = auth::Rights::ALL.names();
             all.into_iter().filter(|r| id.token.is_none() || scopes.iter().any(|s| s == r)).collect()
         }
         None => Vec::new(),

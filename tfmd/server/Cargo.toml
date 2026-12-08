@@ -25,7 +25,8 @@ journal = { path = "../journal" }
 catalog = { path = "../catalog" }
 
 [dev-dependencies]
-api = { path = "../api", features = ["test-hooks"] }
+auth = { path = "../auth", features = ["test-support"] }
+api ={ path = "../api", features = ["test-hooks"] }
 journal = { path = "../journal" }
 txn = { path = "../txn" }
 record = { path = "../record" }

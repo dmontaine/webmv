@@ -30,7 +30,8 @@ fn bulk_table_apps_and_the_report_runner_run_with_a_default_context() {
 #[test]
 fn only_the_query_route_opens_may_make_list_and_never_for_mcp_or_a_token_without_create() {
     let q = src("src/queries.rs");
-    assert!(q.contains("run_ctx.may_make_list = !ctx.mcp && ctx.require_scope(\"create\").is_ok();"));
+    // (authz-0a: "never MCP" is `agent.write` asked of `decide`, no longer a read of `ctx.mcp`; the rule is the same)
+    assert!(q.contains("run_ctx.may_make_list = agent_never_writes(ctx, p, \"\").is_ok() && ctx.require_scope(\"create\").is_ok();"));
     // a saved query (`run_saved`) passes false: the engine refuses TO in it
     assert!(q.contains("Input::Tree(&tree), params, false)"));
 }

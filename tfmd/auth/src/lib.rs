@@ -6,6 +6,7 @@
 //! design section 2). Sessions (cookies) live in the `api` crate, which owns what a session holds.
 
 pub mod ai;
+pub mod authz;
 pub mod backups;
 pub mod drills;
 pub mod instrestore;

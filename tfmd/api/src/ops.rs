@@ -79,6 +79,14 @@ fn owners(ctx: &Ctx, db: &str) -> Vec<Owner> {
     owners
 }
 
+/// `ops.all`: every lock of the database (to see, or to release) is an admin's, in admin mode.
+fn ops_all(ctx: &Ctx) -> ApiResult<()> {
+    let i = ctx.ident()?;
+    let subject = auth::authz::Subject::request(auth::authz::Door::Api, &i.user, i.token.as_ref(), i.elevated());
+    auth::authz::decide(&subject, auth::authz::Privilege::OpsAll, &auth::authz::Object::db(ctx.param("db")), &auth::authz::NoFacts)?;
+    Ok(())
+}
+
 pub fn list_locks(ctx: &mut Ctx) -> ApiResult<Response> {
     let dbh = ctx.dbh()?.clone();
     let all = match ctx.req.query_param("all").as_deref() {
@@ -86,8 +94,8 @@ pub fn list_locks(ctx: &mut Ctx) -> ApiResult<Response> {
         Some("true") => true,
         Some(_) => return Err(ApiError::bad("The all parameter is true or false.")),
     };
-    if all && !ctx.ident()?.elevated() {
-        return Err(ApiError::denied("admin_mode", "Every lock of the database is an admin's to see, in admin mode. Enter admin mode first."));
+    if all {
+        ops_all(ctx)?;
     }
     let owners = owners(ctx, &dbh.name);
     let mine = ctx.ident()?.session.txns.try_lock().ok().and_then(|m| m.get(&dbh.name).map(|t| t.id() as u64));
@@ -123,10 +131,7 @@ pub fn release_lock(ctx: &mut Ctx) -> ApiResult<Response> {
     if crate::files::release_own_lock(ctx, n)? {
         return Ok(Response::new(204));
     }
-    let ident = ctx.ident()?;
-    if !(ident.user.admin && ident.elevated() && ident.token.is_none()) {
-        return Err(not_found());
-    }
+    ops_all(ctx).map_err(|_| not_found())?;
     // another person's lock: found by its number in the sessions that hold locks in this database
     let mut found: Option<(Target, std::sync::Arc<crate::ApiSession>, String)> = None;
     for (pid, s) in ctx.api.sessions.list() {

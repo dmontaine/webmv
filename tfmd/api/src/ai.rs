@@ -17,7 +17,9 @@ use crate::users::actor_of;
 use crate::{Api, Ctx, DbHandle};
 use auth::ai::{self, AiError, KeyChange, Limits, Provider, ProviderInput};
 use auth::jx::{self, Get};
-use auth::{Level, Principal, Right};
+use crate::facts::ask as guard;
+use auth::authz::{Door, Object, Privilege};
+use auth::{Principal, Right};
 use http::Response;
 use std::time::Duration;
 use text::json::{self, Json};
@@ -269,7 +271,7 @@ fn reasons(api: &Api, db: &str, p: &Principal, sensitive: bool) -> (Vec<(&'stati
     if !d.enabled {
         out.push(("ai.db_off", format!("The helper is off in {}. An administrator turns it on and names its provider.", db)));
     }
-    if !p.ai {
+    if guard(Door::Api, p, Privilege::AiPerson, &Object::db(db)).is_err() {
         out.push(("ai.person_off", "The ai flag is off for you. Ask an administrator to turn it on.".to_string()));
     }
     let provider = d.provider.as_deref().and_then(|n| api.sys.ai_provider(n));
@@ -293,9 +295,9 @@ pub fn status(ctx: &mut Ctx) -> ApiResult<Response> {
     let sens = db_sensitive(&dbh)?;
     let (rs, provider) = reasons(ctx.api, &dbh.name, &p, sens);
     let l = ctx.api.sys.ai_limits();
-    let used = ctx.api.sys.ai_usage(&p.user);
-    let data = p.level >= Level::Developer || p.raw_read;
-    let dev = p.level >= Level::Developer;
+    let used = ctx.api.sys.ai_usage(p.user());
+    let data = guard(Door::Api, &p, Privilege::AiData, &Object::db(&dbh.name)).is_ok();
+    let dev = guard(Door::Api, &p, Privilege::AiDev, &Object::db(&dbh.name)).is_ok();
     let mut rs_json: Vec<Json> = rs.iter().map(|(c, t)| jx::obj(vec![("code", jx::s(c)), ("text", jx::s(t))])).collect();
     if rs.is_empty() && used >= l.tokens_per_day {
         rs_json.push(jx::obj(vec![("code", jx::s("ai.limit")), ("limit", jx::s("tokens_per_day")), ("text", jx::s(&format!("You have used today's {} tokens. They count again tomorrow (UTC), or an administrator raises the limit.", l.tokens_per_day)))]));
@@ -340,7 +342,7 @@ fn gate(ctx: &Ctx, feature: &str) -> ApiResult<Gate> {
         return Err(refuse(code, text));
     }
     let provider = provider.ok_or_else(|| refuse("ai.no_provider", "The helper has no provider. An administrator chooses one.".into()))?;
-    let used = sys.ai_usage(&p.user);
+    let used = sys.ai_usage(p.user());
     if used >= l.tokens_per_day {
         let e = limit_error("tokens_per_day", format!("You have used today's {} tokens. They count again tomorrow (UTC), or an administrator raises the limit.", l.tokens_per_day));
         let _ = sys.ai_audit_request(&p.actor(), &ctx.client, &dbh.name, &provider.name, feature, 0, 0, 0, 0, "ai.limit_tokens_per_day", false);
@@ -371,7 +373,7 @@ struct Op<'a> {
 
 impl<'a> Op<'a> {
     fn new(api: &'a Api, p: &Principal, client: &str, db: &str, g: Gate, feature: &'static str) -> Op<'a> {
-        Op { api, used: api.sys.ai_usage(&p.user), g, user: p.user.clone(), actor: p.actor(), client: client.to_string(), db: db.to_string(), feature, req_bytes: 0, reply_bytes: 0, tokens: 0, calls: 0 }
+        Op { api, used: api.sys.ai_usage(p.user()), g, user: p.user().to_string(), actor: p.actor(), client: client.to_string(), db: db.to_string(), feature, req_bytes: 0, reply_bytes: 0, tokens: 0, calls: 0 }
     }
 
     fn standing(&self) -> Vec<String> {
@@ -583,7 +585,7 @@ fn validate_tree(ctx: &Ctx, tree: &Json) -> Result<(Json, String), String> {
     let q = query::Engine::parse(&input, &st).map_err(|e| format!("{}: {}", e.code, e.message))?;
     let snap = dbh.db.store().snapshot().map_err(|e| e.to_string())?;
     let host = crate::queries::ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone() };
-    dbh.engine.explain(&snap.as_ref(), &st, &host, &p.user, input, &query::Params::new(), &query::RunCtx::default()).map_err(|e| format!("{}: {}{}", e.code, e.message, if e.suggestions.is_empty() { String::new() } else { format!(" (did you mean {}?)", e.suggestions.join(" or ")) }))?;
+    dbh.engine.explain(&snap.as_ref(), &st, &host, p.user(), input, &query::Params::new(), &query::RunCtx::default()).map_err(|e| format!("{}: {}{}", e.code, e.message, if e.suggestions.is_empty() { String::new() } else { format!(" (did you mean {}?)", e.suggestions.join(" or ")) }))?;
     let tree = q.to_json();
     let sentence = query::render::sentence_of_tree(&tree).map_err(|e| format!("{}: {}", e.code, e.message))?;
     Ok((tree, sentence))

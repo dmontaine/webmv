@@ -1346,7 +1346,7 @@ fn report_work(a: &Args, pre: &dyn Fn(&auth::System, &str) -> Result<(), String>
         Err(e) => return fail("report", &e.to_string()),
     };
     let engine = query::Engine::new();
-    let owner = principal.as_ref().map_or_else(crate::admin::actor, |p| p.user.clone());
+    let owner = principal.as_ref().map_or_else(crate::admin::actor, |p| p.user().to_string());
     let env = report::RunEnv { rd: &snap.as_ref(), st: &st, host: &host, engine: &engine, owner: &owner };
     let doc = match report::run(&env, &rep, saved.as_ref(), &params, &report::RunOpts::default()) {
         Ok(x) => x,

@@ -280,7 +280,7 @@ impl<'a> Lens<'a> {
         // the whole answer is refused, with the reason a direct ref to that file gives
         if let Some(def) = self.def() {
             for f in def.fields.iter().filter(|f| f.computed.is_some()) {
-                if let Some((target, step)) = catalog::computed::first_unreadable(&self.st, &self.file.name, f, &|n| self.p.rights_for(n).has(auth::Right::Read)) {
+                if let Some((target, step)) = catalog::computed::first_unreadable(&self.st, &self.file.name, f, &|n| crate::facts::ask(auth::authz::Door::Api, self.p, auth::authz::Privilege::FileRead, &auth::authz::Object::db(&self.dbh.name).file(n)).is_ok()) {
                     return Err(ApiError::denied("grant", format!("The computed field {} reads the file {} through {}, which you may not read. Ask an administrator for the read right on it.", f.name, target, step)).with("field", jx::s(&f.name)).with("file", jx::s(&target)));
                 }
             }

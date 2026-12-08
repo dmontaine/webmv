@@ -15,8 +15,9 @@ use crate::dbs::DbHandle;
 use crate::err::{ApiError, ApiResult};
 use crate::paging;
 use crate::{Api, Ctx};
+use auth::authz::{decide, Door, NoFacts, Object, Privilege, Subject};
 use auth::jx::{self, Get};
-use auth::{Principal, Right};
+use auth::Principal;
 use http::Response;
 use programs::apitypes;
 use programs::approve;
@@ -99,7 +100,7 @@ pub(crate) fn may_see_message(who: &Principal, st: &catalog::State, message: &st
     for tok in lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|t| !t.is_empty()) {
         if let Ok(Some(m)) = st.file(tok) {
             named += 1;
-            if !who.rights_for(&m.row.name).has(Right::Read) {
+            if decide(&Subject::of_principal(Door::Api, who), Privilege::FileRead, &Object::db("").file(&m.row.name), &NoFacts).is_err() {
                 return false;
             }
         }
@@ -461,7 +462,8 @@ pub fn promote_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
             // (sealing a field, a retype with apply, a read audit turned off): the SAME predicate over each op the promotion would
             // apply, refused before anything is applied, listing each op
             // ONE worked-out list: the gate below judges the very operations the apply loop makes
-            let admin_mode = ctx.principal()?.elevated;
+            // (`catalog.admin_op`: with admin mode, nothing is held back; without it, the list of what needs it is judged below)
+            let admin_mode = decide(&Subject::of_principal(Door::Api, ctx.principal()?), Privilege::CatalogAdminOp, &Object::db(&dbh.name).admin_only(Some(true)), &NoFacts).is_ok();
             let before = dbh.catalog_state()?;
             let who = actor(ctx);
             let mut gate = |ops: &[Json]| -> Result<(), Json> {
@@ -610,7 +612,7 @@ fn basic_check(ctx: &mut Ctx, b: &Json) -> ApiResult<Response> {
     if source.len() > BASIC_CHECK_MAX {
         return Err(ApiError::new(413, "basic.too_large", "The source is too large to check. Check a smaller program.").with("bytes", jx::n(source.len() as u64)).with("limit", jx::n(BASIC_CHECK_MAX as u64)));
     }
-    if !ctx.api.rate.allow(&format!("bcheck:{}", p.user), ctx.api.cfg.basic_check_per_min, Api::now()) {
+    if !ctx.api.rate.allow(&format!("bcheck:{}", p.user()), ctx.api.cfg.basic_check_per_min, Api::now()) {
         return Err(ApiError::new(429, "rate.limited", "There were too many program checks. Wait a moment and try again.").header("Retry-After", "10"));
     }
     let seq = b.get("seq").cloned().unwrap_or(Json::Null);
@@ -924,9 +926,9 @@ fn limits_for(api: &Api, b: &Json) -> ApiResult<basic_vm::Limits> {
 /// message text reaches the person.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_form_handler(ctx: &Ctx, dbh: &DbHandle, p: &Principal, loaded: &Arc<Loaded>, st: &catalog::State, name: &str, heavy: bool, record: &Json, within: Option<&mut txn::Session>) -> ApiResult<Json> {
-    if !p.rights_for_program(name).has(Right::Run) {
-        return Err(ApiError::denied("grant", "You do not have the run right on the form's handler. Ask an administrator for it.").with("program", jx::s(name)));
-    }
+    // (`program.run`, as the form handler's door: the same refusal callProgram gives, in the handler's own words)
+    decide(&Subject::of_principal(Door::FormHandler, p), Privilege::ProgramRun, &Object::db(&dbh.name).program(name), &NoFacts)
+        .map_err(|d| ApiError::from(d.says("You do not have the run right on the form's handler. Ask an administrator for it.")).with("program", jx::s(name)))?;
     let fault = |what: &str, detail: Vec<(&str, Json)>| handler_fault(ctx, dbh, name, what, detail);
     let Some(info) = loaded.infos.get(name).filter(|i| i.api && i.params.len() == 2).cloned() else {
         return Err(fault("the handler is not an API subroutine of this version", vec![]));
@@ -1041,9 +1043,7 @@ pub fn call(ctx: &mut Ctx) -> ApiResult<Response> {
     let name = ctx.param("name").to_ascii_lowercase();
     ctx.require_scope("run")?;
     // The run right is checked first, so a caller without it learns nothing about which programs exist.
-    if !p.rights_for_program(&name).has(Right::Run) {
-        return Err(ApiError::denied("grant", "You do not have the run right on this program. Ask an administrator for it.").with("program", jx::s(&name)));
-    }
+    decide(&Subject::of_principal(Door::Api, &p), Privilege::ProgramRun, &Object::db(&dbh.name).program(&name), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&name)))?;
     let (loaded, st) = loaded_for(ctx, &dbh)?;
     let not_found = || ApiError::new(404, "call.not_found", "There is no such API subroutine in the live deployment.").with("name", jx::s(&name));
     // DF-55 (I7): a held program is in the deployment but does not run: 409, never 404, 200 or 500 - checked before the kind
@@ -1094,7 +1094,7 @@ pub fn call(ctx: &mut Ctx) -> ApiResult<Response> {
         log: log_hook(ctx.api, &dbh.name),
     });
     // The programs that could do more than their caller may (definer rights, `os`) are always on the audit trail.
-    if info.runs_as.is_some() || p.os {
+    if decide(&Subject::of_principal(Door::Api, &p), Privilege::ProgramBeyondCaller, &Object::db(&dbh.name).runs_as(info.runs_as.is_some()), &NoFacts).is_ok() {
         let e = programs_audit(&dbh, &p, ctx, &format!("call {}", info.name), res.is_ok());
         if let Err(m) = e {
             return Err(ApiError::internal(format!("audit: {}", m)));
@@ -1221,7 +1221,10 @@ pub fn db_openapi(ctx: &mut Ctx) -> ApiResult<Response> {
 fn owner_principal(api: &Api, dbh: &DbHandle, owner: &str) -> Option<Principal> {
     let u = api.sys.user(owner).ok().flatten()?;
     // A job never runs in admin mode: it has the developer / user rights of its owner.
-    api.sys.principal(&u, &dbh.name, None, false)
+    let p = api.sys.principal(&u, &dbh.name, None, false)?;
+    // (`job.run_as`: no token, never admin mode - the principal above is made so, and the decision says it)
+    decide(&Subject::of_principal(Door::Job, &p), Privilege::JobRunAs, &Object::db(&dbh.name), &NoFacts).ok()?;
+    Some(p)
 }
 
 fn next_of(st: &catalog::State, s: &Schedule, now: u64) -> Option<u64> {
@@ -1452,7 +1455,7 @@ pub fn create_job(ctx: &mut Ctx) -> ApiResult<Response> {
         id,
         program,
         args: args_of(&b)?.unwrap_or_default(),
-        owner: p.user.clone(),
+        owner: p.user().to_string(),
         next: next_of(&st, &schedule, now),
         schedule,
         time_ms: opt_seconds_ms(&b, "time_seconds")?,
@@ -1493,7 +1496,7 @@ pub fn update_job(ctx: &mut Ctx) -> ApiResult<Response> {
         id,
         program,
         args: args_of(&b)?.unwrap_or_else(|| old.args.clone()),
-        owner: p.user.clone(),
+        owner: p.user().to_string(),
         next: next_of(&st, &schedule, now),
         schedule,
         time_ms: if b.get("time_seconds").is_some() { opt_seconds_ms(&b, "time_seconds")? } else { old.time_ms },
@@ -1560,7 +1563,7 @@ pub fn run_job(ctx: &mut Ctx) -> ApiResult<Response> {
     if dbh.running.is_running(&id) {
         return Err(ApiError::new(409, "job.running", "The job is running now. Wait for it to finish.").with("job", jx::s(&id)));
     }
-    let by = format!("manual by {}", ctx.principal()?.user);
+    let by = format!("manual by {}", ctx.principal()?.user());
     let r = run_job_now(ctx.api, &dbh, &job, &by).map_err(|m| ApiError::new(409, "job.cannot_run", sentence(&m)).with("job", jx::s(&id)))?;
     Ok(Response::new(200).json(r.to_json(true).to_text()))
 }

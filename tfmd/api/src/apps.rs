@@ -16,6 +16,8 @@ use crate::paging;
 use crate::queries::{query_error, ApiHost};
 use crate::records::{locked, record_json, valid_id, with_txn};
 use crate::{progs, Ctx};
+use crate::facts::{ask, Facts};
+use auth::authz::{decide, Door, Object, Privilege, Subject};
 use auth::jx::{self, Get};
 use auth::{Principal, Right};
 use catalog::model::Shape;
@@ -159,11 +161,6 @@ fn not_found() -> ApiError {
     ApiError::new(404, "app.not_found", "There is no such app that you may use. List the apps first.")
 }
 
-/// The apps of this database are withdrawn for maintenance.
-fn paused() -> ApiError {
-    ApiError::new(503, "app.paused", "The apps of this database are withdrawn for maintenance. Try again later.").header("Retry-After", "60")
-}
-
 /// The audience of an app as stored (None: nobody has been chosen).
 pub(crate) fn audience_of(dbh: &DbHandle, app: &str) -> ApiResult<Option<Json>> {
     match dbh.db.store().get(store::ks::APP_AUDIENCES, format!("aud/{}", app).as_bytes())? {
@@ -172,10 +169,16 @@ pub(crate) fn audience_of(dbh: &DbHandle, app: &str) -> ApiResult<Option<Json>> 
     }
 }
 
-fn in_audience(aud: &Json, p: &Principal) -> bool {
-    let people = aud.arr("people").is_some_and(|a| a.iter().any(|x| matches!(x, Json::Str(s) if *s == p.user)));
-    let role = aud.arr("roles").is_some_and(|a| a.iter().any(|x| matches!(x, Json::Str(s) if s == p.level.name())));
-    people || role
+/// The audience as stored, as `app.use` takes it: the people named and the roles named (a name that is no role of a database is
+/// one nobody holds, so it is dropped: a role string is parsed with `Level::parse_role`).
+pub(crate) fn audience_of_json(aud: &Json) -> auth::authz::Audience {
+    let list = |k: &str| -> Vec<String> { aud.arr(k).map(|a| a.iter().filter_map(|x| if let Json::Str(s) = x { Some(s.clone()) } else { None }).collect()).unwrap_or_default() };
+    auth::authz::Audience { people: list("people"), roles: list("roles").iter().filter_map(|r| auth::Level::parse_role(r)).collect() }
+}
+
+fn in_audience(aud: &Json, p: &Principal, db: &str) -> bool {
+    let a = audience_of_json(aud);
+    ask(Door::Api, p, Privilege::AppUse, &Object::db(db).audience(Some(&a))).is_ok()
 }
 
 /// Resolves an app for the caller: settings, version, audience; the answers that hide an app the
@@ -185,19 +188,13 @@ pub(crate) fn open_app(ctx: &Ctx, app: &str) -> ApiResult<AppCtx> {
     let preview = match ctx.req.query_param("version") {
         None => None,
         Some(v) => {
-            if p.level < auth::Level::Developer {
-                return Err(not_found());
-            }
+            ask(Door::Api, &p, Privilege::AppPreview, &Object::db(&dbh.name)).map_err(|_| not_found())?;
             Some(v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| ApiError::bad("The version must be a whole number. Send the number of a kept version."))?)
         }
     };
     if preview.is_none() {
-        if !ctx.api.sys.apps_enabled(&dbh.name) {
-            return Err(ApiError::gate("apps_enabled", "Apps are switched off for this database. An administrator turns the apps_enabled setting on."));
-        }
-        if ctx.api.sys.apps_paused(&dbh.name) {
-            return Err(paused());
-        }
+        // `app.open`: the apps_enabled switch, then the pause for maintenance
+        decide(&Subject::of_principal(Door::Api, &p), Privilege::AppOpen, &Object::db(&dbh.name), &Facts::new(ctx.api))?;
     }
     let st = dbh.catalog_state()?;
     let loaded = match preview {
@@ -208,7 +205,7 @@ pub(crate) fn open_app(ctx: &Ctx, app: &str) -> ApiResult<AppCtx> {
     let Some(f) = loaded.file("app", app) else { return Err(not_found()) };
     if preview.is_none() {
         match audience_of(&dbh, app)? {
-            Some(aud) if in_audience(&aud, &p) => {}
+            Some(aud) if in_audience(&aud, &p, &dbh.name) => {}
             _ => return Err(not_found()),
         }
     }
@@ -685,7 +682,7 @@ pub(crate) fn today(st: &State) -> String {
 
 pub(crate) fn session_params(a: &AppCtx) -> Params {
     let mut m = Params::new();
-    m.insert("me".into(), Json::Str(a.p.user.clone()));
+    m.insert("me".into(), Json::Str(a.p.user().to_string()));
     m.insert("today".into(), Json::Str(today(&a.st)));
     m
 }
@@ -719,7 +716,7 @@ pub(crate) fn test_cond(expr: Json, op: &str, param: &str) -> Json {
 pub(crate) fn run_ids(a: &AppCtx, ctx: &Ctx, tree: &Json, params: &Params) -> ApiResult<Vec<Vec<u8>>> {
     let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone() };
     let snap = a.dbh.db.store().snapshot()?;
-    let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, &a.p.user, Input::Tree(tree), params, &mut RunCtx::default()).map_err(query_error)?;
+    let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, a.p.user(), Input::Tree(tree), params, &mut RunCtx::default()).map_err(query_error)?;
     Ok(out.result.rows.iter().filter_map(|r| r.first()).filter_map(|c| if let query::Cell::Text(t) = c { Some(t.clone().into_bytes()) } else { None }).collect())
 }
 
@@ -752,18 +749,17 @@ pub fn list_apps(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let req = paging::page_req(ctx)?;
     // apps switched off: nothing is published to anyone, so the list is empty (opening one is the closed gate)
-    if !ctx.api.sys.apps_enabled(&dbh.name) {
-        return Ok(paging::respond(ctx, Vec::new(), None));
-    }
-    if ctx.api.sys.apps_paused(&dbh.name) {
-        return Err(paused());
+    match decide(&Subject::of_principal(Door::Api, &p), Privilege::AppOpen, &Object::db(&dbh.name), &Facts::new(ctx.api)) {
+        Ok(()) => {}
+        Err(d) if d.gate == Some("apps_enabled") => return Ok(paging::respond(ctx, Vec::new(), None)),
+        Err(d) => return Err(d.into()),
     }
     let st = dbh.catalog_state()?;
     let l = dbh.programs.current(&dbh.db, st.version).map_err(ApiError::internal)?;
     let mut out = Vec::new();
     for f in l.files.iter().filter(|f| f.kind == "app") {
         let Some(aud) = audience_of(&dbh, &f.name)? else { continue };
-        if !in_audience(&aud, &p) {
+        if !in_audience(&aud, &p, &dbh.name) {
             continue;
         }
         let title = json::parse(&f.text).ok().and_then(|j| j.str("title").map(str::to_string)).unwrap_or_default();
@@ -1245,9 +1241,7 @@ fn write_core(ctx: &Ctx, a: &AppCtx, ff: &FF, info: &FileInfo, s: &mut txn::Sess
             if !ff.allows("create") {
                 return Err(ApiError::denied("grant", "This form does not allow creating records."));
             }
-            if !a.p.rights_for(&ff.file).has(Right::Create) {
-                return Err(ApiError::denied("grant", format!("You may not create records in file {}.", ff.file)));
-            }
+            ask(Door::App, &a.p, Privilege::FileCreate, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not create records in file {}.", ff.file))))?;
         }
         (None, _, _) => return Err(ApiError::new(404, "record.not_found", "There is no such record. To create one, send PUT with If-None-Match: *.")),
         (Some(_), How::Create, _) => {
@@ -1264,9 +1258,7 @@ fn write_core(ctx: &Ctx, a: &AppCtx, ff: &FF, info: &FileInfo, s: &mut txn::Sess
             if !ff.allows("update") {
                 return Err(ApiError::denied("grant", "This form does not allow changing records."));
             }
-            if !a.p.rights_for(&ff.file).has(Right::Update) {
-                return Err(ApiError::denied("grant", format!("You may not change records in file {}.", ff.file)));
-            }
+            ask(Door::App, &a.p, Privilege::FileUpdate, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not change records in file {}.", ff.file))))?;
             let Some(tag) = tag else { return Err(ApiError::new(428, "precondition.required", "Changing a record needs If-Match with its ETag. Read the record and send the ETag it gave.")) };
             let v = view_of(a, ff, info, id, cur)?;
             if *tag != v.etag && tag != "*" {
@@ -1358,7 +1350,7 @@ fn write_core(ctx: &Ctx, a: &AppCtx, ff: &FF, info: &FileInfo, s: &mut txn::Sess
             if current.as_ref().is_some_and(|c| c == val) || matches!(val, Json::Str(t) if t == MASKED) || (created && matches!(val, Json::Null)) || matches!(val, Json::Str(t) if t.is_empty() && created) {
                 continue;
             }
-            return Err(ApiError::denied("field", format!("The field {} is encrypted and you may not change it here. Leave it out, or send it back as ***.", f.name)).with("field", jx::s(&f.key)));
+            return Err(ApiError::from(ask(Door::App, &a.p, Privilege::FieldWriteEncrypted, &Object::db(&a.dbh.name).masked(true)).err().expect("a masked field is refused").says(format!("The field {} is encrypted and you may not change it here. Leave it out, or send it back as ***.", f.name))).with("field", jx::s(&f.key)));
         }
         if !writable || st.readonly {
             if current.as_ref().is_some_and(|c| c == val) || (created && matches!(val, Json::Null)) {
@@ -1510,9 +1502,7 @@ pub fn delete_record(ctx: &mut Ctx) -> ApiResult<Response> {
     if !ff.allows("delete") {
         return Err(ApiError::denied("grant", "This form does not allow deleting records."));
     }
-    if !a.p.rights_for(&ff.file).has(Right::Delete) {
-        return Err(ApiError::denied("grant", format!("You may not delete records in file {}.", ff.file)));
-    }
+    ask(Door::App, &a.p, Privilege::FileDelete, &Object::db(&a.dbh.name).file(&ff.file)).map_err(|d| ApiError::from(d.says(format!("You may not delete records in file {}.", ff.file))))?;
     if !in_scope(&a, ctx, &ff, &[id.clone()])?.contains(&id) {
         return Err(no_record());
     }
@@ -1651,9 +1641,7 @@ pub fn lookup(ctx: &mut Ctx) -> ApiResult<Response> {
     let def = a.st.files.get(&ff.file).and_then(|m| m.def.as_ref()).ok_or_else(|| ApiError::internal("no definition"))?;
     let rs = def.field_by_id(f.id).and_then(|d| d.refspec.clone()).ok_or_else(|| ApiError::internal("a ref without its relationship"))?;
     let target = a.st.files.get(&rs.file).ok_or_else(|| ApiError::internal("the target file is gone"))?;
-    if !a.p.rights_for(&target.row.name).has(Right::Read) {
-        return Err(ApiError::denied("grant", format!("You may not read file {}, so you cannot look its records up.", target.row.name)));
-    }
+    ask(Door::App, &a.p, Privilege::FileRead, &Object::db(&a.dbh.name).file(&target.row.name)).map_err(|d| ApiError::from(d.says(format!("You may not read file {}, so you cannot look its records up.", target.row.name))))?;
     let q = ctx.req.query_param("q").unwrap_or_default().to_ascii_lowercase();
     // the target's title field: its first plain text field that is not encrypted
     let title = target.def.as_ref().and_then(|d| d.fields.iter().filter(|x| x.ty == FieldType::Text && x.shape == Shape::Single && x.pos > 0 && x.computed.is_none() && !target.is_encrypted(x.pos)).min_by_key(|x| x.pos).cloned());
@@ -1676,7 +1664,7 @@ pub fn lookup(ctx: &mut Ctx) -> ApiResult<Response> {
 
 fn session_owner(ctx: &Ctx, a: &AppCtx) -> ApiResult<String> {
     let ident = ctx.ident()?;
-    Ok(format!("app:{}:{:p}:{}", a.app, Arc::as_ptr(&ident.session), a.p.user))
+    Ok(format!("app:{}:{:p}:{}", a.app, Arc::as_ptr(&ident.session), a.p.user()))
 }
 
 fn set_member(j: &mut Json, key: &str, v: Json) {
@@ -1739,7 +1727,7 @@ pub fn run_saved_query(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let host = ApiHost { dbh: &a.dbh, p: &a.p, client: ctx.client.clone() };
     let snap = a.dbh.db.store().snapshot()?;
-    let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, &a.p.user, Input::Tree(&tree), &params, &mut RunCtx::default()).map_err(query_error)?;
+    let out = a.dbh.engine.run(&snap.as_ref(), &a.st, &host, a.p.user(), Input::Tree(&tree), &params, &mut RunCtx::default()).map_err(query_error)?;
     drop(snap);
     let first_file = a.st.files.get(tree.str("file").unwrap_or("")).map(|m| m.row.ks).unwrap_or(0);
     let _ = first_file;

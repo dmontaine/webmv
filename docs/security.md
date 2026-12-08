@@ -316,6 +316,8 @@ The admin role belongs to the person, not to a database: there is no per-databas
 per-database `admin` no longer exist; naming one in a command, in the API or in a stored database is an error that names the three
 roles (it is never quietly mapped to another). A read-only person is a `user` whose grants allow reading only.
 
+Every door asks one function: the API's routes, a handler's own checks, the agent door, the sign-in for apps and the apps themselves all put the same question - who is asking, what for (a privilege), of what - to one place, and the privileges it knows (`db.use`, `db.develop`, `db.raw_read`, `file.read`, `file.create`, `file.update`, `file.delete`, `file.run`, `program.run`, `db.promote`, `system.admin`, `db.admin` and the rest) are the names a later page of graded rights will use.
+
 A grant narrows a developer or a user to particular files and rights (`read`, `create`, `update`, `delete`, `run`) with
 `--file FILE=read,create,update`, and gives `decrypt` on encrypted fields. Grants never widen a role. (The rights of earlier
 releases that these replace are refused with a message naming the new ones, and a grant stored with them reads as the new rights;

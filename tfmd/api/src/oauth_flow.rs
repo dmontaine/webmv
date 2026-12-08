@@ -7,7 +7,9 @@
 //! makes the one-use 60-second code.  A bad client or redirect URI is an HTML page and never a redirect; every later fault is a
 //! redirect carrying `error`, `state` and `iss`.
 
+use crate::facts::Facts;
 use crate::oauth::public_url;
+use auth::authz::{decide, Object, Privilege};
 use crate::oauth_util::{audit, error_page, esc, get, no_store, origin_ok, page, pairs, redirect_to, session_of};
 use crate::sessions::{Mfa, Pending};
 use crate::{Api, ApiSession, COOKIE};
@@ -153,34 +155,23 @@ fn fail_response(issuer: &str, f: Fail) -> Response {
 }
 
 /// The scopes a role may be offered: a user's read, create, update and delete; a developer's all six.
-pub(crate) fn offered(level: Level, asked: &[String]) -> Vec<String> {
-    auth::SCOPES.iter().filter(|s| asked.iter().any(|a| a == **s) && (level == Level::Developer || !matches!(**s, "run" | "deploy"))).map(|s| s.to_string()).collect()
+///
+/// `level` is the role the offer is for: `None` when no database was open to the person (every gate closed), and then the offer is
+/// made as for a user - the one default of the consent screens that RUNS today, kept exactly (`oauth.offer` with no level).
+pub(crate) fn offered(level: Option<Level>, asked: &[String]) -> Vec<String> {
+    let subject = auth::authz::Subject::offered_to(level);
+    auth::SCOPES
+        .iter()
+        .filter(|s| asked.iter().any(|a| a == **s) && decide(&subject, Privilege::OauthOffer, &Object::db("").scope(s), &auth::authz::NoFacts).is_ok())
+        .map(|s| s.to_string())
+        .collect()
 }
 
-/// A closed gate or a missing standing that would stop the token: its name and the words for the person.
-pub(crate) fn gate_block(api: &Api, u: &User, client: &Client, db: &str, audience: &str) -> Option<(&'static str, String)> {
-    if !client.people.is_empty() && !client.people.iter().any(|p| *p == u.name) {
-        return Some(("people", "This app is limited to certain people, and you are not one of them.".to_string()));
-    }
-    let Some(level) = api.sys.level_in(u, db) else {
-        return Some(("role", format!("You have no role in {}, so there is nothing you could give an app there.", db)));
-    };
-    if let Err(r) = api.sys.token_gate(u, db) {
-        let name = if r.code == "token.api_disabled" { "api_enabled" } else { "api" };
-        return Some((name, format!("The {} switch is off: {}", name, r.detail)));
-    }
-    if audience == "mcp" {
-        if level != Level::Developer {
-            return Some(("role", "An AI agent through MCP is for developers only, and you are not a developer in this database.".to_string()));
-        }
-        if !u.ai {
-            return Some(("ai", "Your ai flag is off, so an agent cannot act for you. An administrator turns it on first.".to_string()));
-        }
-        if !api.sys.ai_enabled(db) {
-            return Some(("ai_enabled", format!("AI agents are off in {} (its ai_enabled setting). An administrator turns it on first.", db)));
-        }
-    }
-    None
+/// A closed gate or a missing standing that would stop the token: its name and the words for the person.  Open, it gives the role
+/// the gate proved (no default is made up afterwards).
+pub(crate) fn gate_block(api: &Api, u: &User, client: &Client, db: &str, audience: &str) -> Result<Level, (&'static str, String)> {
+    let subject = auth::authz::Subject::person(auth::authz::Door::Api, u);
+    auth::authz::consent(&subject, &Object::db(db).people(&client.people).audience_name(audience), &Facts::new(api)).map_err(|d| (d.gate.unwrap_or("gate"), d.detail))
 }
 
 /// The databases the person could give this app: the request's own, or those of the client where they have a role.
@@ -302,11 +293,11 @@ fn consent_page(api: &Api, issuer: &str, r: &AuthReq, session: &ApiSession, u: &
     let mut open: Vec<String> = Vec::new();
     for d in &dbs {
         match gate_block(api, u, &r.client, d, &r.audience) {
-            None => open.push(d.clone()),
-            Some((g, why)) => gates.push((d.clone(), g, why)),
+            Ok(_) => open.push(d.clone()),
+            Err((g, why)) => gates.push((d.clone(), g, why)),
         }
     }
-    let best = open.iter().filter_map(|d| api.sys.level_in(u, d)).max().unwrap_or(Level::User);
+    let best = open.iter().filter_map(|d| api.sys.level_in(u, d)).max();
     let offered_now = offered(best, &r.scopes);
     // a consent to more than read asks for the password again when the person's own sign-in is old (a consent of read only never does)
     let stale = offered_now.iter().any(|s| s != "read") && !open.is_empty() && is_stale(api, session, now);
@@ -498,12 +489,14 @@ pub(crate) fn consent(api: &Api, req: &Request, req_id: &str, addr: &str) -> Res
             _ => return denied_page("Pick one of the databases the app may use."),
         },
     };
-    if let Some((gate, why)) = gate_block(api, &user, &r.client, &db, &r.audience) {
-        audit(api, &user.name, addr, Outcome::Denied, "consent_refused", &user.name, &cid, req_id, &format!("a gate is closed: {}", gate));
-        return denied_page(&format!("A gate is closed ({}): {}", gate, why));
-    }
-    let level = api.sys.level_in(&user, &db).unwrap_or(Level::User);
-    let allowed = offered(level, &r.scopes);
+    let level = match gate_block(api, &user, &r.client, &db, &r.audience) {
+        Ok(level) => level,
+        Err((gate, why)) => {
+            audit(api, &user.name, addr, Outcome::Denied, "consent_refused", &user.name, &cid, req_id, &format!("a gate is closed: {}", gate));
+            return denied_page(&format!("A gate is closed ({}): {}", gate, why));
+        }
+    };
+    let allowed = offered(Some(level), &r.scopes);
     let mut chosen: Vec<String> = Vec::new();
     for (k, v) in &form {
         if k == "scope" && allowed.contains(v) && !chosen.contains(v) {

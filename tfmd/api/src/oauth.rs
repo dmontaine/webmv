@@ -12,6 +12,8 @@
 
 use crate::err::ApiError;
 use crate::Api;
+use crate::facts::Facts;
+use auth::authz::{decide, Object, Privilege, Subject};
 use auth::jx;
 use auth::{State, Token, User};
 use http::{Request, Response};
@@ -173,40 +175,16 @@ pub(crate) fn gate_of(api: &Api, t: &Token, u: &User, door: Door, route_db: Opti
     if u.state == State::Removed {
         return Err(invalid("The person is removed. Sign the app in as someone else.".to_string()));
     }
-    // the gates, each a 403 naming the switch: oauth_enabled, the client, the person (an administrator's lock; the automatic lock-out
-    // after wrong passwords touches NOTHING), api, api_enabled, and for the agent door ai and ai_enabled
-    if !enabled(api) {
-        return Err(ApiError::gate("oauth_enabled", "Signing in for apps is off. An administrator turns it on with `wmv oauth on`; the app's sign-in comes back with it."));
-    }
-    let client = match api.sys.oauth_client_by_id(&a.client) {
-        Ok(Some(c)) if !c.disabled => c,
-        Ok(_) => return Err(ApiError::gate("client", "This app's client is disabled or was removed. An administrator enables it with `wmv oauth client enable`.")),
-        Err(e) => return Err(ApiError::internal(e)),
+    // the gates, each a 403 naming the switch (`oauth.gate`: oauth_enabled, the client, the person's administrator lock - the automatic
+    // lock-out after wrong passwords touches NOTHING - api, api_enabled, for the agent door ai and ai_enabled, and the person's role)
+    let facts = Facts::new(api);
+    let subject = Subject::request(if door == Door::Mcp { auth::authz::Door::Mcp } else { auth::authz::Door::Api }, u, Some(t), false);
+    decide(&subject, Privilege::OauthGate, &Object::db(&t.db).client(&a.client), &facts)?;
+    // and a lowered ceiling: the token's scopes are those it was given, no more than the client may have now (the client the gate read)
+    let scopes: Vec<String> = match facts.take_client() {
+        Some(client) => t.scopes.iter().filter(|s| client.scopes.iter().any(|c| c == *s)).cloned().collect(),
+        None => Vec::new(),
     };
-    // a client narrowed since the person agreed (a database, an audience or a person dropped) narrows what it already holds, at once
-    if !client.dbs.iter().any(|d| *d == t.db) || !client.audiences.iter().any(|x| *x == o.audience) || (!client.people.is_empty() && !client.people.iter().any(|p| *p == u.name)) {
-        return Err(ApiError::gate("client", "An administrator has narrowed this app: it may not use this database, this audience or this person any more."));
-    }
-    // and a lowered ceiling: the token's scopes are those it was given, no more than the client may have now
-    let scopes: Vec<String> = t.scopes.iter().filter(|s| client.scopes.iter().any(|c| c == *s)).cloned().collect();
-    if u.state == State::Locked {
-        return Err(ApiError::gate("person_locked", "The person's account is locked by an administrator. The app's sign-in comes back when it is unlocked."));
-    }
-    if let Err(r) = api.sys.token_gate(u, &t.db) {
-        return Err(crate::err::gate_error(r));
-    }
-    if o.audience == "mcp" {
-        if !u.ai {
-            return Err(ApiError::gate("ai", "This person's ai flag is off. An administrator turns it on first."));
-        }
-        if !api.sys.ai_enabled(&t.db) {
-            return Err(ApiError::gate("ai_enabled", "AI agents are off in this database. An administrator turns on its ai_enabled setting first."));
-        }
-    }
-    // the person's standing now: a role that is gone is 403 role (the authorization is revoked as the role is removed)
-    if api.sys.level_in(u, &t.db).is_none() {
-        return Err(ApiError::denied("role", format!("The person has no role in {} any more. The app's sign-in there has ended.", t.db)));
-    }
     // the audience: an `mcp` token never works on the API and an `api` token never on the agent door; the database is the token's own;
     // under /system only whoami
     let wrong = |what: &str| invalid(format!("This token's audience is {} for database {}: it does not work {}.", o.audience, t.db, what));

@@ -22,6 +22,8 @@
 use crate::err::{ApiError, ApiResult};
 use crate::paging;
 use crate::{Api, Ctx, CSRF_HEADER};
+use crate::facts::Facts;
+use auth::authz::{decide, Door, Object, Privilege, Subject};
 use auth::jx::{self, Get};
 use http::{Request, Response};
 use journal::audit::{self, Action, Entry, Outcome};
@@ -419,8 +421,14 @@ fn in_db(ctx: &Ctx, a: &Approval) -> ApiResult<()> {
 
 /// May this caller see and reject the approval: its person, or an admin in admin mode.
 fn may_see(ctx: &Ctx, a: &Approval) -> ApiResult<bool> {
+    Ok(approval_ask(ctx, Privilege::ApprovalSee, a)?.is_ok())
+}
+
+/// `approval.see` / `approval.decide` / `approval.agent_gates` for the approval's person.
+fn approval_ask(ctx: &Ctx, privilege: Privilege, a: &Approval) -> ApiResult<Result<(), auth::authz::Denied>> {
     let i = ctx.ident()?;
-    Ok(a.user == i.user.name || (i.user.admin && i.elevated()))
+    let subject = Subject::request(Door::Api, &i.user, i.token.as_ref(), i.elevated());
+    Ok(decide(&subject, privilege, &Object::db(&a.db).owner(Some(&a.user)), &Facts::new(ctx.api)))
 }
 
 // ---- the routes -----------------------------------------------------------------------------------------
@@ -524,7 +532,7 @@ fn decide_approve(ctx: &Ctx, id: &str) -> ApiResult<Json> {
         let _g = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let mut a = load(api, id)?.ok_or_else(not_found)?;
         in_db(ctx, &a)?;
-        if a.user != me {
+        if approval_ask(ctx, Privilege::ApprovalApprove, &a)?.is_err() {
             // Another person's approval is not found; an admin sees it but never approves it.
             return Err(if may_see(ctx, &a)? { ApiError::denied("role", "Only the person an approval is for approves it. An admin may reject it.") } else { not_found() });
         }
@@ -559,12 +567,7 @@ fn decide_approve(ctx: &Ctx, id: &str) -> ApiResult<Json> {
             note(api, &a, "failed", &me, &ctx.client, Outcome::Denied, auth::Note::new("approval.failed", "the agent's token is gone; nothing ran").s("why", "token_gone"))?;
             return Err(ApiError::new(409, "approval.token_gone", GONE));
         }
-        if !ident.user.api || !api.sys.api_enabled(&a.db) {
-            return Err(ApiError::new(409, "approval.api_off", "API tokens are switched off for this person or this database. Nothing was run, and the approval waits until it expires."));
-        }
-        if !ident.user.ai || !api.sys.ai_enabled(&a.db) {
-            return Err(ApiError::new(409, "approval.ai_off", "Agents are switched off for this person or this database. Nothing was run, and the approval waits until it expires."));
-        }
+        approval_ask(ctx, Privilege::ApprovalAgentGates, &a)??;
         a.state = "approved".into();
         a.decided_by = Some(me.clone());
         a.decided_at = Some(audit::now_ms());

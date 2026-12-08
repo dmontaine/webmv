@@ -12,8 +12,9 @@ use crate::queries::catalog_error;
 use crate::recshape;
 use crate::records::with_txn;
 use crate::{req_str, Ctx};
+use auth::authz::{decide, Door, NoFacts, Object, Privilege, Subject};
 use auth::jx::{self, Get};
-use auth::{Level, Right};
+use auth::Right;
 use http::{timefmt, Response};
 use journal::audit::{self, Action, AuditJournal, Entry, Outcome};
 use locks::{Mode, Target};
@@ -35,7 +36,7 @@ pub fn list_databases(ctx: &mut Ctx) -> ApiResult<Response> {
     for name in ctx.api.dbs.names() {
         let raw = ctx.api.sys.users_read_raw(&name);
         if let Some(p) = ctx.api.sys.principal(&id.user, &name, id.token.as_ref(), id.elevated()) {
-            out.push(jx::obj(vec![("name", jx::s(&name)), ("role", jx::s(p.level.name())), ("users_read_raw", jx::b(raw))]));
+            out.push(jx::obj(vec![("name", jx::s(&name)), ("role", jx::s(p.role_name())), ("users_read_raw", jx::b(raw))]));
         } else if id.elevated() {
             // Admin mode: the administration of every database, with no role of the person's own in it.
             out.push(jx::obj(vec![("name", jx::s(&name)), ("role", Json::Null), ("users_read_raw", jx::b(raw))]));
@@ -65,7 +66,8 @@ pub fn get_file(ctx: &mut Ctx) -> ApiResult<Response> {
 
 pub fn list_files(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?, ctx.principal()?);
-    let list: Vec<Json> = dbh.files()?.iter().filter(|f| p.rights_for(&f.name).has(Right::Read)).map(|f| file_json(dbh, f, p.rights_for(&f.name))).collect();
+    let subject = Subject::of_principal(Door::Api, p);
+    let list: Vec<Json> = dbh.files()?.iter().filter(|f| decide(&subject, Privilege::FileRead, &Object::db(&dbh.name).file(&f.name), &NoFacts).is_ok()).map(|f| file_json(dbh, f, p.rights_for(&f.name))).collect();
     paging::respond_list(ctx, list)
 }
 
@@ -180,7 +182,6 @@ pub fn create_lock(ctx: &mut Ctx) -> ApiResult<Response> {
     let mode = b.str("mode").unwrap_or("update");
     let wait = lock_wait(ctx, &b)?;
     let file = dbh.file(fname)?.ok_or_else(|| ApiError::new(404, "file.not_found", "There is no such file in this database.").with("file", jx::s(fname)))?;
-    let rights = p.rights_for(fname);
     let mut record_id: Option<String> = None;
     let (target, m) = match mode {
         "shared" | "update" => {
@@ -188,20 +189,14 @@ pub fn create_lock(ctx: &mut Ctx) -> ApiResult<Response> {
             let id = crate::records::valid_id(id_text)?;
             let (need, scope) = if mode == "shared" { (Right::Read, "read") } else { (Right::Update, "update") };
             ctx.require_scope(scope)?;
-            if !rights.has(need) {
-                return Err(ApiError::denied("grant", format!("You may not {} the file {}. An administrator may give you that right.", need.name(), fname)));
-            }
+            decide(&Subject::of_principal(Door::Api, &p), if need == Right::Read { Privilege::FileRead } else { Privilege::FileUpdate }, &Object::db(&dbh.name).file(&fname), &NoFacts)?;
             record_id = Some(String::from_utf8_lossy(&id).into_owned());
             (Target::Record(file.ks, id), if mode == "shared" { Mode::Shared } else { Mode::Update })
         }
         "file" => {
-            if p.level < Level::Developer {
-                return Err(ApiError::denied("role", "A file lock needs the developer role."));
-            }
+            decide(&Subject::of_principal(Door::Api, &p), Privilege::DbDevelop, &Object::db(&dbh.name), &NoFacts).map_err(|d| ApiError::from(d.says("A file lock needs the developer role.")))?;
             ctx.require_scope("update")?;
-            if !rights.has(Right::Update) {
-                return Err(ApiError::denied("grant", format!("A file lock needs the update right on the file {}. An administrator may give you that right.", fname)));
-            }
+            decide(&Subject::of_principal(Door::Api, &p), Privilege::FileUpdate, &Object::db(&dbh.name).file(fname), &NoFacts).map_err(|d| ApiError::from(d.says(format!("A file lock needs the update right on the file {}. An administrator may give you that right.", fname))))?;
             (Target::File(file.ks), Mode::Exclusive)
         }
         _ => return Err(ApiError::bad("The mode is shared, update or file.")),
@@ -287,7 +282,7 @@ pub fn events(ctx: &mut Ctx) -> ApiResult<Response> {
                             if let Some(rest) = what.strip_prefix("approval ") {
                                 let parts: Vec<&str> = rest.split(' ').collect();
                                 if let [id, state, person] = parts.as_slice() {
-                                    if *person == p.user {
+                                    if *person == p.user() {
                                         let data = jx::obj(vec![("seq", jx::n(seq)), ("id", jx::s(id)), ("state", jx::s(state)), ("at", jx::s(&timefmt::iso8601(e.time_ms)))]);
                                         let msg = format!("id: {}\nevent: approval\ndata: {}\n\n", seq, data.to_text());
                                         if sink.send(msg.as_bytes()).is_err() {
@@ -303,7 +298,7 @@ pub fn events(ctx: &mut Ctx) -> ApiResult<Response> {
                         if e.file == store::ks::AUDIT_PROJECT && e.action == Action::Write && e.outcome == Outcome::Success {
                             let what = String::from_utf8_lossy(&e.record_id).into_owned();
                             let kind = ["deploy", "promote", "job", "bulk"].into_iter().find(|k| what.starts_with(k));
-                            if let (Some(kind), true) = (kind, p.level >= auth::Level::Developer) {
+                            if let (Some(kind), true) = (kind, decide(&Subject::of_principal(Door::Api, &p), Privilege::DbDevelop, &Object::db(&dbh.name), &NoFacts).is_ok()) {
                                 let data = jx::obj(vec![("seq", jx::n(seq)), ("what", jx::s(&what)), ("actor", jx::s(&e.actor)), ("at", jx::s(&timefmt::iso8601(e.time_ms)))]);
                                 let msg = format!("id: {}\nevent: {}\ndata: {}\n\n", seq, kind, data.to_text());
                                 if sink.send(msg.as_bytes()).is_err() {
@@ -565,9 +560,7 @@ pub fn break_glass(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     // The route's access rule already needs an admin in admin mode; the glass works only while the
     // session stays in it (`DbHandle::may_decrypt`).
-    if !p.elevated {
-        return Err(ApiError::denied("admin_mode", "Break glass needs admin mode. Enter admin mode first."));
-    }
+    decide(&Subject::of_principal(Door::Api, &p), Privilege::BreakGlass, &Object::db(&dbh.name), &NoFacts).map_err(|d| ApiError::from(d.says("Break glass needs admin mode. Enter admin mode first.")))?;
     let b = ctx.json_body()?;
     let fname = req_str(&b, "file")?;
     let field_name = match b.get("field") {
@@ -602,7 +595,7 @@ pub fn break_glass(ctx: &mut Ctx) -> ApiResult<Response> {
         after: Some(reason.as_bytes().to_vec()),
     };
     dbh.db.journals().record(entry).map_err(|e| ApiError::internal(format!("audit journal: {}", e)))?;
-    dbh.glass.lock().unwrap_or_else(|e| e.into_inner()).push(crate::Glass { user: p.user.clone(), file: fname.to_string(), field, until: Instant::now() + Duration::from_secs(minutes * 60) });
+    dbh.glass.lock().unwrap_or_else(|e| e.into_inner()).push(crate::Glass { user: p.user().to_string(), file: fname.to_string(), field, until: Instant::now() + Duration::from_secs(minutes * 60) });
     let expires_at = timefmt::iso8601(audit::now_ms() + minutes * 60_000);
     Ok(Response::new(200).json(jx::obj(vec![("expires_at", jx::s(&expires_at))]).to_text()))
 }

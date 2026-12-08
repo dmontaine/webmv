@@ -393,7 +393,12 @@ fn asked_locale(ctx: &Ctx, job: &Job) -> ApiResult<Option<String>> {
         }
         Some(_) => return Err(ApiError::bad("The locale must be a text such as en-US or de-CH. Send one, or leave it out.")),
     }
-    let interactive = !ctx.mcp && ctx.ident.as_ref().is_some_and(|i| i.cookie_id.is_some() && i.token.is_none());
+    // a person's own session: a cookie, never a token, never the agent door (`session.person` through the API door)
+    let interactive = ctx.ident.as_ref().is_some_and(|i| {
+        let door = if ctx.mcp { auth::authz::Door::Mcp } else { auth::authz::Door::Api };
+        let subject = auth::authz::Subject::request(door, &i.user, i.token.as_ref(), i.elevated());
+        door == auth::authz::Door::Api && i.cookie_id.is_some() && auth::authz::decide(&subject, auth::authz::Privilege::SessionPerson, &auth::authz::Object::db(""), &auth::authz::NoFacts).is_ok()
+    });
     Ok(if interactive { ctx.ident.as_ref().and_then(|i| i.user.locale.clone()).filter(|l| locales::resolve(l).is_ok()) } else { None })
 }
 
@@ -403,7 +408,7 @@ fn work_out(ctx: &Ctx, job: &Job) -> ApiResult<report::Doc> {
     let snap = job.dbh.db.store().snapshot()?;
     let now = catalog::value::now_secs();
     let opts = report::RunOpts { today: Some(catalog::value::iso_date((now + job.st.tz.offset_at(now) as i64).div_euclid(86_400))), locale, ..Default::default() };
-    let env = report::RunEnv { rd: &snap.as_ref(), st: &job.st, host: &host, engine: &job.dbh.engine, owner: &job.p.user };
+    let env = report::RunEnv { rd: &snap.as_ref(), st: &job.st, host: &host, engine: &job.dbh.engine, owner: job.p.user() };
     report::run(&env, &job.rep, None, &job.params, &opts).map_err(report_error)
 }
 
@@ -539,7 +544,7 @@ fn print_job(ctx: &Ctx, job: &Job) -> ApiResult<Response> {
     let ep = cups()?;
     let doc = work_out(ctx, job)?;
     let pdf = make_pdf(&doc)?;
-    let client = report::ipp::Client::new(ep, &job.p.user);
+    let client = report::ipp::Client::new(ep, job.p.user());
     let refuse = |status: u16, code: &'static str, why: String| -> ApiError {
         audit_print(ctx, job, &printer, pdf.pages, copies, None, Outcome::Failed, &why);
         ApiError::new(status, code, sentence(&why)).with("printer", jx::s(&printer.name))
@@ -595,7 +600,7 @@ pub fn get_print_job(ctx: &mut Ctx) -> ApiResult<Response> {
     let list = printers_of(ctx, &db);
     let printer = chosen_printer(&list, &db, ctx.param("printer"))?;
     let id = ctx.param("job").parse::<i32>().ok().filter(|n| *n > 0).ok_or_else(|| ApiError::bad("The job must be the number a print returned. Use that number."))?;
-    let client = report::ipp::Client::new(cups()?, &ctx.principal()?.user);
+    let client = report::ipp::Client::new(cups()?, ctx.principal()?.user());
     let s = client.job_status(&printer.queue, id).map_err(|m| ApiError::new(502, "report.print_failed", sentence(&m)).with("printer", jx::s(&printer.name)))?;
     Ok(Response::new(200).json(jx::obj(vec![("printer", jx::s(&printer.name)), ("job", jx::n(id as u64)), ("state", jx::s(s.word())), ("detail", jx::s(&s.describe())), ("finished", Json::Bool(s.finished()))]).to_text()))
 }

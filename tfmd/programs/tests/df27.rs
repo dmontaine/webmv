@@ -47,7 +47,7 @@ fn trust(d: &db::Database, reg: &Registry, name: &str) {
 }
 
 fn run(d: &db::Database, loaded: std::sync::Arc<programs::deploy::Loaded>, name: &str) -> Result<runner::RunResult, RunFailure> {
-    let who = Principal { user: "dev".into(), level: Level::Developer, files: BTreeMap::new(), decrypt: BTreeMap::new(), token: None, ai: false, os: false, elevated: false, raw_read: false };
+    let who = Principal::for_test("dev", Level::Developer, BTreeMap::new(), BTreeMap::new());
     let env = Env::default();
     runner::run(RunRequest {
         db: d,

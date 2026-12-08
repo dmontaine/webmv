@@ -6,6 +6,12 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Every door asks one function: no visible change (authz-0a, 8 Dec 2026)
+
+**Changed (internal):** the roles and rights checks of the API, the agent door, the sign-in for apps and the apps now all ask one function. Nothing
+a caller can see differs: every status, problem `code` and `reason`, header, body and audit entry, and the order in which they are decided,
+are what they were.
+
 ## What a `safe function` may do is a list of what is allowed (DF-50, 8 Dec 2026)
 
 **Changed (DF-50):** old: a `safe function` was checked against a list of what it must not do (`print`, a file read ...), so a

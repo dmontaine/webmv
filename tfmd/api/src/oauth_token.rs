@@ -102,10 +102,10 @@ fn issue_gate(api: &Api, u: &User, client: &Client, db: &str, audience: &str) ->
     if matches!(u.state, State::Locked | State::Removed) {
         return denied("The person's account is locked or removed.".to_string());
     }
-    if let Some((gate, why)) = gate_block(api, u, client, db, audience) {
-        return denied(format!("The gate {} is closed: {}", gate, why));
+    match gate_block(api, u, client, db, audience) {
+        Ok(level) => Ok(level),
+        Err((gate, why)) => denied(format!("The gate {} is closed: {}", gate, why)),
     }
-    Ok(api.sys.level_in(u, db).unwrap_or(Level::User))
 }
 
 /// The scope, expiry and database the answer tells the app.

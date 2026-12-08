@@ -157,12 +157,24 @@ fn limit_of(b: &Json, key: &str, default: usize, max: usize) -> ApiResult<usize>
     }
 }
 
+/// `catalog.admin_op`: refused when the operation needs admin mode and the caller is not in it; `needs` is asked only then.
+fn ask_admin_op(dbh: &DbHandle, p: &Principal, needs: &dyn Fn() -> Result<bool, String>) -> Result<(), auth::authz::Denied> {
+    let facts = crate::facts::AdminOpFacts(needs);
+    auth::authz::decide(&auth::authz::Subject::of_principal(auth::authz::Door::Api, p), auth::authz::Privilege::CatalogAdminOp, &auth::authz::Object::db(&dbh.name), &facts)
+}
+
+/// `agent.write`: a request made through the agent door never writes (`says` is the site's own sentence).
+fn agent_never_writes(ctx: &Ctx, p: &Principal, says: &str) -> ApiResult<()> {
+    let door = if ctx.mcp { auth::authz::Door::Mcp } else { auth::authz::Door::Api };
+    crate::facts::ask(door, p, auth::authz::Privilege::AgentWrite, &auth::authz::Object::db("")).map_err(|d| ApiError::from(d.says(says)))
+}
+
 /// Whose a held result is: a token's own (a result is bound to the credential that ran the query,
 /// never to a session, and a person's other credentials do not see it), or the signed-in person's.
 fn result_owner(p: &Principal) -> String {
-    match &p.token {
+    match p.token_id() {
         Some(t) => format!("token {}", t),
-        None => p.user.clone(),
+        None => p.user().to_string(),
     }
 }
 
@@ -316,7 +328,7 @@ fn answer(ctx: &Ctx, dbh: &std::sync::Arc<DbHandle>, p: &Principal, b: &Json, in
     let width = limit_of(b, "width", 100, limits::QUERY_WIDTH_MAX)?;
     let raw = ctx.raw_view()?;
     let st = dbh.catalog_state()?;
-    session_params(&mut params, &p.user, &st);
+    session_params(&mut params, p.user(), &st);
     let host = ApiHost { dbh, p, client: ctx.client.clone() };
     let snap = dbh.db.store().snapshot()?;
     // List 0 belongs to a run or console session; an API call is a run of its own.
@@ -324,15 +336,15 @@ fn answer(ctx: &Ctx, dbh: &std::sync::Arc<DbHandle>, p: &Principal, b: &Json, in
     if may_make_list {
         // decided before anything is scanned (DF-29 L11): MCP stays read-only, a token needs `create`, a session may
         let wants_to = query::Engine::parse(&input, &st).map(|q| q.to.is_some()).unwrap_or(false);
-        if wants_to && ctx.mcp {
-            return Err(ApiError::denied("role", "Making a select list (TO) is a write to memory, and a request made through the agent door never writes. Run the SELECT without TO."));
+        if wants_to {
+            agent_never_writes(ctx, p, "Making a select list (TO) is a write to memory, and a request made through the agent door never writes. Run the SELECT without TO.")?;
         }
         if wants_to {
             ctx.require_scope("create")?;
         }
-        run_ctx.may_make_list = !ctx.mcp && ctx.require_scope("create").is_ok();
+        run_ctx.may_make_list = agent_never_writes(ctx, p, "").is_ok() && ctx.require_scope("create").is_ok();
     }
-    let out = dbh.engine.run(&snap.as_ref(), &st, &host, &p.user, input, &params, &mut run_ctx).map_err(query_error)?;
+    let out = dbh.engine.run(&snap.as_ref(), &st, &host, p.user(), input, &params, &mut run_ctx).map_err(query_error)?;
     drop(snap);
     match format.as_str() {
         "csv" => Ok(Response::new(200).bytes("text/csv; charset=utf-8", out.result.shown(raw).to_csv().into_bytes())),
@@ -372,7 +384,7 @@ pub fn explain_query(ctx: &mut Ctx) -> ApiResult<Response> {
     let (sentence, tree) = input_of(&b)?;
     let mut params = params_of(&b)?;
     let st = dbh.catalog_state()?;
-    session_params(&mut params, &p.user, &st);
+    session_params(&mut params, p.user(), &st);
     let host = ApiHost { dbh: &dbh, p: &p, client: ctx.client.clone() };
     let snap = dbh.db.store().snapshot()?;
     let input = match (sentence, tree) {
@@ -381,7 +393,7 @@ pub fn explain_query(ctx: &mut Ctx) -> ApiResult<Response> {
         _ => unreachable!("checked"),
     };
     let q = query::Engine::parse(&input, &st).map_err(query_error)?;
-    let plan = dbh.engine.explain(&snap.as_ref(), &st, &host, &p.user, input, &params, &RunCtx::default()).map_err(query_error)?;
+    let plan = dbh.engine.explain(&snap.as_ref(), &st, &host, p.user(), input, &params, &RunCtx::default()).map_err(query_error)?;
     Ok(Response::new(200).json(jx::obj(vec![("plan", plan), ("tree", q.to_json())]).to_text()))
 }
 
@@ -438,25 +450,23 @@ pub fn drop_result(ctx: &mut Ctx) -> ApiResult<Response> {
     let key = ctx.param("id").to_string();
     let kept = {
         let snap = dbh.db.store().snapshot()?;
-        query::saved::find(&snap.as_ref(), &p.user, &key).map_err(ApiError::internal)?
+        query::saved::find(&snap.as_ref(), p.user(), &key).map_err(ApiError::internal)?
     };
-    let in_memory = dbh.engine.lists.has(&p.user, &key);
+    let in_memory = dbh.engine.lists.has(p.user(), &key);
     // a name that matches a list in either store: the right to delete and the agent door's refusal come BEFORE anything is dropped, the
     // held result included, so a refused DELETE leaves the held result, the in-memory list and the kept list all in place (DF-29 FD29-5)
     if kept.is_some() || in_memory {
-        if ctx.mcp {
-            return Err(ApiError::denied("role", "Dropping a list is a write, and a request made through the agent door never writes. Drop the list from a session of your own."));
-        }
+        agent_never_writes(ctx, &p, "Dropping a list is a write, and a request made through the agent door never writes. Drop the list from a session of your own.")?;
         ctx.require_scope("delete")?;
     }
     let held = dbh.engine.results.drop_result(&result_owner(&p), &key);
-    let dropped_list = dbh.engine.lists.drop_list(&p.user, &key);
+    let dropped_list = dbh.engine.lists.drop_list(p.user(), &key);
     let mut dropped_kept = false;
     if let Some(k) = kept {
         let mut s = dbh.db.session();
         s.set_identity(&p.actor(), &ctx.client);
         s.begin();
-        query::saved::delete(&mut s, &p.user, &k.name).and_then(|d| s.commit().map(|_| d).map_err(|e| e.to_string())).map_err(ApiError::internal)?;
+        query::saved::delete(&mut s, p.user(), &k.name).and_then(|d| s.commit().map(|_| d).map_err(|e| e.to_string())).map_err(ApiError::internal)?;
         if !k.id.is_empty() {
             dbh.engine.results.drop_result(&result_owner(&p), &k.id);
         }
@@ -475,7 +485,7 @@ pub fn list_results(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let kept = {
         let snap = dbh.db.store().snapshot()?;
-        query::saved::names(&snap.as_ref(), Some(&p.user)).map_err(ApiError::internal)?
+        query::saved::names(&snap.as_ref(), Some(p.user())).map_err(ApiError::internal)?
     };
     let mut items: Vec<Json> = Vec::new();
     for (id, file, count, left) in dbh.engine.results.list(&result_owner(&p)) {
@@ -563,9 +573,15 @@ pub fn admin_only_list(ops: &[Json], before: &catalog::State) -> Vec<Json> {
 pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let b = ctx.json_body()?;
-    if !p.elevated && admin_only(&b, &*dbh.catalog_state()?) {
-        return Err(ApiError::denied("admin_mode", "This change needs admin mode: an administrator enters it first.").with("op", jx::s(b.str("op").unwrap_or(""))));
-    }
+    // (`catalog.admin_op`: the operation's need is read only when the caller is not in admin mode)
+    let needs_admin = |st: Option<&catalog::State>| -> Result<bool, String> {
+        match st {
+            Some(s) => Ok(admin_only(&b, s)),
+            None => dbh.catalog_state().map(|s| admin_only(&b, &s)).map_err(|e| e.detail),
+        }
+    };
+    let first = || needs_admin(None);
+    ask_admin_op(&dbh, &p, &first).map_err(|d| ApiError::from(d).with("op", jx::s(b.str("op").unwrap_or(""))))?;
     if let Some(f) = b.str("file") {
         if !p.rights_for(f).has(Right::Update) {
             return Err(ApiError::denied("grant", "You may not change this file's description. Ask an administrator for the update right on it.").with("file", jx::s(f)));
@@ -586,9 +602,8 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     // Pick up files made through the file endpoints before the change looks for them.
     let before_state = dbh.catalog_state()?;
     // (`create_file` with `sensitive` on an adopted file needs admin mode too: `admin_only`, checked above and again on the state read under the lock)
-    if !p.elevated && admin_only(&b, &before_state) {
-        return Err(ApiError::denied("admin_mode", "This change needs admin mode: an administrator enters it first.").with("op", jx::s(b.str("op").unwrap_or(""))));
-    }
+    let again = || needs_admin(Some(&*before_state));
+    ask_admin_op(&dbh, &p, &again).map_err(|d| ApiError::from(d).with("op", jx::s(b.str("op").unwrap_or(""))))?;
     // A change that would break the LIVE deployment (a field a live form or query uses removed or
     // retyped out of its family, a group changed) is refused, with the list of what breaks.
     // DF-55 (I3) the programs of the live deployment BEFORE the change, as the catalog stands now (the same `Loaded` the guard builds; cached).
@@ -690,9 +705,7 @@ pub fn delete_saved(_ctx: &mut Ctx) -> ApiResult<Response> {
 /// list drops it).  A write: a token needs the create scope, and nothing an agent runs through MCP does it.
 pub fn save_result(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
-    if ctx.mcp {
-        return Err(ApiError::denied("role", "Saving a list is a write, and a request made through the agent door never writes. Save the list from a session of your own."));
-    }
+    agent_never_writes(ctx, &p, "Saving a list is a write, and a request made through the agent door never writes. Save the list from a session of your own.")?;
     ctx.require_scope("create")?;
     let id = ctx.param("id").to_string();
     let held = dbh.engine.results.get(&result_owner(&p), &id).ok_or_else(|| ApiError::new(404, "query.result_not_found", "There is no such held result. It expired, was dropped or is not yours; run the query again."))?;
@@ -703,14 +716,14 @@ pub fn save_result(ctx: &mut Ctx) -> ApiResult<Response> {
         return Err(ApiError::new(400, "query.list_mismatch", "Only the result of a SELECT holds a list of ids to keep. Run a SELECT ... TO name and save its result."));
     };
     let from = sel.name.clone().unwrap_or_default();
-    let (data, generation) = dbh.engine.lists.get_gen(&p.user, &from).ok_or_else(|| ApiError::new(404, "query.list_missing", "The list this result made is gone from memory. Run the SELECT again."))?;
+    let (data, generation) = dbh.engine.lists.get_gen(p.user(), &from).ok_or_else(|| ApiError::new(404, "query.list_missing", "The list this result made is gone from memory. Run the SELECT again."))?;
     if generation != sel.generation || !data.file.eq_ignore_ascii_case(&sel.file) {
         return Err(ApiError::new(409, "query.list_replaced", "The list was replaced or let go since this answer; run the SELECT again."));
     }
     let mut s = dbh.db.session();
     s.set_identity(&p.actor(), &ctx.client);
     s.begin();
-    query::saved::save(&mut s, &p.user, &name, &data, &id)
+    query::saved::save(&mut s, p.user(), &name, &data, &id)
         .and_then(|_| s.commit().map_err(|e| e.to_string()))
         .map_err(|_| ApiError::new(500, "list.save_failed", "The list could not be saved. Try again.").with("list", jx::s(&name)))?;
     Ok(Response::new(200).json(jx::obj(vec![("name", jx::s(&name)), ("file", jx::s(&sel.file)), ("count", jx::n(sel.count))]).to_text()))

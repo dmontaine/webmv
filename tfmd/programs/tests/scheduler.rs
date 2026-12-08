@@ -285,7 +285,7 @@ fn mkdb() -> Tmp {
 }
 
 fn principal() -> Principal {
-    Principal { user: "dev".into(), level: Level::Developer, files: BTreeMap::new(), decrypt: BTreeMap::new(), token: None, ai: false, os: false, elevated: false, raw_read: false }
+    Principal::for_test("dev", Level::Developer, BTreeMap::new(), BTreeMap::new())
 }
 
 #[test]
@@ -441,14 +441,14 @@ fn a_job_reads_and_writes_only_what_its_owners_grants_allow() {
     let mut files = BTreeMap::new();
     files.insert("CUSTOMERS".to_string(), Rights::of(&[Right::Read]));
     assert_eq!(auth::model::narrowing_words(&files).as_deref(), Some("only CUSTOMERS (read)"));
-    let owner = Principal { user: "bob".into(), level: Level::User, files, decrypt: BTreeMap::new(), token: None, ai: false, os: false, elevated: false, raw_read: false };
+    let owner = Principal::for_test("bob", Level::User, files, BTreeMap::new());
     let env = Env::default();
     let far = programs_now() + 86_400_000;
     let run = |program: &str, p: &Principal| {
         let mut j = job(Some(far), "daily 03:00");
         j.id = format!("j_{}", program);
         j.program = program.into();
-        j.owner = p.user.clone();
+        j.owner = p.user().to_string();
         jobs::save(&t.db, &j, "tester", "test").unwrap();
         jobs::execute(&j, jobs::Exec { db: &t.db, registry: &reg, catalog_version: t.db.catalog().state().version, principal: p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger: "schedule", user_locale: None, log: None }, Some(far)).unwrap()
     };
@@ -464,7 +464,7 @@ fn a_job_reads_and_writes_only_what_its_owners_grants_allow() {
     assert_eq!(w.status, "error", "{:?}", w.output);
     assert!(w.error.as_deref().unwrap_or("").contains("may not write it"), "{:?}", w.error);
     // and the same job program run by a person with no narrowing is allowed: it is the owner's grants that decide
-    let free = Principal { user: "alice".into(), level: Level::Developer, files: BTreeMap::new(), decrypt: BTreeMap::new(), token: None, ai: false, os: false, elevated: false, raw_read: false };
+    let free = Principal::for_test("alice", Level::Developer, BTreeMap::new(), BTreeMap::new());
     assert_eq!(run("read_orders", &free).status, "ok");
 }
 

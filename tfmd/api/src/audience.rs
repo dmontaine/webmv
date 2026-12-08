@@ -48,10 +48,12 @@ fn members(ctx: &Ctx, db: &str, aud: &Json) -> ApiResult<Vec<(String, Principal)
     let sys = &ctx.api.sys;
     let roles: Vec<Level> = aud.arr("roles").map(|a| a.iter().filter_map(|x| if let Json::Str(s) = x { Level::parse_role(s) } else { None }).collect()).unwrap_or_default();
     let people: Vec<String> = aud.arr("people").map(|a| a.iter().filter_map(|x| if let Json::Str(s) = x { Some(s.clone()) } else { None }).collect()).unwrap_or_default();
+    let listed = auth::authz::Audience { people, roles };
     let mut out: BTreeMap<String, Principal> = BTreeMap::new();
     for u in sys.users().map_err(ApiError::internal)? {
         let Some(p) = sys.principal(&u, db, None, false) else { continue };
-        if people.contains(&u.name) || roles.contains(&p.level) {
+        // (`app.use`: the person listed, or their role named)
+        if crate::facts::ask(auth::authz::Door::Api, &p, auth::authz::Privilege::AppUse, &auth::authz::Object::db(db).audience(Some(&listed))).is_ok() {
             out.insert(u.name.clone(), p);
         }
     }
@@ -72,7 +74,7 @@ fn placeholder(ty: &str) -> Json {
 /// Can `p` run this saved query?  The error of the query layer, when not.
 fn query_ok(st: &State, p: &Principal, qj: &Json) -> Result<(), String> {
     let mut params = Params::new();
-    params.insert("me".into(), Json::Str(p.user.clone()));
+    params.insert("me".into(), Json::Str(p.user().to_string()));
     params.insert("today".into(), Json::Str("2026-01-01".into()));
     for d in qj.arr("params").map(|v| v.as_slice()).unwrap_or(&[]) {
         if let Some(n) = d.str("name") {

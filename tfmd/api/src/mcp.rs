@@ -18,7 +18,7 @@ use crate::agent_writes::{self, Agent};
 use crate::mcp_tools::{self, Outcome, MAX_RESULT, TOOLS};
 use crate::{client_addr, Api, ApiError, ApiResult, Ctx};
 use auth::jx::{self, Get};
-use auth::{Level, Token, User};
+use auth::{Token, User};
 use http::{Request, Response};
 use journal::audit::{Action, Outcome as AuditOutcome};
 use text::json::Json;
@@ -285,26 +285,13 @@ pub(crate) fn serve_as(api: &Api, req: &Request, req_id: &str, who_out: &mut Opt
     }
     // The gates: the developer role, the person's ai flag, the database's ai_enabled.  Each refusal is the one 403
     // (`permission.denied`, with its reason and, for a closed switch, the switch) and is audited.
-    let refuse = |why: &'static str, e: ApiError| -> Response {
-        let _ = audit(api, &who, AuditOutcome::Denied, "refused", &format!("; {}", why), "not read");
-        e.into_response_for(req_id)
-    };
-    // The API gates come first: an agent's token is an API token, so the person's api flag and the
-    // database's api_enabled switch are needed besides the ai ones.
-    if let Err(r) = api.sys.token_gate(&user, &token.db) {
-        return refuse("api gate", crate::err::gate_error(r));
-    }    let level = api.sys.principal(&user, &token.db, Some(&token), false).map(|p| p.level);
-    if level != Some(Level::Developer) {
-        return refuse("developer only", ApiError::denied("role", "MCP serves the developer role only, and this token's person is not a developer in the token's database. Ask an administrator for the developer role."));
-    }
-    if !user.ai {
-        return refuse("ai flag off", ApiError::gate("ai", "This person's ai flag is off. An administrator turns it on first."));
-    }
-    if !api.sys.ai_enabled(&token.db) {
-        return refuse("ai_enabled off", ApiError::gate("ai_enabled", "AI agents are off in this database. An administrator turns on its ai_enabled setting first."));
-    }
-    if !token.has_scope("read") {
-        return refuse("scope", ApiError::denied("scope", "This token lacks the read scope. Make a token that has it."));
+    // The API gates come first: an agent's token is an API token, so the person's api flag and the database's api_enabled switch are
+    // needed besides the ai ones (`mcp.use`: its own order, kept - see the comment of `auth::authz`).
+    let principal = api.sys.principal(&user, &token.db, Some(&token), false);
+    let subject = auth::authz::Subject::request(auth::authz::Door::Mcp, &user, Some(&token), false).with_principal(principal.as_ref());
+    if let Err(d) = auth::authz::decide(&subject, auth::authz::Privilege::McpUse, &auth::authz::Object::db(&token.db), &crate::facts::Facts::new(api)) {
+        let _ = audit(api, &who, AuditOutcome::Denied, "refused", &format!("; {}", d.note.unwrap_or("")), "not read");
+        return ApiError::from(d).into_response_for(req_id);
     }
     if req.body.len() > MAX_BODY {
         let data = problem_data(413, "http.body_too_large", "The request is larger than 1 MiB. Send less in one request.", req_id);

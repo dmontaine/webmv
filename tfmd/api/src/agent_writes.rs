@@ -538,8 +538,9 @@ fn call_subroutine(c: &Caller, ag: &Agent, a: &Args) -> Result<Outcome, String> 
     let Some(info) = j.arr("items").into_iter().flatten().find(|p| p.str("name").is_some_and(|n| n.eq_ignore_ascii_case(&name)) && p.boolean("api") == Some(true)) else {
         return Ok(refused("call.not_found", "There is no API subroutine of that name in the live deployment."));
     };
-    if !matches!(info.get("runs_as"), None | Some(Json::Null)) {
-        return Ok(refused("mcp.definer_rights", "That subroutine runs with definer rights, not as its caller. An agent can never ask for it."));
+    let definer = !matches!(info.get("runs_as"), None | Some(Json::Null));
+    if let Err(d) = auth::authz::decide(&auth::authz::Subject::offered_to(None), auth::authz::Privilege::AgentDefiner, &auth::authz::Object::db(&db).runs_as(definer), &auth::authz::NoFacts) {
+        return Ok(refused(d.code, &d.detail));
     }
     let params: Vec<(String, String)> = info.arr("params").into_iter().flatten().filter_map(|p| Some((p.str("name")?.to_string(), p.str("direction").unwrap_or("in").to_string()))).collect();
     for (k, _) in &given {

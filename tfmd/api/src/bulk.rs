@@ -22,6 +22,8 @@ use crate::queries::{query_error, ApiHost};
 use crate::recshape::{self, Lens};
 use crate::records::{locked, with_txn};
 use crate::Ctx;
+use crate::facts::ask;
+use auth::authz::{Door, Object, Privilege};
 use auth::jx::{self, Get};
 use auth::Right;
 use http::{timefmt, Response};
@@ -63,9 +65,8 @@ fn open_token(ctx: &Ctx, token: &str) -> ApiResult<Json> {
     }
     let j = json::parse(&text).map_err(|_| bad())?;
     let me = ctx.principal()?;
-    if j.str("user") != Some(&me.user) || j.str("db") != Some(&ctx.dbh()?.name) {
-        return Err(ApiError::denied("role", "This plan was made by someone else, or for another database. Plan again yourself."));
-    }
+    let dbname = &ctx.dbh()?.name;
+    ask(Door::Api, me, Privilege::BulkPlan, &Object::db(dbname).owner(j.str("user")).plan_db(j.str("db")))?;
     if j.num("exp").unwrap_or(0) < audit::now_ms() {
         return Err(ApiError::new(410, "bulk.plan_expired", "The plan expired. Plan again."));
     }
@@ -109,9 +110,9 @@ fn select(ctx: &Ctx, file: &str, where_: &Json) -> ApiResult<Selected> {
     let host = ApiHost { dbh, p, client: ctx.client.clone() };
     let snap = dbh.db.store().snapshot()?;
     let mut params = Params::new();
-    params.insert("me".into(), Json::Str(p.user.clone()));
+    params.insert("me".into(), Json::Str(p.user().to_string()));
     params.insert("today".into(), Json::Str(crate::apps::today(&st)));
-    let out = dbh.engine.run(&snap.as_ref(), &st, &host, &p.user, Input::Tree(&tree), &params, &mut RunCtx::default()).map_err(query_error)?;
+    let out = dbh.engine.run(&snap.as_ref(), &st, &host, p.user(), Input::Tree(&tree), &params, &mut RunCtx::default()).map_err(query_error)?;
     drop(snap);
     let max = ctx.api.sys.bulk_max_records() as usize;
     let mut ids: Vec<Vec<u8>> = out.result.rows.iter().filter_map(|r| r.first()).filter_map(|c| if let query::Cell::Text(t) = c { Some(t.clone().into_bytes()) } else { None }).collect();
@@ -148,9 +149,9 @@ pub(crate) fn matching_ids(ctx: &Ctx, file: &str, where_: &str) -> ApiResult<Vec
     let host = ApiHost { dbh, p, client: ctx.client.clone() };
     let snap = dbh.db.store().snapshot()?;
     let mut params = Params::new();
-    params.insert("me".into(), Json::Str(p.user.clone()));
+    params.insert("me".into(), Json::Str(p.user().to_string()));
     params.insert("today".into(), Json::Str(crate::apps::today(&st)));
-    let out = dbh.engine.run(&snap.as_ref(), &st, &host, &p.user, Input::Tree(&tree), &params, &mut RunCtx::default()).map_err(query_error)?;
+    let out = dbh.engine.run(&snap.as_ref(), &st, &host, p.user(), Input::Tree(&tree), &params, &mut RunCtx::default()).map_err(query_error)?;
     drop(snap);
     let mut ids: Vec<Vec<u8>> = out.result.rows.iter().filter_map(|r| r.first()).filter_map(|c| if let query::Cell::Text(t) = c { Some(t.clone().into_bytes()) } else { None }).collect();
     ids.sort();
@@ -326,7 +327,7 @@ fn plan_rows(ctx: &mut Ctx, b: &Json) -> ApiResult<Response> {
     batch.put(BULK_PLAN_ROWS, format!("bulkrows/{}", rid).as_bytes(), &sealed);
     batch.put(BULK_PLAN_ROWS_EXPIRY, format!("bulkrowsexp/{}", rid).as_bytes(), exp.to_string().as_bytes());
     dbh.db.commit(batch, &[]).map_err(ApiError::internal)?;
-    let payload = jx::obj(vec![("user", jx::s(&p.user)), ("db", jx::s(&dbh.name)), ("file", jx::s(&file)), ("mode", jx::s("rows")), ("rows_id", jx::s(&rid)), ("selection", jx::s(&digest)), ("count", jx::n(ok.len() as u64)), ("exp", jx::n(exp))]);
+    let payload = jx::obj(vec![("user", jx::s(p.user())), ("db", jx::s(&dbh.name)), ("file", jx::s(&file)), ("mode", jx::s("rows")), ("rows_id", jx::s(&rid)), ("selection", jx::s(&digest)), ("count", jx::n(ok.len() as u64)), ("exp", jx::n(exp))]);
     let token = token_of(ctx, &payload)?;
     plan_audit(ctx, &dbh.name, &p.actor(), info.ks, &format!("bulk plan {} selected {}", file, ok.len()), &format!("{{\"file\":{},\"selected\":{},\"rows\":true}}", Json::Str(file.clone()).to_text(), ok.len()))?;
     Ok(Response::new(200).json(
@@ -371,7 +372,7 @@ pub fn plan(ctx: &mut Ctx) -> ApiResult<Response> {
     #[cfg(not(any(test, feature = "test-hooks")))]
     let life = crate::BULK_PLAN_MS;
     let exp = audit::now_ms() + life;
-    let payload = jx::obj(vec![("user", jx::s(&p.user)), ("db", jx::s(&dbh.name)), ("file", jx::s(&file)), ("where", where_.clone()), ("set", set.clone()), ("selection", jx::s(&sel.digest)), ("count", jx::n(sel.ids.len() as u64)), ("exp", jx::n(exp))]);
+    let payload = jx::obj(vec![("user", jx::s(p.user())), ("db", jx::s(&dbh.name)), ("file", jx::s(&file)), ("where", where_.clone()), ("set", set.clone()), ("selection", jx::s(&sel.digest)), ("count", jx::n(sel.ids.len() as u64)), ("exp", jx::n(exp))]);
     let token = token_of(ctx, &payload)?;
     plan_audit(ctx, &dbh.name, &p.actor(), sel.info.ks, &format!("bulk plan {} selected {}", file, sel.ids.len()), &format!("{{\"file\":{},\"selected\":{}}}", Json::Str(file.clone()).to_text(), sel.ids.len()))?;
     Ok(Response::new(200).json(
@@ -514,7 +515,7 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
     let secret = jx::obj(vec![("file", jx::s(&file)), ("records", recs)]).to_text();
     // historical identifier (the project was "tfmd"); kept: changing it would make existing data unreadable
     let sealed = crypto::seal(&undo_seal(ctx)?, format!("tfmd bulk undo {}", undo_id).as_bytes(), secret.as_bytes());
-    let meta = jx::obj(vec![("runner", jx::s(&p.user)), ("at", jx::n(now)), ("expires", jx::n(expires)), ("file", jx::s(&file)), ("changed", jx::n(changed.len() as u64)), ("state", jx::s("ready"))]);
+    let meta = jx::obj(vec![("runner", jx::s(p.user())), ("at", jx::n(now)), ("expires", jx::n(expires)), ("file", jx::s(&file)), ("changed", jx::n(changed.len() as u64)), ("state", jx::s("ready"))]);
     let entry = Entry {
         time_ms: now,
         session: 0,
@@ -590,9 +591,7 @@ pub fn undo(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let meta_key = format!("bulkmeta/{}", id).into_bytes();
     let meta = dbh.db.store().get(BULK_UNDO_META, &meta_key)?.and_then(|v| json::parse(&String::from_utf8_lossy(&v)).ok()).ok_or_else(|| ApiError::new(404, "bulk.not_found", "There is no such bulk update."))?;
-    if meta.str("runner") != Some(&p.user) && !p.elevated {
-        return Err(ApiError::denied("role", "Only the person who ran this update, or an admin in admin mode, may undo it."));
-    }
+    ask(Door::Api, &p, Privilege::BulkCancel, &Object::db(&dbh.name).owner(meta.str("runner")))?;
     if meta.num("expires").unwrap_or(0) < audit::now_ms() {
         return Err(ApiError::new(410, "bulk.undo_expired", "The undo record has expired. It is kept for the number of days the bulk_undo_days setting says."));
     }

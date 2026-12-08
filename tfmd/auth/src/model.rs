@@ -129,7 +129,8 @@ impl Rights {
         [Right::Read, Right::Create, Right::Update, Right::Delete, Right::Run].into_iter().filter(|r| self.has(*r)).map(Right::name).collect()
     }
     /// What a role gives on every file before any narrowing: everything, for both roles (a
-    /// read-only person is a user whose grants narrow a file to `read`).
+    /// read-only person is a user whose grants narrow a file to `read`).  Its level is ignored today: the callers in `auth` and
+    /// `api` say `Rights::ALL`; the definer path of the program side (authz-0b) is the one caller left.
     pub fn of_level(_l: Level) -> Rights {
         Rights::ALL
     }
@@ -609,30 +610,72 @@ impl Token {
 }
 
 /// Who is calling and what that allows in one database.
+///
+/// What decides is private to `auth` (authz-0a): every decision is asked of `authz::decide`, and the rest of the system can read
+/// only what it SHOWS (the user's name, the role's name, the actor).  A principal is made by `System::principal`,
+/// `System::admin_principal` and `Principal::for_agent` (which only takes rights away), and, for tests only, by
+/// `Principal::for_test` behind the `test-support` feature.  No constructor a release build has takes a level from its caller.
 #[derive(Debug, Clone)]
 pub struct Principal {
-    pub user: String,
-    pub level: Level,
-    pub files: BTreeMap<String, Rights>,
-    pub decrypt: BTreeMap<String, Vec<u32>>,
+    pub(crate) user: String,
+    pub(crate) level: Level,
+    pub(crate) files: BTreeMap<String, Rights>,
+    pub(crate) decrypt: BTreeMap<String, Vec<u32>>,
     /// The id of the API token, when the call came with one.
-    pub token: Option<String>,
-    pub ai: bool,
+    pub(crate) token: Option<String>,
+    pub(crate) ai: bool,
     /// The user's `os` grant in this database (see `Grant::os`).
-    pub os: bool,
+    pub(crate) os: bool,
     /// The call comes from a session in admin mode (a person holding the admin role who
     /// elevated). Never true for a token.
-    pub elevated: bool,
+    pub(crate) elevated: bool,
     /// The database's `users_read_raw` setting: users (not only developers) may read raw records.
-    pub raw_read: bool,
+    pub(crate) raw_read: bool,
 }
 
 impl Principal {
+    /// The principal for a person's act through the agent door: whatever the person holds, an agent reads encrypted fields masked,
+    /// no program of an agent's reaches the operating system, and admin mode is never lent.
+    pub fn for_agent(mut self) -> Principal {
+        self.decrypt.clear();
+        self.os = false;
+        self.elevated = false;
+        self
+    }
+
+    /// The name of the person.
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    /// The one constructor for tests (a principal with no token, no flags): the user, the role, the file narrowing and the decrypt
+    /// grants.  Only with the `test-support` feature (or in `auth`'s own tests): a release build does not have it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(user: &str, level: Level, files: BTreeMap<String, Rights>, decrypt: BTreeMap<String, Vec<u32>>) -> Principal {
+        Principal { user: user.to_string(), level, files, decrypt, token: None, ai: false, os: false, elevated: false, raw_read: false }
+    }
+
+    /// The name of the role, for display (`developer`, `user`).
+    pub fn role_name(&self) -> &'static str {
+        self.level.name()
+    }
+
+    /// The id of the token the call came with, for display and for whose a held result is.
+    pub fn token_id(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    /// TEMPORARY, for the program side (authz-0b deletes it): the `os` grant the runner hands the trust.
+    pub fn temp_os_grant(&self) -> bool {
+        self.os
+    }
+
     /// The caller's rights on one file: the role's, narrowed by the grant.  A grant that names NO file leaves the role's rights
     /// on every file; once it names any file, the person reaches only the files it names, each with exactly the rights listed,
     /// and a file it does not name gives no rights at all.  Every path asks here, so the rule is one rule.
     pub fn rights_for(&self, file: &str) -> Rights {
-        let base = Rights::of_level(self.level);
+        // (both roles have every right before the grant narrows it: `Rights::of_level` ignored its level)
+        let base = Rights::ALL;
         match self.files.get(file) {
             Some(r) => base.and(*r),
             None if self.files.is_empty() => base,
@@ -644,7 +687,7 @@ impl Principal {
     /// rule does not reach it: a program the grant does not name keeps the role's rights, because whatever files the program
     /// touches are asked for under the caller's own grants (`rights_for`) when it runs.
     pub fn rights_for_program(&self, name: &str) -> Rights {
-        let base = Rights::of_level(self.level);
+        let base = Rights::ALL;
         match self.files.get(name) {
             Some(r) => base.and(*r),
             None => base,
@@ -675,7 +718,7 @@ mod rights_tests {
     use super::*;
 
     fn who(files: &[(&str, Rights)]) -> Principal {
-        Principal { user: "u".into(), level: Level::User, files: files.iter().map(|(f, r)| (f.to_string(), *r)).collect(), decrypt: BTreeMap::new(), token: None, ai: false, os: false, elevated: false, raw_read: false }
+        Principal::for_test("u", Level::User, files.iter().map(|(f, r)| (f.to_string(), *r)).collect(), BTreeMap::new())
     }
 
     #[test]
