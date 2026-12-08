@@ -289,6 +289,10 @@ fn usage() -> i32 {
 }
 
 fn main() {
+    // DF-28 B1: bound glibc's malloc arenas BEFORE any thread but this one is started (glibc fixes its arena limit once more than 8 arenas
+    // exist and then ignores the call, and never removes arenas already made).  It reads only `MALLOC_ARENA_MAX` and `GLIBC_TUNABLES`
+    // (a plain number the operator set stands) and starts nothing; the outcome is recorded in `oslayer::malloc` for `wmv serve`'s log line.
+    oslayer::malloc::bound_arenas(limits::MALLOC_ARENAS);
     let mut args: Vec<Vec<u8>> = std::env::args_os().skip(1).map(|a| a.into_vec()).collect();
     // `wmv --version` (also `-V`, `version`): one line, nothing opened; with any extra argument it is a usage error
     if matches!(args.first().map(|a| a.as_slice()), Some(b"--version") | Some(b"-V") | Some(b"version")) {

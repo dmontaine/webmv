@@ -316,7 +316,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 404 | `program.not_found` | There is no such program in that deployment. |
 | 404 | `query.list_missing` | There is no such saved list. List the saved lists first. |
 | 404 | `query.not_found` | There is no such query in this app. |
-| 404 | `query.result_not_found` | There is no such held result. It expired, or it is not this session's; run the query again. |
+| 404 | `query.result_not_found` | There is no such held result. It expired, was let go to make room, or is not this session's; run the query again. |
 | 404 | `record.not_found` | There is no such record. |
 | 404 | `report.no_printer` | There is no such printer for this database. The detail lists its printers. |
 | 404 | `report.not_found` | There is no such report in the live deployment. |
@@ -835,7 +835,9 @@ A decimal is a string at its column's scale (`"250.50"`), an `integer` a number,
 sentence), and a `warnings` list when the query ran but probably is not what you meant. A large or sorted answer is **held** and
 carries `result_id`, `expires_at` (when the hold ends) and `next`, a cursor, with a `Link` header to the next page:
 `GET /dbs/{db}/results/{id}?cursor=NEXT&page_size=2` (`DELETE` drops it). `limit` there only caps how many rows the result serves in
-all. `POST /dbs/{db}/query/explain` returns `{"plan":{...},"tree":{...}}` without running. Select lists
+all. One owner (a token, or a signed-in person without one, or an app session) keeps at most 6 held results per database: a 7th lets go
+of one already read to its end, else the least recently used, and fetching that one answers `404 query.result_not_found`; run the query
+again. `POST /dbs/{db}/query/explain` returns `{"plan":{...},"tree":{...}}` without running. Select lists
 (`SELECT ... TO name`, then `USING name`) persist on the server between calls; saving one needs the `create` scope. Parameters are
 values, never text spliced into the sentence, so an injection attempt is only a value. Full language: [queries.md](queries.md).
 

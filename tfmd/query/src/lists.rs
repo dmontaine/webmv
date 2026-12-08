@@ -8,6 +8,16 @@
 //!
 //! List 0 is not here: it belongs to one run or console session (`RunCtx`) and never crosses
 //! an API call (query design section 7).
+//!
+//! Held results are kept per OWNER, at most `limits::HELD_RESULTS_PER_OWNER` (6) of one owner's in one engine (one database) (DF-28).  The
+//! owner is whatever string the caller passes; the callers use three keys that cannot collide, because a user name is lower-case letters,
+//! digits and `_ - .` only: the API's `result_owner` (`token ...` when the call came with a token, else the bare user name, shared by all
+//! that user's sessions and studio tabs), and the app routes' `session_owner` (`app:...`: app, session and user).  A 7th answer lets go of
+//! one of the owner's OWN (never another owner's): one already served to its end first, else the least recently used (ties by the older
+//! making); a SELECT's answer is never counted as served to its end, as it is held to be saved.  A fetch racing a let-go is safe: `get`
+//! hands back an `Arc`, so a page being written finishes from it, though its cells are already given back (the budget bounds what is
+//! HELD, not what is being written).  What is let go (or expires) is moved out of the map under the lock, its cells given back inside
+//! it, and freed only after the lock is released.
 
 use crate::error::{QResult, QueryError};
 use crate::result::ResultSet;
@@ -172,6 +182,12 @@ struct Held {
     rs: Arc<ResultSet>,
     expires: Instant,
     cells: usize,
+    /// The engine's sequence number at `put` (the tie-break of "least recently used").
+    made: u64,
+    /// The last use: `put`, `get`.
+    last: Instant,
+    /// Served to its end (the page that told the client there is no more); never a SELECT's answer.
+    done: bool,
 }
 
 /// Answers held for paging.
@@ -199,16 +215,18 @@ impl Results {
         (self.budget.cap() as usize, self.ttl)
     }
 
-    /// Lets go of what has expired, giving its cells back.
-    fn sweep(&self, m: &mut HashMap<String, Held>) {
+    /// Lets go of what has expired, giving its cells back; the answers are returned so the caller frees them after the lock is released.
+    fn sweep(&self, m: &mut HashMap<String, Held>) -> Vec<Held> {
         let now = Instant::now();
-        m.retain(|_, h| {
-            let keep = h.expires > now;
-            if !keep {
+        let gone: Vec<String> = m.iter().filter(|(_, h)| h.expires <= now).map(|(id, _)| id.clone()).collect();
+        let mut out = Vec::with_capacity(gone.len());
+        for id in gone {
+            if let Some(h) = m.remove(&id) {
                 self.budget.give_back(Holder::Result, h.cells as u64);
+                out.push(h);
             }
-            keep
-        });
+        }
+        out
     }
 
     fn make_id(&self) -> String {
@@ -227,8 +245,10 @@ impl Results {
     /// caller says the server is busy).
     pub fn put(&self, owner: &str, rs: ResultSet) -> QResult<String> {
         let cells = rs.cells();
+        // declared before the guard, so it is freed after the lock is released (the guard drops first)
+        let mut dead: Vec<Held>;
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        self.sweep(&mut m);
+        dead = self.sweep(&mut m);
         if !self.budget.take(Holder::Result, cells as u64) {
             self.budget.note_refused();
             return Err(QueryError::new(
@@ -236,25 +256,63 @@ impl Results {
                 format!("the held results are full: holding this answer would pass {} cells for the whole server; fetch or let the earlier ones expire, or narrow the query", self.budget.cap()),
             ));
         }
+        // the cells are taken; the owner is charged for one more than it holds, for this moment (accepted, DF-28 H1).  Let go of the owner's
+        // own until fewer than the limit are held besides the new one: done first, then the least recently used, ties by the older making.
+        let mut mine = m.values().filter(|h| h.owner == owner).count();
+        while mine >= limits::HELD_RESULTS_PER_OWNER {
+            let victim = m.iter().filter(|(_, h)| h.owner == owner).min_by_key(|(_, h)| (!h.done, h.last, h.made)).map(|(id, _)| id.clone());
+            let Some(victim) = victim else { break };
+            if let Some(h) = m.remove(&victim) {
+                self.budget.give_back(Holder::Result, h.cells as u64);
+                dead.push(h);
+            }
+            mine -= 1;
+        }
         let id = self.make_id();
-        m.insert(id.clone(), Held { owner: owner.to_string(), rs: Arc::new(rs), expires: Instant::now() + self.ttl, cells });
+        let made = self.seq.fetch_add(1, Ordering::Relaxed);
+        m.insert(id.clone(), Held { owner: owner.to_string(), rs: Arc::new(rs), expires: Instant::now() + self.ttl, cells, made, last: Instant::now(), done: false });
+        drop(m);
+        drop(dead);
         Ok(id)
     }
 
-    /// The held result of `owner` (another owner's id is as good as unknown).
+    /// The held result of `owner` (another owner's id is as good as unknown).  A fetch is a use.
     pub fn get(&self, owner: &str, id: &str) -> Option<Arc<ResultSet>> {
+        let dead: Vec<Held>;
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        self.sweep(&mut m);
-        m.get(id).filter(|h| h.owner == owner).map(|h| h.rs.clone())
+        dead = self.sweep(&mut m);
+        let out = m.get_mut(id).filter(|h| h.owner == owner).map(|h| {
+            h.last = Instant::now();
+            h.rs.clone()
+        });
+        drop(m);
+        drop(dead);
+        out
     }
 
-    /// The held results of `owner`: (id, file it selected from or "", rows, seconds left).
+    /// The page about to be sent carries no `next`: the answer has been read to its end, so it is the first to be let go when the owner holds
+    /// too many.  A SELECT's answer is held to be saved and is never done.
+    pub fn served_to_end(&self, owner: &str, id: &str) {
+        let dead: Vec<Held>;
+        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        dead = self.sweep(&mut m);
+        if let Some(h) = m.get_mut(id).filter(|h| h.owner == owner && h.rs.selected.is_none()) {
+            h.done = true;
+        }
+        drop(m);
+        drop(dead);
+    }
+
+    /// The held results of `owner`: (id, file it selected from or "", rows, seconds left).  Not a use.
     pub fn list(&self, owner: &str) -> Vec<(String, String, u64, u64)> {
+        let dead: Vec<Held>;
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        self.sweep(&mut m);
+        dead = self.sweep(&mut m);
         let mut v: Vec<(String, String, u64, u64)> =
             m.iter().filter(|(_, h)| h.owner == owner).map(|(id, h)| (id.clone(), h.rs.selected.as_ref().map(|s| s.file.clone()).unwrap_or_default(), h.rs.row_count, h.expires.saturating_duration_since(now).as_secs())).collect();
+        drop(m);
+        drop(dead);
         v.sort();
         v
     }
@@ -262,12 +320,21 @@ impl Results {
     pub fn drop_result(&self, owner: &str, id: &str) -> bool {
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if m.get(id).is_some_and(|h| h.owner == owner) {
-            if let Some(h) = m.remove(id) {
+            let gone = m.remove(id);
+            if let Some(h) = &gone {
                 self.budget.give_back(Holder::Result, h.cells as u64);
             }
+            drop(m);
+            drop(gone);
             return true;
         }
         false
+    }
+
+    /// How many results `owner` holds.
+    pub fn count_for(&self, owner: &str) -> usize {
+        let m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        m.values().filter(|h| h.owner == owner).count()
     }
 
     pub fn ttl_secs(&self) -> u64 {

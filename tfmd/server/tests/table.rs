@@ -210,9 +210,11 @@ fn a_table_that_does_not_fit_the_servers_held_cells_pages_by_keyset_and_drops_no
     assert_eq!((u.num("cells"), u.num("tables"), u.num("results")), (Some(40), Some(1), Some(0)), "{}", u.to_text());
     // held query results fill what is left: 40 rows of two columns (the ID too) are 80 cells each; the twelfth (1000 cells in all) fits, and one
     // more is busy
+    // (two owners, six each: one owner holds at most 6 held query results since DF-28)
     let mut results = 0;
     loop {
-        let r = fx.dev.post(&format!("{}/query", DB), r#"{"sentence":"LIST ITEMS NAME","page_size":10}"#);
+        let who = if results % 2 == 0 { &fx.dev } else { &fx.dev2 };
+        let r = who.post(&format!("{}/query", DB), r#"{"sentence":"LIST ITEMS NAME","page_size":10}"#);
         if r.status == 503 {
             assert_eq!(r.code(), "server.busy", "{}", r.text());
             assert!(r.header("retry-after").is_some() && r.text().contains("held") && r.text().contains("narrow the query"), "{}", r.text());

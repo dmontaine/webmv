@@ -19,6 +19,8 @@ basic-check = { path = "../basic-check" }
 install = { path = "../install" }
 mcpcli = { path = "../mcpcli" }
 query = { path = "../query" }
+limits = { path = "../limits" }
+oslayer = { path = "../oslayer" }
 
 [dev-dependencies]
 catalog = { path = "../catalog" }
@@ -32,4 +34,3 @@ auth = { path = "../auth" }
 crypto = { path = "../crypto" }
 journal = { path = "../journal" }
 settings = { path = "../settings" }
-limits = { path = "../limits" }

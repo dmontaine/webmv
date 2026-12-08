@@ -403,6 +403,10 @@ pub fn query_results(ctx: &mut Ctx) -> ApiResult<Response> {
     let mut body = result_json(&shown, offset, count);
     let end = offset + count;
     let next = if end < cap { Some(paging::encode_cursor(&format!("o:{}", end))) } else { None };
+    if next.is_none() {
+        // the client is told there is no more (a `limit` counts): this answer is the first to be let go when the owner holds too many
+        dbh.engine.results.served_to_end(&result_owner(&p), &id);
+    }
     if let Json::Obj(items) = &mut body {
         items.push(("result_id".into(), jx::s(&id)));
         items.push(("next".into(), next.as_deref().map_or(Json::Null, jx::s)));

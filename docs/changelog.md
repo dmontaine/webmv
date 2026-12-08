@@ -6,6 +6,28 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## The server's memory stops climbing under load (DF-28, 7 Dec 2026)
+
+**Fixed (DF-28), held query results:** old: every answer longer than a page, or a SELECT's, stayed held for 15 minutes whether or not it
+was read to its end, and one token (or person, or app session) could hold any number of them, so many clients paging large answers made
+the server's memory climb; new: one owner keeps at most 6 held query results per database (an owner is a token, or a signed-in person
+without a token, or an app session) - when a 7th is held, one already read to its end, else the least recently used, is let go, and
+fetching it answers `404 query.result_not_found` (the app route's words now say "let go to make room"); another owner's answers are never
+touched. The studio's dashboard draws three tiles at a time instead of all at once, and a tile whose answer was let go asks once more.
+
+**Fixed (DF-28), malloc arenas:** old: glibc kept up to 8 memory arenas for each core of the machine, so a server on a 32-core computer
+held many times the memory of the same server on a small one; new: every `wmv` process keeps at most 8 (a constant, not a setting), and
+`wmv serve` writes one log line, `memory arenas: 8 (WebMV)`, to say so. A plain number the operator set in `MALLOC_ARENA_MAX` or
+`GLIBC_TUNABLES` wins (the line then says which, for example `memory arenas: 16 (MALLOC_ARENA_MAX)`); a value that is not a plain number
+is not taken. The two new limits are `query.held_per_owner` and `server.malloc_arenas` in [limits.md](limits.md).
+
+## The os-helper decides "a regular file" on the file it opened (DF-26, 7 Dec 2026)
+
+**Fixed (DF-26):** old: OSREAD of a named pipe held the program's run for 30 seconds until the helper was stopped, and a pipe put in place
+between the helper's check and its open could do the same to OSWRITE and sequential files; new: a pipe, socket, device or directory is
+refused at once with "not a regular file", the decision is taken on the opened file, a file is truncated only after it, and a file another
+program holds under a lease is answered "the file is in use by another program; try again later".
+
 ## The os-helper makes and uses no socket (DF-24, 7 Dec 2026)
 
 **Fixed (DF-24):** old: the confined helper process of an approved program's OS access (OSREAD, OSWRITE, sequential files) could still

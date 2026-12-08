@@ -10,3 +10,8 @@ rust-version = "1.93"
 [[test]]
 name = "confine_probes"
 harness = false
+
+# DF-28: the arena bound is made before any thread, so these tests have no libtest (it starts a thread first); each case is a child process.
+[[test]]
+name = "malloc_arenas"
+harness = false

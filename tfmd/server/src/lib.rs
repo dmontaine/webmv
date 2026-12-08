@@ -357,6 +357,9 @@ impl Server {
             }));
         }
         api.set_ready(true);
+        // DF-28 B2a: what `wmv`'s main recorded of the malloc arena bound - the record only, never re-derived from the environment (a server
+        // started by a test, which never ran `main`, says it was not set); to the log, never stdout
+        api.log("info", &oslayer::malloc::log_line(oslayer::malloc::arena_bound()), vec![]);
         api.log("info", "listening", vec![("socket", socket.as_ref().map_or(text::json::Json::Null, |p| auth::jx::s(&p.display().to_string()))), ("port", tcp.map_or(text::json::Json::Null, |a| auth::jx::n(a.port() as u64)))]);
         // what this start bound, to be removed at the stop only if it is still its own (DF-20 W3a)
         let ident_of = |p: &Option<PathBuf>| p.as_ref().and_then(|p| undo.sockets.iter().find(|(q, _)| q == p).and_then(|(_, id)| *id));

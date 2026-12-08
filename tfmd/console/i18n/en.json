@@ -173,7 +173,7 @@
 "problem.query.path": "The path through the relationships is not valid. Name fields that lead from file to file.",
 "problem.query.pattern_too_long": "A LIKE pattern has more than 1,000 elements. Use a shorter pattern.",
 "problem.query.removed_keyword": "That word was removed from the query language. The detail names its replacement.",
-"problem.query.result_not_found": "There is no such held result. It expired, or it is not this session's; run the query again.",
+"problem.query.result_not_found": "There is no such held result. It expired, was let go to make room, or is not this session's; run the query again.",
 "problem.query.snapshot_expired": "The read snapshot ran out. Run the query again.",
 "problem.query.store": "The store failed while the query ran. Try again; if it repeats, tell an administrator.",
 "problem.query.syntax": "The query is not a sentence of the query language. The position member says where; the suggestions member says what was meant.",

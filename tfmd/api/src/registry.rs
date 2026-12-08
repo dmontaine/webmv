@@ -162,7 +162,7 @@ pub static PROBLEMS: &[Problem] = &[
     p("query.snapshot_expired", 409, "The read snapshot ran out. Run the query again.", &[]),
     p("query.store", 500, "The store failed while the query ran. Try again; if it repeats, tell an administrator.", &[]),
     p("query.audit", 500, "The audit trail could not be written, so the read was refused. Tell an administrator.", &[]),
-    p("query.result_not_found", 404, "There is no such held result. It expired, or it is not this session's; run the query again.", &[]),
+    p("query.result_not_found", 404, "There is no such held result. It expired, was let go to make room, or is not this session's; run the query again.", &[]),
     p("query.not_found", 404, "There is no such query in this app.", &[]),
     p("list.not_found", 404, "There is no such saved list.", &["list"]),
     p("list.save_failed", 500, "The list could not be saved. Try again.", &["list"]),

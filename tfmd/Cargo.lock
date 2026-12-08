@@ -771,6 +771,7 @@ dependencies = [
  "limits",
  "locales",
  "mcpcli",
+ "oslayer",
  "query",
  "querycli",
  "record",

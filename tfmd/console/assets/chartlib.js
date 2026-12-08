@@ -16,6 +16,36 @@ import { cellString } from './reportlib.js';
 /** The most points one chart draws: rows times y columns (`wmv limits`, chart.points). */
 export const MAX_POINTS = 5000;
 
+/** How many tiles of one dashboard run at once (DF-28 H8): the server holds at most 6 query answers per person, so a run starts few. */
+export const TILE_POOL = 3;
+
+/**
+ * Draws `count` tiles through a pool of `limit`: `task(i)` is a tile's whole work (its query and every page of it) and finishes before the
+ * pool takes another tile into that place.  `current()` is asked before each tile is taken: a run that has been replaced takes no more
+ * tiles (the ones it has started finish).  Resolves when this run has taken and finished all it will.
+ */
+export async function runTilePool(count, task, current, limit = TILE_POOL) {
+  let next = 0;
+  const worker = async () => {
+    while (current() && next < count) {
+      const i = next;
+      next += 1;
+      await task(i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, count)) }, () => worker()));
+}
+
+/**
+ * A tile's answer, asked again ONCE when the server says its held answer is gone (404 `query.result_not_found`: let go to make room, or
+ * expired on a slow tab); a second refusal is the answer.  `start()` runs the tile's query and reads what it needs: `{ ok, status, data }`.
+ */
+export async function answerWithRerun(start) {
+  const r = await start();
+  if (!r.ok && r.status === 404 && r.data && r.data.code === 'query.result_not_found') return start();
+  return r;
+}
+
 /** The types, in the order the chart panel offers them. */
 export const TYPES = ['bar', 'line', 'area', 'pie', 'scatter', 'heatmap', 'gauge', 'funnel', 'treemap'];
 

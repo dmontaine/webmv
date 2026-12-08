@@ -15,14 +15,28 @@
 //! to other domains; a system-call filter (seccomp) answers "not permitted" to every socket call,
 //! `io_uring`, the `ptrace` family, `pidfd_getfd` and `execve`, so it cannot reach the server's
 //! administration socket nor run a program.  If the kernel offers no Landlock or no seccomp the helper
-//! reports it and exits: it never runs unconfined.  Only regular files are opened, so a read cannot
-//! hang on a pipe or a device.  A helper that makes a call of a foreign architecture is killed by the
-//! kernel; the server then writes the audit event `os.helper.killed`.
+//! reports it and exits: it never runs unconfined.  A helper that makes a call of a foreign
+//! architecture is killed by the kernel; the server then writes the audit event `os.helper.killed`.
+//!
+//! Only regular files are opened (DF-26).  Every file the helper opens for a program goes through
+//! `open_regular`: the path is checked first (`std::fs::metadata`, links followed, so a known pipe,
+//! socket, device or directory is refused without being opened); the file is then opened with
+//! `O_NONBLOCK | O_NOCTTY` and never `O_TRUNC`, so an open cannot wait for a peer or a lease; and the
+//! decision is taken on the OPENED descriptor (`fstat`), which closes the window between the check and
+//! the open.  A write that replaces a file truncates only after that decision.  Symbolic links are
+//! followed (Landlock judges the resolved file).  `O_NONBLOCK` stays set: it has no effect on a regular
+//! file.  So a read cannot hang on a pipe, a socket or a device; it is not a promise about every
+//! pseudo-file the kernel shows as regular.  The size limit is kept exactly: a read takes at most the
+//! limit plus one byte.  OSDELETE keeps its check-then-remove: a swap in that window removes only a name
+//! inside the approved folder and never blocks.  Accepted: a pipe swapped in between the check and a
+//! read-write open is opened (Linux lets that open succeed) and then refused, which wakes a peer
+//! blocked in its own open of that pipe.
 
 use basic_vm::{OsPermit, OsReply, OsRequest, OsSession};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -287,7 +301,7 @@ impl Seq {
             return Err("the file was opened READONLY".into());
         }
         if self.file.is_none() {
-            let f = OpenOptions::new().read(true).write(true).create(true).append(self.append).truncate(false).open(&self.path).map_err(describe)?;
+            let f = open_regular(&self.path, How { read: true, write: true, create: true, append: self.append }).map_err(Open::text)?;
             self.file = Some(f);
         }
         Ok(self.file.as_mut().expect("just opened"))
@@ -310,6 +324,94 @@ struct Helper {
 
 fn is_missing(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::NotFound
+}
+
+// Linux values, the same on x86-64 and aarch64 (asm-generic/fcntl.h, errno-base.h); declared here so the product needs no libc crate.
+/// Open without waiting for a peer or a lease; left set afterwards (no effect on a regular file).
+const O_NONBLOCK: i32 = 0o4000;
+/// Never make the opened file this process's controlling terminal.
+const O_NOCTTY: i32 = 0o400;
+const ENXIO: i32 = 6;
+const EAGAIN: i32 = 11; // EWOULDBLOCK is the same number
+const ENODEV: i32 = 19;
+const EISDIR: i32 = 21;
+
+const NOT_REGULAR: &str = "not a regular file";
+const IN_USE: &str = "the file is in use by another program; try again later";
+const TOO_BIG: &str = "the file is larger than the limit";
+/// The reply to APPEND with OVERWRITE, the product's own words (they were std's until DF-26).
+const APPEND_AND_OVERWRITE: &str = "append and truncate cannot both be enabled";
+
+/// How a file is opened; never truncating (the caller truncates after the decision, R6).
+#[derive(Clone, Copy)]
+struct How {
+    read: bool,
+    write: bool,
+    create: bool,
+    append: bool,
+}
+
+/// Why an open did not give a file.
+enum Open {
+    /// The path does not exist.
+    Missing,
+    Failed(String),
+}
+
+impl Open {
+    fn text(self) -> String {
+        match self {
+            Open::Missing => describe(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Open::Failed(m) => m,
+        }
+    }
+
+    fn reply(self) -> OsReply {
+        OsReply::Failed(self.text())
+    }
+}
+
+/// The inner step: open without O_TRUNC, with O_NONBLOCK and O_NOCTTY, then decide on the opened descriptor.
+fn open_regular_inner(path: &Path, how: How) -> Result<File, Open> {
+    let mut o = OpenOptions::new();
+    o.read(how.read).write(how.write).create(how.create).append(how.append).truncate(false).custom_flags(O_NONBLOCK | O_NOCTTY);
+    let f = match o.open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            return Err(match e.raw_os_error() {
+                Some(ENXIO) | Some(ENODEV) | Some(EISDIR) => Open::Failed(NOT_REGULAR.into()),
+                Some(EAGAIN) => Open::Failed(IN_USE.into()),
+                _ if is_missing(&e) => Open::Missing,
+                _ => Open::Failed(describe(e)),
+            })
+        }
+    };
+    match f.metadata() {
+        Ok(md) if md.is_file() => Ok(f),
+        Ok(_) => Err(Open::Failed(NOT_REGULAR.into())), // dropped here: closed, nothing written or truncated
+        Err(e) => Err(Open::Failed(describe(e))),
+    }
+}
+
+/// The one opener of every file a program names: the path check (a known non-regular file is refused without being opened;
+/// any other metadata error is left for the open to report), then the inner step.
+fn open_regular(path: &Path, how: How) -> Result<File, Open> {
+    if let Ok(md) = std::fs::metadata(path) {
+        if !md.is_file() {
+            return Err(Open::Failed(NOT_REGULAR.into()));
+        }
+    }
+    open_regular_inner(path, how)
+}
+
+/// Reads at most `max` bytes; one more byte than that means the source is longer than the limit.
+fn read_capped(r: impl Read, max: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    r.take(max + 1).read_to_end(&mut bytes).map_err(describe)?;
+    if bytes.len() as u64 > max {
+        return Err(TOO_BIG.into());
+    }
+    Ok(bytes)
 }
 
 impl Helper {
@@ -354,28 +456,24 @@ impl Helper {
                 self.handles.remove(&h);
                 OsReply::Ok
             }
-            "osread" => match File::open(path) {
-                Err(e) if is_missing(&e) => OsReply::Missing,
-                Err(e) => OsReply::Failed(describe(e)),
+            "osread" => match open_regular(Path::new(path), How { read: true, write: false, create: false, append: false }) {
+                Err(Open::Missing) => OsReply::Missing,
+                Err(e) => e.reply(),
                 Ok(f) => match f.metadata() {
                     Err(e) => OsReply::Failed(describe(e)),
-                    Ok(md) if !md.is_file() => OsReply::Failed("not a regular file".into()),
-                    Ok(md) if md.len() > MAX_FILE => OsReply::Failed("the file is larger than the limit".into()),
-                    Ok(_) => {
-                        let mut bytes = Vec::new();
-                        match f.take(MAX_FILE).read_to_end(&mut bytes) {
-                            Err(e) => OsReply::Failed(describe(e)),
-                            Ok(_) => match String::from_utf8(bytes) {
-                                Ok(t) => OsReply::Text(t),
-                                Err(_) => OsReply::Failed("the file is not valid UTF-8".into()),
-                            },
-                        }
-                    }
+                    Ok(md) if md.len() > MAX_FILE => OsReply::Failed(TOO_BIG.into()),
+                    Ok(_) => match read_capped(f, MAX_FILE) {
+                        Err(m) => OsReply::Failed(m),
+                        Ok(bytes) => match String::from_utf8(bytes) {
+                            Ok(t) => OsReply::Text(t),
+                            Err(_) => OsReply::Failed("the file is not valid UTF-8".into()),
+                        },
+                    },
                 },
             },
-            "oswrite" => match std::fs::metadata(path) {
-                Ok(md) if !md.is_file() => OsReply::Failed("not a regular file".into()),
-                _ => match std::fs::write(path, data.as_bytes()) {
+            "oswrite" => match open_regular(Path::new(path), How { read: false, write: true, create: true, append: false }) {
+                Err(e) => e.reply(),
+                Ok(mut f) => match f.set_len(0).and_then(|_| f.write_all(data.as_bytes())) {
                     Ok(()) => OsReply::Ok,
                     Err(e) => OsReply::Failed(describe(e)),
                 },
@@ -411,22 +509,26 @@ impl Helper {
         let mut q = Seq { path: p.clone(), file: None, reader: None, readonly, append };
         if existed {
             if readonly {
-                match File::open(&p) {
+                // READONLY with OVERWRITE never truncates
+                match open_regular(&p, How { read: true, write: false, create: false, append: false }) {
                     Ok(f) => q.reader = Some(BufReader::new(f)),
-                    Err(e) => return OsReply::Failed(describe(e)),
+                    Err(e) => return e.reply(),
                 }
             } else {
-                let mut o = OpenOptions::new();
-                o.read(true).write(true);
-                if append {
-                    o.append(true);
+                if append && overwrite {
+                    return OsReply::Failed(APPEND_AND_OVERWRITE.into());
                 }
-                if overwrite {
-                    o.truncate(true);
-                }
-                match o.open(&p) {
-                    Ok(f) => q.file = Some(f),
-                    Err(e) => return OsReply::Failed(describe(e)),
+                match open_regular(&p, How { read: true, write: true, create: false, append }) {
+                    Ok(f) => {
+                        if overwrite {
+                            // after the decision on the opened file, never at the open
+                            if let Err(e) = f.set_len(0) {
+                                return OsReply::Failed(describe(e));
+                            }
+                        }
+                        q.file = Some(f);
+                    }
+                    Err(e) => return e.reply(),
                 }
             }
         } else if readonly {
@@ -506,5 +608,294 @@ pub fn run_helper(_args: &[Vec<u8>]) -> i32 {
         if !say(&mut out, &reply) {
             return 2;
         }
+    }
+}
+
+// DF-26: the helper called directly, unconfined.  Every op runs in a thread whose answer is awaited for 5 s, so a regression fails
+// instead of hanging the test run.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, FileTypeExt};
+    use std::os::unix::io::AsRawFd;
+    use std::process::Command;
+
+    extern "C" {
+        fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const F_SETLEASE: i32 = 1024;
+    const F_RDLCK: i32 = 0;
+    const SIGIO: i32 = 29;
+    const SIG_IGN: usize = 1;
+
+    /// Runs `f` in a thread and waits at most 5 s for its answer.
+    fn timed<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(5)).expect("the call did not answer within 5 s")
+    }
+
+    fn new_helper() -> Helper {
+        Helper { handles: HashMap::new(), next: 1 }
+    }
+
+    fn op(name: &'static str, path: &Path, data: &'static str, mode: u8) -> OsReply {
+        let p = path.to_str().unwrap().to_string();
+        timed(move || new_helper().handle(name, &p, data, 0, mode))
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("wmv-df26-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn make_fifo(p: &Path) {
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path that outlives the call; mkfifo only reads it.
+        assert_eq!(unsafe { mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+    }
+
+    fn still_fifo(p: &Path) {
+        assert!(std::fs::symlink_metadata(p).unwrap().file_type().is_fifo(), "the FIFO is still a FIFO");
+    }
+
+    fn refused() -> OsReply {
+        OsReply::Failed(NOT_REGULAR.into())
+    }
+
+    /// Every op of the helper on `p`, each of which must answer "not a regular file".
+    fn every_op_refuses(p: &Path) {
+        assert_eq!(op("osread", p, "", 0), refused(), "osread");
+        assert_eq!(op("oswrite", p, "x", 0), refused(), "oswrite");
+        for (mode, what) in [(4u8, "read-only"), (0, "read-write"), (2, "overwrite"), (1, "append"), (3, "append and overwrite"), (8, "create")] {
+            assert_eq!(op("openseq", p, "", mode), refused(), "sequential {}", what);
+        }
+    }
+
+    fn read(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap()
+    }
+
+    fn handle_of(r: OsReply) -> u32 {
+        match r {
+            OsReply::Handle { handle, .. } => handle,
+            other => panic!("wanted a handle, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn t1_fifo_is_refused_at_once() {
+        let d = scratch("t1");
+        let p = d.join("pipe");
+        make_fifo(&p);
+        every_op_refuses(&p);
+        still_fifo(&p);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn t2_directory_is_refused() {
+        let d = scratch("t2");
+        every_op_refuses(&d);
+        assert!(d.is_dir());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn t3_regular_file_as_before() {
+        let d = scratch("t3");
+        let p = d.join("f.txt");
+        let ps = p.to_str().unwrap().to_string();
+        std::fs::write(&p, "hello world").unwrap();
+        assert_eq!(op("osread", &p, "", 0), OsReply::Text("hello world".into()));
+        assert_eq!(op("oswrite", &p, "abc", 0), OsReply::Ok);
+        assert_eq!(read(&p), "abc");
+        // overwrite: emptied, then the program's lines
+        std::fs::write(&p, "one\ntwo\nthree\n").unwrap();
+        let q = ps.clone();
+        let r = timed(move || {
+            let mut h = new_helper();
+            let id = handle_of(h.handle("openseq", &q, "", 0, 2));
+            assert_eq!(h.handle("writeseq", "", "new", id, 0), OsReply::Ok);
+            h.handle("closeseq", "", "", id, 0)
+        });
+        assert_eq!(r, OsReply::Ok);
+        assert_eq!(read(&p), "new\n");
+        // append: kept and added
+        let q = ps.clone();
+        timed(move || {
+            let mut h = new_helper();
+            let id = handle_of(h.handle("openseq", &q, "", 0, 1));
+            assert_eq!(h.handle("writeseq", "", "more", id, 0), OsReply::Ok);
+            h.handle("closeseq", "", "", id, 0)
+        });
+        assert_eq!(read(&p), "new\nmore\n");
+        // append with overwrite: today's reply, the file untouched
+        assert_eq!(op("openseq", &p, "", 3), OsReply::Failed("append and truncate cannot both be enabled".into()));
+        assert_eq!(read(&p), "new\nmore\n");
+        // read-only with overwrite never truncates
+        let q = ps.clone();
+        let first = timed(move || {
+            let mut h = new_helper();
+            let id = handle_of(h.handle("openseq", &q, "", 0, 6));
+            h.handle("readseq", "", "", id, 0)
+        });
+        assert_eq!(first, OsReply::Text("new".into()));
+        assert_eq!(read(&p), "new\nmore\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn t4_symlinks() {
+        let d = scratch("t4");
+        let target = d.join("target.txt");
+        std::fs::write(&target, "linked").unwrap();
+        let link = d.join("link");
+        symlink(&target, &link).unwrap();
+        assert_eq!(op("osread", &link, "", 0), OsReply::Text("linked".into()));
+        assert_eq!(op("oswrite", &link, "changed", 0), OsReply::Ok);
+        assert_eq!(read(&target), "changed");
+        let fifo = d.join("pipe");
+        make_fifo(&fifo);
+        let flink = d.join("flink");
+        symlink(&fifo, &flink).unwrap();
+        assert_eq!(op("osread", &flink, "", 0), refused());
+        assert_eq!(op("oswrite", &flink, "x", 0), refused());
+        still_fifo(&fifo);
+        let made = d.join("made.txt");
+        let dangling = d.join("dangling");
+        symlink(&made, &dangling).unwrap();
+        assert!(!made.exists());
+        assert_eq!(op("oswrite", &dangling, "new", 0), OsReply::Ok);
+        assert_eq!(read(&made), "new");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn t5_missing_file() {
+        let d = scratch("t5");
+        let p = d.join("none.txt");
+        assert_eq!(op("osread", &p, "", 0), OsReply::Missing);
+        assert_eq!(op("openseq", &p, "", 4), OsReply::Missing);
+        assert!(!p.exists());
+        assert!(matches!(op("openseq", &p, "", 8), OsReply::Handle { existed: true, .. }));
+        assert!(p.is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn t6_dev_null() {
+        let p = Path::new("/dev/null");
+        assert_eq!(op("osread", p, "", 0), refused());
+        assert_eq!(op("oswrite", p, "x", 0), refused());
+        assert_eq!(op("openseq", p, "", 4), refused());
+        assert_eq!(op("openseq", p, "", 0), refused());
+    }
+
+    #[test]
+    fn t7_socket_file() {
+        // a short path: sun_path holds 108 bytes
+        let p = std::env::temp_dir().join(format!("w26-{}.s", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let l = std::os::unix::net::UnixListener::bind(&p).expect("bind a socket file");
+        every_op_refuses(&p);
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_socket());
+        drop(l);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn t8_the_inner_step_decides_on_the_descriptor() {
+        let d = scratch("t8");
+        let p = d.join("pipe");
+        make_fifo(&p);
+        for (how, what) in [
+            (How { read: true, write: false, create: false, append: false }, "read"),
+            (How { read: true, write: true, create: false, append: false }, "read-write"),
+            (How { read: false, write: true, create: false, append: false }, "write, no reader"),
+        ] {
+            let q = p.clone();
+            match timed(move || open_regular_inner(&q, how)) {
+                Err(Open::Failed(m)) => assert_eq!(m, NOT_REGULAR, "{}", what),
+                _ => panic!("{}: a FIFO was not refused", what),
+            }
+        }
+        still_fifo(&p);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn t9_the_cap_is_exercised() {
+        let longer = read_capped(std::io::repeat(b'a').take(MAX_FILE + 1), MAX_FILE);
+        assert_eq!(longer, Err(TOO_BIG.to_string()));
+        let exact = read_capped(std::io::repeat(b'a').take(MAX_FILE), MAX_FILE).unwrap();
+        assert_eq!(exact.len() as u64, MAX_FILE);
+        assert_eq!(read_capped(&b"abcdef"[..], 5), Err(TOO_BIG.to_string()));
+        assert_eq!(read_capped(&b"abcde"[..], 5), Ok(b"abcde".to_vec()));
+    }
+
+    /// The child of T10: takes a read lease on the file named in the environment, says so, and waits for its input to close.
+    #[test]
+    fn df26_lease_child() {
+        let Ok(path) = std::env::var("WMV_DF26_LEASE_FILE") else { return };
+        let f = File::open(&path).unwrap();
+        // SAFETY: signal and fcntl are called with plain integers on a descriptor this process owns; SIGIO is ignored so the lease
+        // break does not end the child.
+        let rc = unsafe {
+            signal(SIGIO, SIG_IGN);
+            fcntl(f.as_raw_fd(), F_SETLEASE, F_RDLCK)
+        };
+        if rc != 0 {
+            println!("WMV-DF26 nolease {}", std::io::Error::last_os_error());
+        } else {
+            println!("WMV-DF26 ready");
+        }
+        let _ = std::io::stdout().flush();
+        let mut sink = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut sink);
+    }
+
+    #[test]
+    fn t10_a_lease_is_reported_not_waited_on() {
+        let d = scratch("t10");
+        let p = d.join("leased.txt");
+        std::fs::write(&p, "held").unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["df26_lease_child", "--nocapture", "--test-threads=1"])
+            .env("WMV_DF26_LEASE_FILE", &p)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                // the harness prints "test NAME ... " first on the same line
+                if let Some(at) = line.find("WMV-DF26") {
+                    let _ = tx.send(line[at..].to_string());
+                    return;
+                }
+            }
+            let _ = tx.send("WMV-DF26 child ended".to_string());
+        });
+        let said = rx.recv_timeout(Duration::from_secs(20)).expect("the child did not report");
+        if said == "WMV-DF26 ready" {
+            assert_eq!(op("oswrite", &p, "x", 0), OsReply::Failed(IN_USE.into()));
+            assert_eq!(read(&p), "held");
+        } else {
+            println!("t10 SKIPPED: a lease cannot be taken here ({})", said);
+        }
+        drop(child.stdin.take());
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

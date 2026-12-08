@@ -1780,7 +1780,7 @@ pub fn app_results(ctx: &mut Ctx) -> ApiResult<Response> {
     let a = open_app(ctx, ctx.param("app"))?;
     let owner = session_owner(ctx, &a)?;
     let id = ctx.param("id").to_string();
-    let held = a.dbh.engine.results.get(&owner, &id).ok_or_else(|| ApiError::new(404, "query.result_not_found", "There is no such held result. It expired, or it is not this session's; run the query again."))?;
+    let held = a.dbh.engine.results.get(&owner, &id).ok_or_else(|| ApiError::new(404, "query.result_not_found", "There is no such held result. It expired, was let go to make room, or is not this session's; run the query again."))?;
     for old in ["offset", "limit"] {
         if ctx.req.query_param(old).is_some() {
             return Err(ApiError::bad(format!("The {} member is not used any more. Page with page_size and cursor.", old)));
@@ -1789,11 +1789,16 @@ pub fn app_results(ctx: &mut Ctx) -> ApiResult<Response> {
     let page = paging::page_req(ctx)?;
     let (offset, limit) = (page.offset()?, page.size);
     if ctx.req.query_param("format").is_some_and(|f| f == "csv") {
+        // the whole answer in one call: read to its end
+        a.dbh.engine.results.served_to_end(&owner, &id);
         return Ok(Response::new(200).bytes("text/csv; charset=utf-8", held.shown(false).to_csv().into_bytes()));
     }
     let mut body = held.shown(false).to_json(offset, limit);
     let after = offset + limit;
     let next = if after < held.rows.len() { Some(paging::encode_cursor(&format!("o:{}", after))) } else { None };
+    if next.is_none() {
+        a.dbh.engine.results.served_to_end(&owner, &id);
+    }
     if let Json::Obj(m) = &mut body {
         m.push(("result_id".into(), jx::s(&id)));
         m.push(("next".into(), next.as_deref().map_or(Json::Null, jx::s)));

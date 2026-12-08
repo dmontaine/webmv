@@ -11,7 +11,7 @@
 import { setFlags, useTable, whenLeaving } from './actionui.js';
 import { call } from './api.js';
 import { chartCard, loadAll } from './chart.js';
-import { MAX_POINTS, figureOf, missingValues, prepare, queriesOf, refuseRows, startValues, tableOf, tileClass, tileKind, tileParams } from './chartlib.js';
+import { MAX_POINTS, answerWithRerun, figureOf, missingValues, prepare, queriesOf, refuseRows, runTilePool, startValues, tableOf, tileClass, tileKind, tileParams } from './chartlib.js';
 import { announce, button, enc, errorBox, h, input, mount, problemText } from './dom.js';
 import { t } from './i18n.js';
 import { DASHBOARD } from './tables.js';
@@ -77,16 +77,20 @@ export async function dashboardPage(main, db, name, app) {
   let drawn = []; // the cards of the last run, to dispose
   let showData = false;
   let timer = null;
-  let running = 0;
+  let running = 0; // the number of the latest run: an older run takes no more tiles
+  let going = 0; // runs not yet finished (a replaced run's started tiles finish): the refresh timer waits for none
 
   const dispose = () => { for (const c of drawn) c.dispose(); drawn = []; };
   whenLeaving(() => { dispose(); if (timer) clearInterval(timer); timer = null; });
 
   /** Runs one tile's saved query as this door allows: the whole answer or what the tile needs of it. */
   async function answerOf(tile, kind) {
-    const first = await call('POST', queryPath(tile.query), { params: tileParams(tile, values, decls), page_size: PAGE });
-    if (kind === 'table') return first.ok ? { ok: true, data: first.data } : first;
-    return loadAll(first, morePath, MAX_POINTS);
+    // the server holds only a few answers per person: one that was let go (404 query.result_not_found) is asked for once more
+    return answerWithRerun(async () => {
+      const first = await call('POST', queryPath(tile.query), { params: tileParams(tile, values, decls), page_size: PAGE });
+      if (kind === 'table') return first.ok ? { ok: true, data: first.data } : first;
+      return loadAll(first, morePath, MAX_POINTS);
+    });
   }
 
   async function drawTile(tile, i, body) {
@@ -132,7 +136,13 @@ export async function dashboardPage(main, db, name, app) {
       return { body, el: h('section', { class: tileClass(tile), id, 'data-tile': String(i), 'data-kind': tileKind(tile), 'aria-labelledby': `${id}-h` }, h('h2', { id: `${id}-h` }, tile.title), body) };
     });
     mount(grid, bodies.map((b) => b.el));
-    await Promise.all(tiles.map((tile, i) => drawTile(tile, i, bodies[i].body)));
+    going += 1;
+    try {
+      // three tiles at a time, each finished (its query and all its pages) before the next starts; a replaced run takes no more
+      await runTilePool(tiles.length, (i) => drawTile(tiles[i], i, bodies[i].body), () => mine === running);
+    } finally {
+      going -= 1;
+    }
     if (mine !== running) return;
     mount(status, h('p', { class: 'hint', id: 'dash-done' }, t('dash.done', { n: tiles.length, queries: queriesOf(def).length })));
     announce(t('dash.done', { n: tiles.length, queries: queriesOf(def).length }));
@@ -172,7 +182,7 @@ export async function dashboardPage(main, db, name, app) {
       button(t('chart.data.show_all'), () => { showData = !showData; for (const c of drawn) c.toggleData(showData); }, { id: 'dash-data' })),
     status,
     grid);
-  if (def.refresh_seconds) timer = setInterval(() => { if (document.visibilityState !== 'hidden') run(); }, def.refresh_seconds * 1000);
+  if (def.refresh_seconds) timer = setInterval(() => { if (document.visibilityState !== 'hidden' && going === 0) run(); }, def.refresh_seconds * 1000);
   main.focus();
   await run();
 }

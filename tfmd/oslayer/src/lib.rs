@@ -8,6 +8,7 @@
 
 pub mod capture;
 pub mod confine;
+pub mod malloc;
 pub mod seccomp;
 pub mod secret;
 pub mod tz;

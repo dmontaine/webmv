@@ -801,6 +801,31 @@ fn saved_queries_run_with_typed_params_and_results_are_bound_to_the_session() {
 }
 
 #[test]
+fn an_app_session_keeps_six_held_results_and_lets_go_of_its_own() {
+    // DF-28 T7 (the app route) and T13 (the csv form): a 7th held answer lets go of one read to its end first, else the least recently used,
+    // and the let-go id answers 404 with the new words
+    let fx = setup();
+    let run = || {
+        let r = fx.user.post(&format!("{}/queries/bystatus/run", APP), r#"{"params":{"status":"open"},"page_size":1}"#);
+        assert_eq!(r.status, 200, "{}", r.text());
+        r.json().str("result_id").unwrap_or_else(|| panic!("{}", r.text())).to_string()
+    };
+    let get = |id: &str| fx.user.get(&format!("{}/results/{}?page_size=1", APP, id));
+    let ids: Vec<String> = (0..7).map(|_| run()).collect();
+    let r = get(&ids[0]);
+    assert_eq!((r.status, r.code().as_str()), (404, "query.result_not_found"), "{}", r.text());
+    assert!(r.text().contains("was let go to make room"), "{}", r.text());
+    assert!(r.text().contains("run the query again"), "{}", r.text());
+    assert_eq!(get(&ids[1]).status, 200);
+    // the csv form reads the whole answer: it is done, and goes first though ids[2] is older and ids[1] was used
+    let csv = fx.user.get(&format!("{}/results/{}?format=csv", APP, ids[4]));
+    assert_eq!(csv.status, 200, "{}", csv.text());
+    run();
+    assert_eq!(get(&ids[4]).status, 404, "the answer read to its end went first");
+    assert_eq!(get(&ids[2]).status, 200);
+}
+
+#[test]
 fn batch_writes_are_one_transaction_or_one_by_one_as_asked() {
     let fx = setup();
     let batch = |c: &Client, body: &str| c.post(&format!("{}/batch", recs("orders")), body);
