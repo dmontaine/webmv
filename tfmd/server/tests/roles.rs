@@ -149,10 +149,21 @@ fn admin_mode_ends_by_the_window_by_leaving_and_by_signing_out_and_each_is_audit
     env.sys().set_elevate_window(2, "test", "local").unwrap();
     let c = signed_in(&env, "admin1");
     // The window: two seconds as set; then the session goes on with the person's own rights.
+    // (DF-30: the expiry is checked against the clock read before and after the call - the server's now + the window, exactly; a
+    // stalled machine cannot fail it.  The same clock: `Api::now()` is `http::timefmt::now_ms()`, as `auth_now()`.)
+    let before = auth_now();
     let r = c.elevate_with(ADMIN_PW, &code_at("admin1", -1));
+    let after = auth_now();
     assert_eq!(r.status, 200, "{}", r.text());
-    assert!((0..=2).contains(&seconds_until(&r.json(), "expires_at").unwrap()), "{}", r.text());
-    assert_eq!(c.get("/api/v1/system/users").status, 200);
+    let until = r.json().str("expires_at").and_then(http::timefmt::parse_iso8601);
+    let until = until.unwrap_or_else(|| panic!("expires_at (null if the call itself outlived the window): {}", r.text()));
+    assert!(before + 2000 <= until && until <= after + 2000, "{} <= {} <= {}: {}", before + 2000, until, after + 2000, r.text());
+    // Inside the window admin mode works - asserted only when the call surely began and ended inside it (a stall past the window
+    // proves nothing here; other tests cover admin mode in its window).
+    let r = c.get("/api/v1/system/users");
+    if auth_now() < until {
+        assert_eq!(r.status, 200, "{}", r.text());
+    }
     std::thread::sleep(Duration::from_millis(2300));
     assert_denied(&c.get("/api/v1/system/users"), "admin_mode", "after the window");
     assert_eq!(c.get("/api/v1/system/session").json().boolean("elevated"), Some(false));
@@ -175,22 +186,24 @@ fn admin_mode_ends_by_the_window_by_leaving_and_by_signing_out_and_each_is_audit
 
 #[test]
 fn the_idle_and_absolute_timeouts_still_end_a_session_in_admin_mode() {
-    let env = Env::with(Opts { settings: vec![("session_idle_seconds", "2")], ..Opts::default() });
+    // (DF-41: 5-second timeouts, so sign-in + elevate on a stalled machine still fit; the margins past them are one-sided)
+    let env = Env::with(Opts { settings: vec![("session_idle_seconds", "5")], ..Opts::default() });
     let c = signed_in(&env, "admin1");
     assert_eq!(c.elevate("admin1").status, 200);
-    std::thread::sleep(Duration::from_millis(2700));
+    std::thread::sleep(Duration::from_millis(5700));
     let r = c.get("/api/v1/system/users");
     assert_eq!((r.status, r.code()), (401, "auth.required".to_string()), "admin mode must not keep an idle session alive");
     wait_entry(&env, "admin1", "elevated: admin mode ended with the session");
 
-    let env = Env::with(Opts { settings: vec![("session_absolute_seconds", "2")], ..Opts::default() });
+    let env = Env::with(Opts { settings: vec![("session_absolute_seconds", "5")], ..Opts::default() });
     let c = signed_in(&env, "admin1");
     assert_eq!(c.elevate("admin1").status, 200);
-    for _ in 0..8 {
+    for _ in 0..15 {
         std::thread::sleep(Duration::from_millis(400));
         c.get("/api/v1/dbs");
     }
-    assert_eq!(c.get("/api/v1/system/users").status, 401, "a busy session in admin mode ends at its absolute time");
+    let r = c.get("/api/v1/system/users");
+    assert_eq!((r.status, r.code()), (401, "auth.required".to_string()), "a busy session in admin mode ends at its absolute time");
 }
 
 #[test]

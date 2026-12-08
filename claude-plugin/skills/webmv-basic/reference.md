@@ -145,7 +145,7 @@ API parameter types (`name AS TYPE [OUT]` on a `SUBROUTINE ... API` line): text,
 
 COMMON lifetimes (one is required, B0130): session, run.
 
-## Diagnostic codes (189)
+## Diagnostic codes (188)
 
 B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv basic lint`). `fix` = `wmv basic lint --fix` repairs it mechanically.
 
@@ -206,7 +206,6 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0153 | error | this cannot be assigned to |  |
 | B0158 | error | no function, DEFFUN or routine of this name to call |  |
 | B0150 | warning | variable assigned but never read |  |
-| B0152 | warning | expression passed to a parameter the subroutine assigns |  |
 | B0159 | error | EXECUTE QUERY is removed | yes |
 | B0160 | error | EXECUTE COMMAND is removed |  |
 | B0161 | error | API parameter without a type |  |
@@ -216,7 +215,7 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0166 | error | constant expression required |  |
 | B0167 | error | wrong arguments for a known routine |  |
 | B0168 | error | bad type for a LOCAL variable or parameter |  |
-| B0169 | error | BYVAL / BYREF used wrongly |  |
+| B0169 | error | `byref` used wrongly |  |
 | B0170 | error | a constant the program declares is assigned (CONST, enum member, EQUATE, $define name) |  |
 | B0171 | error | jump out of TRY ... FINALLY |  |
 | B0172 | error | EXIT / CONTINUE names a loop that is not open |  |
@@ -341,6 +340,6 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B2031 | lint | number followed by a name |  |
 | B2032 | lint | CHAR(251-255) or a multi-byte delimiter |  |
 
-Retired codes, which `wmv basic explain CODE` still answers: B2010 is retired to B0276 (WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now); B2019 is retired to B0276 (WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now); B0143 is retired to B0113 (a local subroutine or a label that does not exist is one meaning, a label referenced but not defined: B0113 reports it now); B0151 is retired with no successor (a program no longer needs a final END, so there is nothing for it to report).
+Retired codes, which `wmv basic explain CODE` still answers: B2010 is retired to B0276 (WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now); B2019 is retired to B0276 (WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now); B0143 is retired to B0113 (a local subroutine or a label that does not exist is one meaning, a label referenced but not defined: B0113 reports it now); B0152 is retired with no successor (arguments go by value - an assignment to a parameter changes only the routine's copy; B0165 covers an expression passed to a `byref` parameter, B0254 the callee); B0151 is retired with no successor (a program no longer needs a final END, so there is nothing for it to report).
 
 B0144, B0149, B0153, B0158, B0280 and B0281 are reported by the compiler (`wmv basic run`, a deployment, a test), not by `wmv basic check`; `wmv basic explain CODE` says which in its `Reported by` line, and `wmv basic describe --format json` gives each code a `stage`. B0149 is a guard: a program that shows it is a defect in WebMV - report it.

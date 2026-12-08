@@ -1256,7 +1256,7 @@ Read more: [queries.md](queries.md).
 sentence.
 
 **In WebMV.** See [select lists](#select-lists-and-saved-lists). `SAVE-LIST` and `GET-LIST` are not words (`SAVE is not a verb`);
-`SAVING` is removed and names `SELECT file ... TO name`. Saved lists that are kept permanently are not yet built.
+`SAVING` is removed and names `SELECT file ... TO name`. A saved list is kept permanently with `POST /dbs/{db}/results/{id}/save`; `USING name` reads it after a restart (`"from_kept": true`).
 
 **How to do it in WebMV.** `SELECT file WHERE ... TO name`, then `LIST file columns USING name`, over the API. A permanent question is
 a saved query (`queries/NAME.query.json`) in a project. Read more: [queries.md](queries.md), [query-tree.md](query-tree.md).

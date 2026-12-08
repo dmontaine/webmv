@@ -863,8 +863,9 @@ impl Vm {
                     let who = r.pnames.get(i).map(|n| n.to_uppercase()).unwrap_or_default();
                     return Err(Raise::new("sys.program.byref", format!("Parameter {} of {} is BYREF: the caller passed an expression, not a variable", who, r.name.to_uppercase())));
                 }
-                Some("byval") => byval.push((i, args[i].clone())),
-                _ => {}
+                // by value is the rule; object code compiled before DF-45 may carry `None`, which is read as by value too
+                Some("byref") => {}
+                _ => byval.push((i, args[i].clone())),
             }
         }
         let mut vals = vec![Value::Unassigned; r.nlocals.max(r.nparams)];

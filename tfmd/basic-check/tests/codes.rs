@@ -199,17 +199,62 @@ fn catalog_references_are_checked_when_a_catalog_is_given() {
 }
 
 #[test]
-fn expressions_passed_to_assigned_parameters_are_found() {
+fn b0152_is_retired_and_never_fires() {
+    // DF-42 (R2): arguments go by value, so an expression passed to a plain parameter the callee assigns is clean (C11: no diagnostic at all)
     let dir = tmp("b0152");
     std::fs::write(dir.join("sub1.bas"), "subroutine sub1(a, b)\n   b = a + 1\n   return\nend\n").unwrap();
+    std::fs::write(dir.join("bump3.bas"), "subroutine bump3(n)\n   n = n + 1\nend subroutine\n").unwrap();
     let src = "x = 1\ny = 0\ncall sub1(x, y)\ncall sub1(x + 1, y)\ncall sub1(x, (y))\nprint y\nend\n";
     let opts = Options { project: Project::new(Some(dir.clone())), ..Default::default() };
     let ds = check_source(&dir.join("m.bas").to_string_lossy(), src, &opts);
-    let hits: Vec<_> = ds.iter().filter(|d| d.code == "B0152").collect();
-    // x + 1 goes to `a`, which sub1 only reads; (y) goes to `b`, which it assigns
-    assert_eq!(hits.len(), 1, "{:?}", ds.iter().map(|d| d.message.clone()).collect::<Vec<_>>());
-    assert!(hits[0].message.contains("parameter B"));
+    assert!(!ds.iter().any(|d| d.code == "B0152"), "{:?}", ds.iter().map(|d| d.message.clone()).collect::<Vec<_>>());
+    let clean = check_source(&dir.join("m2.bas").to_string_lossy(), "x = 1\ncall bump3(x + 1)\nprint x\n", &opts);
+    assert!(clean.is_empty(), "{:?}", clean.iter().map(|d| d.message.clone()).collect::<Vec<_>>());
+    let ex = basic_check::codes::explain_retired("B0152").expect("B0152 is retired");
+    assert!(ex.contains("retired") && ex.contains("B0165") && ex.contains("B0254"), "{}", ex);
+    assert!(basic_check::codes::lookup("B0152").is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn b0254_counts_pass_on_for_control_and_field_and_never_writes_byref_for_a_function() {
+    let opts = Options::default();
+    // U6: handed on to a byref parameter of a routine of the same file
+    let pass = "subroutine pass(n)\n   call inner(n)\n   return\nend\n\nsubroutine inner(byref q)\n   q = q + 1\nend subroutine\n";
+    let ds = check_source("pass.bas", pass, &opts);
+    let b: Vec<_> = ds.iter().filter(|d| d.code == "B0254").collect();
+    assert_eq!(b.len(), 1, "{:?}", codes_of(&ds));
+    assert_eq!(b[0].fix.as_ref().map(|f| f.edits.len()), Some(1));
+    // a `for` control variable and a field assignment count, one B0254 with one edit per parameter (C10)
+    let forv = "subroutine forv(i, k)\n   for i = 1 to 3\n      print i\n   next i\n   k<2> = 'x'\n   return\nend\n";
+    let ds = check_source("forv.bas", forv, &opts);
+    let b: Vec<_> = ds.iter().filter(|d| d.code == "B0254").collect();
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].fix.as_ref().map(|f| f.edits.len()), Some(2));
+    // U7 / C3: a whole-file function says it returns one value and carries no fix edit
+    let func = "function twice(n)\n   n = n * 2\n   return n\nend\n";
+    let ds = check_source("twice.bas", func, &opts);
+    let b: Vec<_> = ds.iter().filter(|d| d.code == "B0254").collect();
+    assert_eq!(b.len(), 1);
+    assert!(b[0].fix.is_none());
+    assert!(b[0].message.contains("returns one value") && !b[0].message.contains("write `byref`"), "{}", b[0].message);
+}
+
+#[test]
+fn the_argument_passing_codes_say_the_rule_and_no_removed_form() {
+    // DF-42 R1 / R8
+    let b0160 = basic_check::describe::explain("B0160").unwrap();
+    for w in ["by value", "byref", "call", "CAPTURING", "RETURNING"] {
+        assert!(b0160.contains(w), "{}", b0160);
+    }
+    assert!(!b0160.contains("by reference"));
+    let b0165 = basic_check::codes::lookup("B0165").unwrap();
+    for text in [b0165.explanation, b0165.bad, b0165.good] {
+        for removed in ["LOCAL FUNCTION", "gosub", "local subroutine"] {
+            assert!(!text.contains(removed), "{}: {}", removed, text);
+        }
+    }
+    assert!(!basic_check::codes::lookup("B0169").unwrap().title.to_lowercase().contains("byval"));
 }
 
 #[test]

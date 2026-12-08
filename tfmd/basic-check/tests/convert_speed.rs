@@ -98,9 +98,12 @@ fn convert(src: &str) -> String {
 }
 
 #[test]
-fn a_whole_file_function_gets_byref_on_the_parameter_it_assigns() {
-    let t = convert("function f(a, b)\n   b = a + 1\n   return a\nend\n");
-    assert!(t.starts_with("function f(a, byref b)\n"), "{}", t);
+fn a_whole_file_function_never_gets_byref_it_is_listed_for_a_person() {
+    // DF-45 U7 / C3: a function cannot take `byref` (it returns one value): B0254 is listed, never rewritten
+    let r = convert_source("t.bas", "function f(a, b)\n   b = a + 1\n   return a\nend\n", &Options::default(), None);
+    assert!(r.text.starts_with("function f(a, b)\n"), "{}", r.text);
+    assert!(!r.text.contains("byref"), "{}", r.text);
+    assert!(r.reports.iter().any(|x| format!("{:?}", x).contains("B0254")), "{:?}", r.reports);
 }
 
 #[test]
@@ -111,8 +114,8 @@ fn a_whole_file_function_that_assigns_nothing_gets_no_byref() {
 
 #[test]
 fn only_the_assigned_parameter_gets_byref_even_when_it_is_the_first() {
-    let t = convert("function f(a, b)\n   a = b + 1\n   return a\nend\n");
-    assert!(t.starts_with("function f(byref a, b)\n"), "{}", t);
+    let t = convert("subroutine f(a, b)\n   a = b + 1\n   return\nend\n");
+    assert!(t.starts_with("subroutine f(byref a, b)\n"), "{}", t);
 }
 
 #[test]
@@ -135,6 +138,9 @@ fn a_rewrite_refused_in_one_pass_is_made_in_a_later_pass_once_others_have_landed
 
 #[test]
 fn the_header_form_with_dotted_parameter_names_gets_byref_and_the_underscore_names() {
-    let t = convert("function !getlistv(name, list.var, count)\n   list.var = ''\n   count = 0\n   return name\nend\n");
+    let t = convert("subroutine !getlistv(name, list.var, count)\n   list.var = ''\n   count = 0\n   return\nend\n");
     assert!(t.contains("(name, byref list_var, byref count)"), "{}", t);
+    // (a function of the same header gets the underscore names and no `byref`: DF-45 U7)
+    let t = convert("function !getlistv(name, list.var, count)\n   list.var = ''\n   count = 0\n   return name\nend\n");
+    assert!(t.contains("(name, list_var, count)") && !t.contains("byref"), "{}", t);
 }

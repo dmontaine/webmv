@@ -179,8 +179,16 @@ fn rows_44_45_54_58_57_the_derived_settings_take_a_count_or_auto_and_the_old_nam
     let value = hs.num("value").unwrap();
     if value < 256 {
         assert_eq!((hs.num("pinned"), hs.num("held_to"), hs.str("held_by")), (Some(256), Some(value), Some("memory")), "{}", hs.to_text());
-        let items = admin.get("/api/v1/system/health").text();
-        assert!(items.contains("\"code\":\"pin_held\"") && items.contains("\"setting\":\"heavy_slots\"") && items.contains(&format!("pinned 256, held to {}: memory", value)), "{}", items);
+        // (DF-43: each request re-derives from the server's own resident memory, which moves between two requests; near a boundary
+        // the held value moves by at most 1 (Fable's bound: RSS drift is capped against a halved share and a run cost of at least
+        // 256 MiB).  The case where it would no longer be held at all needs roughly 128 GB - not asserted.)
+        let h = admin.get("/api/v1/system/health").json();
+        let item = h.arr("items").and_then(|a| a.iter().find(|i| i.str("code") == Some("pin_held") && i.str("setting") == Some("heavy_slots")).cloned());
+        let item = item.unwrap_or_else(|| panic!("no pin_held item for heavy_slots: {}", h.to_text()));
+        let detail = item.str("detail").unwrap_or("").to_string();
+        let n = detail.strip_prefix("pinned 256, held to ").and_then(|r| r.strip_suffix(": memory")).and_then(|n| n.parse::<u64>().ok());
+        let n = n.unwrap_or_else(|| panic!("detail not `pinned 256, held to N: memory`: {}", detail));
+        assert!(n.abs_diff(value) <= 1, "health held to {}, capacity {}: {}", n, value, h.to_text());
     }
     assert_eq!(pin(&admin, r#"{"heavy_slots": "auto", "http_workers": "auto"}"#).status, 200);
     let items = admin.get("/api/v1/system/health").text();

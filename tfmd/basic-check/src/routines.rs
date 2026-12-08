@@ -142,6 +142,40 @@ fn byref_edits(src: &str, start: usize, params: &[Param], assigned: &BTreeSet<St
     edits
 }
 
+/// The names of `stmts` handed to a `byref` parameter of a routine written in the same file (`call inner(n)` with `inner(byref q)`):
+/// before DF-45 the caller's variable followed such a hand-over, so it counts as assigned (U6).
+fn passed_on(stmts: &[Stmt], file_body: &[Stmt]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    walk_stmts(stmts, &mut |s| {
+        if let StmtKind::Generic { verb, items, .. } = &s.kind {
+            if verb != "call" {
+                return;
+            }
+            let Some(Item::Expr(Expr::Call(callee, args, _))) = items.first() else { return };
+            let params: Option<&Vec<Param>> = file_body.iter().find_map(|r| match &r.kind {
+                StmtKind::Routine { name, params, .. } if name == callee => Some(params),
+                _ => None,
+            });
+            let Some(params) = params else { return };
+            for (i, arg) in args.iter().enumerate() {
+                let (p, arg) = match crate::calls::named_arg(arg, params) {
+                    Some((label, _, val)) => (params.iter().find(|p| p.name == label), val),
+                    None => (params.get(i), arg),
+                };
+                if let (Some(p), Expr::Name(n, _)) = (p, arg) {
+                    if p.by.as_deref() == Some("byref") {
+                        out.insert(n.clone());
+                    }
+                }
+            }
+        }
+    });
+    out
+}
+
+/// The words of B0254 for a function: it returns one value, so `byref` is not written for it (U7).
+const B0254_FUNCTION: &str = "a parameter this function assigns is passed by value now (it was by reference): a function returns one value - return it, or make it a subroutine with a `byref` parameter";
+
 /// The fix of `local subroutine name ... end`: the routine written the one way (names stage 4): no `local`, the program's names it
 /// uses listed in a `shared` line, the closer `end subroutine`.
 fn local_fix(info: &SourceInfo, a: &Analysis, s: &Stmt, kind: &str, name: &str, params: &[Param], body: &[Stmt], all: &[Stmt]) -> Option<Fix> {
@@ -410,12 +444,18 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, _opts: &Options
         if let StmtKind::Header { params, flags, kind, .. } = &h.kind {
             if !flags.iter().any(|f| f == "api") {
                 let main: Vec<Stmt> = program.body.iter().filter(|s| !matches!(s.kind, StmtKind::Header { .. } | StmtKind::Routine { .. })).cloned().collect();
-                let assigned = assigned_names(&main);
+                let mut assigned = assigned_names(&main);
+                assigned.extend(passed_on(&main, &program.body));
                 let edits = byref_edits(src, h.span.start, params, &assigned);
                 if !edits.is_empty() {
-                    let mut d = mk(file, h.span, "B0254", Severity::Warning, format!("a parameter this {} assigns is passed by value now (it was by reference): write `byref` before it if the caller's variable should change", kind));
-                    d.fix = Some(Fix { description: "write `byref` before the parameters it assigns".into(), edits: edits.into() });
-                    out.push(d);
+                    if kind == "function" {
+                        // a function cannot take `byref` (it returns one value): said, with no edit
+                        out.push(mk(file, h.span, "B0254", Severity::Warning, B0254_FUNCTION.to_string()));
+                    } else {
+                        let mut d = mk(file, h.span, "B0254", Severity::Warning, format!("a parameter this {} assigns is passed by value now (it was by reference): write `byref` before it if the caller's variable should change", kind));
+                        d.fix = Some(Fix { description: "write `byref` before the parameters it assigns".into(), edits: edits.into() });
+                        out.push(d);
+                    }
                 }
             }
         }
@@ -432,7 +472,9 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, _opts: &Options
                 if kind != "subroutine" || name.is_empty() || prefix.iter().any(|p| p == "local") || flags.iter().any(|f| f == "api") {
                     continue;
                 }
-                let edits = byref_edits(src, s.span.start, params, &assigned_names(body));
+                let mut assigned = assigned_names(body);
+                assigned.extend(passed_on(body, &program.body));
+                let edits = byref_edits(src, s.span.start, params, &assigned);
                 if !edits.is_empty() {
                     let mut d = mk(file, s.span, "B0254", Severity::Warning, format!("a parameter this {} assigns is passed by value now (it was by reference): write `byref` before it if the caller's variable should change", kind));
                     d.fix = Some(Fix { description: "write `byref` before the parameters it assigns".into(), edits: edits.into() });

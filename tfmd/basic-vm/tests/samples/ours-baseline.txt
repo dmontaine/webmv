@@ -42,7 +42,7 @@ execlst | check 14:dbb97c31dd13e8d9 | lint 3:bf7f8f5975bee49c | fmt ok:de8db4362
 exit | check 8:2a16fc3ccd9000b7 | lint 2:8e755ac92d4c758c | fmt ok:bf9d3f4f02c7d918 | compile err:7:5f566312032aae60
 fixdir | check 30:de1ca8c93c755044 | lint 1:9ee708cdf0520ae6 | fmt ok:93e59e56c40f13fb | compile err:26:be79757a031738a7
 fstatuser | check 68:a781a751fa1dc6cb | lint 9:9cc038ee4fa2fe9b | fmt ok:45cc9a889b545bd5 | compile err:65:22b50ba0c772230d
-getlistv | check 14:297772c500ca0794 | lint 0:cbf29ce484222325 | fmt ok:6aff5937a575930e | compile err:11:c062cc402d4f77f4
+getlistv | check 14:b7d863a88b888b45 | lint 0:cbf29ce484222325 | fmt ok:6aff5937a575930e | compile err:11:c062cc402d4f77f4
 groupstore | check 1:31fed115803fbaa4 | lint 0:cbf29ce484222325 | fmt ok:341f09a132d0f428 | compile ok:70b55496fcd088ce:10
 home_entry | check 34:f39f44bed904d6b8 | lint 7:c0b509c1c795c6e4 | fmt ok:c040c8aedb5b397c | compile err:30:9a82d40093e6e193
 home_off | check 6:d6b4c54e1ff180b8 | lint 3:d4957bdd8c00e43e | fmt ok:1ec7c7c6a7f6518f | compile err:4:6cc285bcec1ce3a7
@@ -63,7 +63,7 @@ loadhelp | check 61:7b2769a8921c22b9 | lint 7:acb6facf577225eb | fmt ok:0fc94170
 localsdsys | check 75:5d1c0e81c016b05b | lint 5:72c883cd0e43295a | fmt ok:8e64ce374ecc601b | compile err:71:ef28778f5c796192
 locktracer | check 65:df242cc3bbf375d0 | lint 11:b1e7ae7a38a4c32a | fmt ok:741e8bcf8d38f444 | compile err:62:469287f9c8edfdf5
 login_inhibit | check 68:f7c75c2605f4b8c5 | lint 14:3ece5eecbbd86ed8 | fmt ok:b9f2d68c7b21c159 | compile err:66:e2d501c6841ea37b
-matwritecsv | check 10:6a01af6025ab624a | lint 5:fa14c28dc140ea30 | fmt ok:c8cc1a97fad34b1d | compile err:9:75f1585d9ebd67eb
+matwritecsv | check 10:46b5180bd3822b0d | lint 5:fa14c28dc140ea30 | fmt ok:c8cc1a97fad34b1d | compile err:9:75f1585d9ebd67eb
 mergelistfn | check 25:efd390bee18fb5b1 | lint 0:cbf29ce484222325 | fmt ok:1f2762e8abaf53b7 | compile err:24:37365ba712e95874
 movelist | check 29:315ae87c3cf9d383 | lint 1:037e3d2128db9622 | fmt ok:53137102574f8e91 | compile err:25:0d4ce761dd7b1384
 mymenu | check 228:4a0bfc76a173b118 | lint 2:44304caa7a9a3f8b | fmt ok:101f26e6818910c1 | compile err:224:e292e2b1e2469051
@@ -73,14 +73,14 @@ netfile | check 1044:f71a56d040740a37 | lint 130:0f1cc0a03cf56102 | fmt err:2:2a
 netfile.h | check 17:c41adcd6ab93c707 | lint 0:cbf29ce484222325 | fmt ok:524ef6d9df4db0dc | compile err:17:c41adcd6ab93c707
 oscopya | check 29:7aad622478c384a7 | lint 1:9ee708cdf0520ae6 | fmt ok:216d5fd9a07be9fc | compile err:25:168aaaa348615fcf
 osdelete | check 0:cbf29ce484222325 | lint 1:89eb67f2ee3b527b | fmt ok:da3e7d176d2f131c | compile ok:eee2e23188f4f12c:13
-osread | check 10:6d19cd70e15d900d | lint 1:19fa7d05184a451a | fmt ok:ff3ebb1651ce379a | compile err:7:1631ad101277819a
+osread | check 10:e4f6d23a074dc1d6 | lint 1:19fa7d05184a451a | fmt ok:ff3ebb1651ce379a | compile err:7:1631ad101277819a
 oswrite | check 2:845a11c28bbd8093 | lint 0:cbf29ce484222325 | fmt ok:72abad469fb47654 | compile err:2:845a11c28bbd8093
 parsepattern | check 27:93676b4c5e8d205f | lint 1:529ef29d141fdc02 | fmt ok:477a776142a6ea5d | compile err:26:5630a46918d2953f
 pdbg_store | check 35:a4e73c60e673ae75 | lint 6:03bc7991ccda516c | fmt ok:49709888ecd5857f | compile err:30:4cd94d48fba1a97c
 peer_local | check 19:c5378f009689ed16 | lint 5:8b030314bd248f77 | fmt ok:1220bc3d2c7944c3 | compile err:17:835b032bbf24831c
 pw_complex | check 30:f90e0e83171f1ca7 | lint 1:818040f4bbbf0b36 | fmt ok:9530b009a7e59d11 | compile err:26:44a99e8c664ffcc7
-readcsvrow | check 4:64ac33dcfe4c10a9 | lint 1:037e3d2128db9622 | fmt ok:a3d0c97eb5631ee1 | compile err:2:5ecb8193adac0559
-readjsonrow | check 6:210cbbf21d4d5d85 | lint 2:99b88ff5de90cd06 | fmt ok:5e7ae2205adcc1cb | compile err:5:abe8cf6667dce282
+readcsvrow | check 4:083a0ce3b65b03da | lint 1:037e3d2128db9622 | fmt ok:a3d0c97eb5631ee1 | compile err:2:5ecb8193adac0559
+readjsonrow | check 6:11a455dff7a0bb8e | lint 2:99b88ff5de90cd06 | fmt ok:5e7ae2205adcc1cb | compile err:5:abe8cf6667dce282
 recarr | check 247:7db8ce542b6b8084 | lint 25:4e624243ccd203bf | fmt ok:cd01f69a2a6978b7 | compile err:224:70ffe61bdf90c44d
 redo | check 26:14cb7c3b4b1574be | lint 4:b4238c33a9b2e385 | fmt ok:3f9eb947750f7925 | compile err:23:0c8b6878d2de1855
 remotesdsys | check 85:0e54019f0296c5af | lint 8:57a5f6ffa71d4835 | fmt ok:2dcec3aa2722c99f | compile err:81:a366f7c5f1a20677
@@ -276,7 +276,7 @@ upgrade_editgates | check 46:0265b812b5a9eb93 | lint 13:e7ff446869494439 | fmt o
 upgrade_gates | check 45:4710ee11b8581e3b | lint 7:323665885db37fb8 | fmt ok:1864f58f8884a168 | compile err:43:7897b8647b95b8c1
 upgrade_nocase | check 254:8d67a06a50d797b1 | lint 22:8abe30dc523c3c73 | fmt ok:31cf58e3bb73e0d9 | compile err:248:350b8f4a50bba0c0
 valid_os_name | check 8:de050afd60588b49 | lint 1:a056fdb8e746c611 | fmt ok:04bcf8c448244dfd | compile err:7:45c4e7da548dd275
-valid_os_path | check 7:8bd75511529e19e3 | lint 1:a056fdb8e746c611 | fmt ok:e1d8478c584b94fd | compile err:6:afccf8e5c0cf0b77
+valid_os_path | check 7:eac1930e8e962710 | lint 1:a056fdb8e746c611 | fmt ok:e1d8478c584b94fd | compile err:6:afccf8e5c0cf0b77
 valid_shell_cmd | check 11:242799dbbb213aa7 | lint 1:a056fdb8e746c611 | fmt ok:a809cdbe141dbf70 | compile err:10:f2bc78925ef9a21e
 vocrmchk | check 7:dff6e7851e9c3321 | lint 1:648ee05ff927e845 | fmt ok:0423537e7520aae4 | compile err:6:efffd74f96284819
 writejsonrow | check 5:8bde3de80fdeb706 | lint 5:29bebe765b1227ba | fmt ok:0901254d41bc8d9c | compile err:5:8bde3de80fdeb706

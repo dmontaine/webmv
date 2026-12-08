@@ -6,6 +6,27 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Arguments go by value everywhere, a `use`d whole-file routine too (DF-45, DF-42, DF-44, 8 Dec 2026)
+
+**Changed (DF-45) - a behaviour change:** old: a whole-file `subroutine name(...)` or `function name(...)` file that a program `use`d
+passed its arguments by reference, took the caller's variables for the names it assigned or read, and its `shared` names were the caller's
+- while the same file called as a program of the project passed by value - new: it follows the rule of every routine. An argument goes
+by value unless the parameter says `byref`; a name it assigns is its own; a name it only reads that is not a parameter is not the
+caller's (the file checked alone says B0111, as it always did); a name the module's other routines reach with `shared` is one variable of
+the module, not the caller's. A program that relied on a `use`d whole-file subroutine changing its argument now needs `byref` on that
+parameter; **B0254** (`wmv basic check` on the module file) says so, now also for a parameter handed on to a `byref` parameter of a
+routine in the same file, used as a `for` control variable or set through a field (`k<2> = ...`), and `wmv basic convert --write` writes the
+`byref`. For a whole-file **function** B0254 says that a function returns one value (return it, or make it a subroutine with a `byref`
+parameter) and carries no edit: `convert` lists it and never rewrites it. Programs compiled before this change that still carry the old
+rule are read as by value too.
+**Retired (DF-42):** **B0152** (an expression passed to a parameter the subroutine assigns) no longer fires: arguments go by value, so
+the callee's assignment changes only its copy; **B0165** covers an expression passed to a `byref` parameter, **B0254** the callee. `wmv
+basic explain B0152` says it is retired; it is in `retired_codes` of `describe`.
+**Corrected (DF-42):** DF-32's entry below said "`call` passes arguments by reference"; it is "a `call` argument goes by value unless
+the parameter says `byref`", and B0160's explanation, `docs/basic.md` and the WebMV BASIC skill say so too. B0169's title names only `byref`.
+**Corrected (DF-44):** `ABORT` is no longer named as a way a run or a handler ends in `docs/basic.md` (it is removed: `stop` or `throw`),
+and the multivalue-programmers guide no longer says kept saved lists are not built (`POST /dbs/{db}/results/{id}/save`).
+
 ## `execute query` and `execute command` are removed forms (DF-32, 8 Dec 2026)
 
 **Changed (DF-32):** old: `execute query 'sentence'` and `execute command name with args` were refused as B0147 "EXECUTE QUERY / COMMAND
@@ -13,7 +34,7 @@ is not built yet" - new: they are not built at all, they are removed forms with 
 is **B0159** (error, `wmv basic check`): write `execute 'sentence'` with the same USING / CAPTURING / RETURNING / SILENT / list clauses;
 `wmv basic convert` deletes the word QUERY and the white space after it, nothing else (an old sentence in the string is rewritten in the same
 pass; a statement with a second defect of its own is left for a person). `execute command name with args` is **B0160**: write
-`call name(args)` (`call` passes arguments by reference and has no CAPTURING or RETURNING); `convert` lists it, it is never rewritten, and
+`call name(args)` (a `call` argument goes by value unless the parameter says `byref`, and `call` has no CAPTURING or RETURNING); `convert` lists it, it is never rewritten, and
 `wmv trust` / a deployment say "needs editing". A B0160 statement carries no other error. `query` and `command` are words only as the first
 item of an `execute` with a value after it; anywhere else (`execute s capturing query`, `command = 'x'`) they are ordinary variable names.
 **Shift:** a program that had `execute query 'x'` was refused at compile; converted to `execute 'x'` it compiles and stops at run with

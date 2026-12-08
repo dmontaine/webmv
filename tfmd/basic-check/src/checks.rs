@@ -7,7 +7,6 @@
 //! `**` chains, COMMON lifetimes, API signatures.
 
 use crate::analysis::*;
-use crate::calls::named_arg;
 use crate::diag::{Diagnostic, Edit, Fix};
 use crate::exprcheck::{expr_findings, FindingKind};
 use crate::{Options, SourceInfo};
@@ -513,35 +512,8 @@ pub fn check_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis, opts: &Option
 
     // (no final END is asked of any program: a program of the current language ends where it ends - B0151 is gone, 30 Nov 2026)
 
-    // expressions passed to parameters the callee assigns
-    for c in &a.calls {
-        let Some(path) = opts.project.find_program(info.dir, &c.name) else { continue };
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let callee = parse(&text);
-        let Some((_, params, _)) = program_header(&callee.program) else { continue };
-        let ca = analyze(&callee.program, Some(&path), &opts.project);
-        for (i, arg) in c.args.iter().enumerate() {
-            // a named argument goes to the parameter it names; BYVAL promises the callee works on a copy
-            let (p, arg) = match named_arg(arg, params) {
-                Some((label, _, val)) => (params.iter().find(|p| p.name == label), val),
-                None => (params.get(i), arg),
-            };
-            let Some(p) = p else { break };
-            if p.by.as_deref() == Some("byval") {
-                continue;
-            }
-            let storage = matches!(arg, Expr::Name(..) | Expr::Mat(..) | Expr::Call(..));
-            if !storage && ca.stmt_assigned.contains(&p.name) {
-                out.push(mk(
-                    file,
-                    arg.span(),
-                    "B0152",
-                    Severity::Warning,
-                    format!("argument {} of CALL {} is an expression, but the subroutine assigns its parameter {}: the assignment is lost", i + 1, c.name.to_uppercase(), p.name.to_uppercase()),
-                ));
-            }
-        }
-    }
+    // (B0152, an expression passed to a parameter the callee assigns, is retired: arguments go by value, so the callee's assignment
+    // changes only its copy; B0165 covers an expression passed to a `byref` parameter, B0254 the callee - DF-42)
 
     // a bare `end` that closes a clause of an old file statement the converter leaves to a person (`readu ... locked ... end else ... end`)
     // closes no `if`: it stays as it is until the statement itself is written

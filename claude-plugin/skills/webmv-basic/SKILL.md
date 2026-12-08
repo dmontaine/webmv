@@ -63,13 +63,13 @@ next i
   `matches`, `:`, `and`, `or`, `**`; `a between low and high` and `a in (x, y)` / `a in list` (and `not between`, `not in`) test ranges and membership,
   comparing by kind (a date against text reads the text as an ISO date).
 - **Control**: `IF c THEN ... ELSE ... END`, `FOR/NEXT`, `FOR EACH v IN s`, `LOOP ... WHILE|UNTIL ... REPEAT`, `BEGIN CASE ... CASE ... END CASE`,
-  `TRY ... CATCH name ... END`, `THROW`, `STOP`, `RETURN`, `LOCAL SUBROUTINE name ... END` called with `CALL name(args)` (there is no GOTO, GOSUB or label), `BEGIN TRANSACTION ... COMMIT / ROLLBACK ... END TRANSACTION`.
+  `TRY ... CATCH name ... END`, `THROW`, `STOP`, `RETURN`, `subroutine name(...) ... end subroutine` called with `CALL name(args)` (there is no GOTO, GOSUB or label; an argument goes by value unless the parameter says `byref`), `BEGIN TRANSACTION ... COMMIT / ROLLBACK ... END TRANSACTION`.
   The additions below (all optional, none changes old code) make newer-style programs shorter and clearer.
 - **Additions you may use in new code** (the compiler's own list is in [reference.md](reference.md); each refusal has a code, `wmv basic explain CODE`):
-  - Parameters: `subroutine s(byval a, byref b, c = 'dflt', d as integer)`. `BYVAL` the routine works on a copy; `BYREF` an alias, so the caller must pass a
-    variable (an expression is B0165); a default is a constant expression (B0166); a call may name arguments after the positional ones,
-    `call ship('A1', insured = true)`, when the callee is a LOCAL routine or a program of the project (B0167 for an unknown name, with a did-you-mean).
-    Use `BYVAL` / `BYREF` (not `IN` / `OUT`) outside API subroutines.
+  - Parameters: `subroutine s(a, byref b, c = 'dflt', d as integer)`. An argument goes by value: the routine works on a copy, unless the parameter says `byref`, an alias, so the
+    caller must pass a variable (an expression is B0165); a default is a constant expression (B0166); a call may name arguments after the positional ones,
+    `call ship('A1', insured = true)`, when the callee is a routine of the file or a program of the project (B0167 for an unknown name, with a did-you-mean).
+    Use `byref` (not `IN` / `OUT`) outside API subroutines; `byval` is gone (B0243).
   - `begin case n` with `case 1 to 4, 7`, `case is > 100`, `case 'A', 'B'`, `case else` (the bare `begin case` with conditions is unchanged).
   - `$'Order {id} total {format(total, decimals = 2, width = 8)}'` interpolates (`{{` `}}` are literal braces); never build text with `:` chains when this reads better.
   - `try ... catch [name] ... finally ... end try`: FINALLY runs on every way out, including `return`, `exit` and `continue`; `catch` with no name takes every error.
@@ -110,17 +110,17 @@ end
 
 - Every parameter of an `API` subroutine is typed (`AS TEXT|NUMBER|INTEGER|BOOLEAN|DATE|TIME|DATETIME|JSON|LIST`, add `OUT` for results, `INOUT`
   for both). A missing type is B0161; one vocabulary serves every signature (`TEXT`, `NUMBER`, `NUMBER(n)`, `INTEGER`, `DATE`, `TIME`,
-  `DATETIME`, `BOOLEAN`, `JSON`), an unknown type is B0163, and `STRING` / `DECIMAL(n)` / `LIST` are removed (B0205). `BYVAL` / `BYREF` are not used on API signatures (B0169).
+  `DATETIME`, `BOOLEAN`, `JSON`), an unknown type is B0163, and `STRING` / `DECIMAL(n)` / `LIST` are removed (B0205). `byref` is not used on API signatures (B0169).
 - A program becomes a **form handler** (`load` / `save` in a `form/1` file) only with exactly `(record AS JSON, result AS JSON OUT)`; deploy refuses
   anything else (`form.handler_missing`, `form.handler_signature`).
 - An API run starts clean: no select lists, no DATA queue. `COMMON` and the matrix statements (`DIM`, `MAT`, `MATREAD`, `MATWRITE`) are removed (B0202, B0201): share state through module-level variables of a module (`use name`) or session values, and use lists, collections and record values.
 - **Formats and Invalid values.** There are no code strings and no mask strings. `format(value [, name or pattern] [, decimals = n, width = n, align = 'left'|'right'|'center', fill = '0', thousands = true, negative = 'parentheses', currency = true])` writes a value for a person (named formats `date.short` `date.long` `date.iso` `time.short` `time.iso` `datetime.short` `datetime.iso` `money` `number` `percent`; patterns such as `'yyyy-mm-dd'`, `'dd/mm/yyyy hh:mm'`, `'dddd d mmmm'`); `parse(text, kind [, format])` reads what a person typed (`'date'`, `'time'`, `'datetime'`, `'number(2)'`, `'integer'`, `'boolean'`, `'json'`). `fmt`, `oconv`, `iconv` and `x 'R2'` are compile errors (B0199, B0198, B0182) that `wmv basic convert` rewrites. Bad data never stops a program: text that does not parse, or a stored value that does not fit its field's type, is an **Invalid value** (`is_invalid(x)`, `original(x)`; it propagates through every operator and function, matches no comparison, prints as `<invalid: text>`; `record.invalid` when written to a checked field). Bad code still stops: a wrong kind into a typed variable, `date + 1` (write `date_add`).
 - **The dot has one meaning, "a member of"** (`session.user`, `status.paid`, a field of a record): **names hold no dot**. Variables, constants, functions, subroutines, modules, labels and the catalog's file and field names are letters, digits and `_` (`with_vat`, `order_total`), and so are the language's own words (`date_add`, `is_invalid`, `starts_with`, `insert_sorted`, `replace_at`, `os_execute`). A dotted name is B0207, naming the `_` form; `wmv basic convert` rewrites them. Named formats (`'date.short'`) and error codes in catch / throw (`record.invalid`) keep their dots: they are values.
-- **Named values** replace `@` variables: `fm vm sm tm`, `true false`, `today()`, `now()`, `session.user`, `session.database`, `session.language` (B0203). `use name` replaces `$include` / `$insert` (B0204). A `local subroutine` ends with `return`.
+- **Named values** replace `@` variables: `fm vm sm tm`, `true false`, `today()`, `now()`, `session.user`, `session.database`, `session.language` (B0203). `use name` replaces `$include` / `$insert` (B0204). A routine closes with `end subroutine` / `end function` (`local subroutine` is gone: B0241).
 - **`EXECUTE` of text built from data is an error in API-reachable code** (B0141). Write the sentence in place, `EXECUTE 'literal' USING params` (`EXECUTE QUERY` and `EXECUTE COMMAND` are removed: B0159, B0160); to run another program write `CALL name(args)`.
   Never splice values into query text; pass them as parameters.
-- Arguments are by reference only for plain variables and matrix elements; an expression or `(x)` is a copy, so assigning to it is lost (B0152). Say which you
-  mean with `BYVAL` (a copy, no B0152) or `BYREF` (an alias; an expression is then B0165).
+- Arguments go by value everywhere (a `use`d whole-file routine too): a routine's assignment to a parameter changes only its copy. Write `byref` before a
+  parameter where the caller's variable should change (the caller must then pass a variable: an expression is B0165; a function cannot take `byref`). B0254 says so on an old whole-file subroutine.
 - **What an agent cannot do with a program**: a program with definer rights (`RUNS AS`) or operating-system (`os`) access needs an administrator's trust by source
   digest (`wmv trust`); an agent never asks for those. `call_subroutine` runs only subroutines that run with the caller's rights, as the approving person.
 

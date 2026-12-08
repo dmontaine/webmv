@@ -65,7 +65,11 @@ fn module_statements(stmts: Vec<Stmt>) -> Vec<Stmt> {
             if !matches!(s.kind, StmtKind::Header { .. }) {
                 out.push(s);
             }
-        } else if matches!(s.kind, StmtKind::Routine { .. }) {
+        } else if let StmtKind::Routine { .. } = s.kind {
+            let mut s = s;
+            if let (StmtKind::Routine { prefix, .. }, Some(Stmt { kind: StmtKind::Header { name: hn, .. }, .. })) = (&mut s.kind, &header) {
+                prefix.push(format!("$mod:{}", hn));
+            }
             out.push(s);
         } else {
             body.push(s);
@@ -76,7 +80,9 @@ fn module_statements(stmts: Vec<Stmt>) -> Vec<Stmt> {
         body.pop();
     }
     if let Some(Stmt { kind: StmtKind::Header { kind, name, params, flags }, span, blank_before }) = header {
-        out.push(Stmt { kind: StmtKind::Routine { prefix: vec!["legacy".into()], kind, name, params, flags, body }, span, blank_before });
+        // (the routine is marked as the module's head: it is closed to its caller, and shares module variables with the module's other routines)
+        let marks = vec![format!("$mod:{}", name), "$modhead".to_string()];
+        out.push(Stmt { kind: StmtKind::Routine { prefix: marks, kind, name, params, flags, body }, span, blank_before });
     }
     out
 }
@@ -245,9 +251,15 @@ pub(crate) struct Gen {
     routines: Vec<Routine>,
     routine_ix: HashMap<String, u32>,
     routine_decl: Vec<(String, Vec<ast::Param>, bool, Vec<Stmt>)>,
-    /// The routines written the old way (`local subroutine`, a header-form module's routine): the names they assign stay the program's.
-    /// Every other routine owns the names it assigns, and reaches the program's through `shared`.
-    routine_legacy: HashSet<String>,
+    /// The module (the header routine's name) each routine of a whole-file module belongs to (DF-45).
+    routine_mod: HashMap<String, String>,
+    /// The routines that are a whole-file module's own header routine: closed to the caller both ways (DF-45 U2).
+    routine_head: HashSet<String>,
+    /// The module variables of the routine being laid out: a name that the module's routines reach with `shared` is one variable per
+    /// module, not the caller's (DF-45 U2c).
+    cur_modvars: HashMap<String, String>,
+    /// The routine being laid out is a module's head: a name it neither owns nor shares is not the caller's (DF-45 U2b).
+    cur_closed: bool,
     /// The kind each function says it returns (`function f() as number`).
     routine_ret: HashMap<String, String>,
     locals: Option<HashMap<String, u32>>,
@@ -314,7 +326,10 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
         routines: Vec::new(),
         routine_ix: HashMap::new(),
         routine_decl: Vec::new(),
-        routine_legacy: HashSet::new(),
+        routine_mod: HashMap::new(),
+        routine_head: HashSet::new(),
+        cur_modvars: HashMap::new(),
+        cur_closed: false,
         routine_ret: HashMap::new(),
         each_alias: Vec::new(),
         list_vars: std::collections::BTreeSet::new(),
@@ -432,8 +447,11 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
                 }
                 let idx = g.routine_decl.len() as u32;
                 g.routine_ix.insert(rn.clone(), idx);
-                if prefix.iter().any(|p| p == "local" || p == "legacy") {
-                    g.routine_legacy.insert(rn.clone());
+                if let Some(m) = prefix.iter().find_map(|p| p.strip_prefix("$mod:")) {
+                    g.routine_mod.insert(rn.clone(), m.to_string());
+                }
+                if prefix.iter().any(|p| p == "$modhead") {
+                    g.routine_head.insert(rn.clone());
                 }
                 g.routine_decl.push((rn.clone(), rp.clone(), rk == "function", rb.clone()));
             }
@@ -514,7 +532,7 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
             }
         });
         // locals by default (names stage 4): every name the routine assigns is its own, except the ones it says it `shared`
-        if !g.routine_legacy.contains(&rn) {
+        {
             let mut shared: HashSet<String> = HashSet::new();
             basic_syntax::walk::walk_stmts(&rb, &mut |st| {
                 if let StmtKind::Generic { verb, items, .. } = &st.kind {
@@ -527,8 +545,39 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
                     }
                 }
             });
+            // a whole-file module's variables (what its routines reach with `shared`) are the module's one each, not the caller's (DF-45 U2c)
+            g.cur_modvars.clear();
+            g.cur_closed = g.routine_head.contains(&rn);
+            if let Some(m) = g.routine_mod.get(&rn).cloned() {
+                let mut names: HashSet<String> = HashSet::new();
+                let mut head_params: HashSet<String> = HashSet::new();
+                for (o, op, _, ob) in g.routine_decl.iter() {
+                    if g.routine_mod.get(o) != Some(&m) {
+                        continue;
+                    }
+                    if g.routine_head.contains(o) {
+                        head_params.extend(op.iter().map(|p| p.name.clone()));
+                    }
+                    basic_syntax::walk::walk_stmts(ob, &mut |st| {
+                        if let StmtKind::Generic { verb, items, .. } = &st.kind {
+                            if verb == "shared" {
+                                for it in items {
+                                    if let Item::Expr(Expr::Name(n, _)) = it {
+                                        names.insert(n.clone());
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+                for n in names {
+                    if !head_params.contains(&n) {
+                        g.cur_modvars.insert(n.clone(), format!("{}${}", m, n));
+                    }
+                }
+            }
             for n in basic_check::analysis::assigned_names(&rb) {
-                if !shared.contains(&n) && !n.starts_with('@') && !g.common_vars.contains_key(&n) {
+                if !shared.contains(&n) && !g.cur_modvars.contains_key(&n) && !n.starts_with('@') && !g.common_vars.contains_key(&n) {
                     let k = loc.len() as u32;
                     loc.entry(n).or_insert(k);
                 }
@@ -560,9 +609,11 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
             nlocals: nl,
             is_function: is_fn,
             pnames: rp.iter().map(|p| p.name.clone()).collect(),
-            // arguments go by value unless the parameter says `byref` (a routine of the old kind passes a variable by reference)
-            by: rp.iter().map(|p| if g.routine_legacy.contains(&rn) { p.by.clone() } else { p.by.clone().or_else(|| Some("byval".to_string())) }).collect(),
+            // arguments go by value unless the parameter says `byref`, in every routine (DF-45 U4)
+            by: rp.iter().map(|p| p.by.clone().or_else(|| Some("byval".to_string()))).collect(),
         });
+        g.cur_modvars.clear();
+        g.cur_closed = false;
         g.locals = None;
         g.cur_ret = None;
         g.scope = String::new();
@@ -671,6 +722,19 @@ impl Gen {
         }
         if let Some(&(b, p)) = self.common_vars.get(n) {
             return Loc::Common(b, p);
+        }
+        if self.locals.is_some() {
+            if let Some(h) = self.cur_modvars.get(n).cloned() {
+                return Loc::Global(self.var_slot(&h));
+            }
+            // a module's head routine is closed: a name it only reads is not the caller's (DF-45 U2b); it reads as unassigned
+            if self.cur_closed && n.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') {
+                if let Some(l) = self.locals.as_mut() {
+                    let k = l.len() as u32;
+                    l.insert(n.to_string(), k);
+                    return Loc::Local(k);
+                }
+            }
         }
         Loc::Global(self.var_slot(n))
     }
@@ -3017,7 +3081,7 @@ impl Gen {
         }
     }
 
-    /// The call of a LOCAL SUBROUTINE with its arguments (by reference for variables); false when there is none of that name.
+    /// The call of a routine of the file with its arguments (by value unless the parameter says `byref`); false when there is none of that name.
     fn call_local_sub(&mut self, n: &str, args: &[Expr]) -> bool {
         let Some(&r) = self.routine_ix.get(n) else { return false };
         let plan = match self.local_sig(n) {

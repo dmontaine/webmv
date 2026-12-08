@@ -372,6 +372,12 @@ end function
 - **Arguments go by value.** `byref` on a parameter makes it the caller's variable (the caller must pass a variable: an expression
   or a literal is B0165); it has no default (B0169), and a `function` or a `safe function` cannot take one (it returns one value).
   `byval`, `in`, `out` and `inout` are gone (B0243): by value is what every parameter does unless it says `byref`.
+  A routine of a `use`d module that is written as a whole-file `subroutine name(...)` or `function name(...)` follows the same rule
+  (by value, `byref` per parameter, locals by default): it is closed to its caller both ways - a name it assigns is its own, a name
+  it only reads that is not a parameter is not the caller's, and what the module's other routines reach with `shared` is one
+  variable of the module, not the caller's. A parameter handed on to a `byref` parameter in the same file, used as a `for` control
+  variable or set through a field (`k<2> = ...`) counts as assigned for B0254, which asks for `byref`; for a whole-file `function`
+  it says to return the value or make it a subroutine instead (a function cannot take `byref`).
 - **A routine may not take the name of a built-in function** (B0247) or the name of an enum, a constant or a variable (B0248).
 - **A `safe function`** that is given a record must type it (`safe function vat(o as orders) as number`: B0249).
 
@@ -468,7 +474,7 @@ literal that does is B0245, one built while running is `throw.forged_code`. The 
 
 `FINALLY` runs on every way out of the block: normal end, a `CATCH`, an error nothing catches (it runs, then the error goes on), and
 `RETURN`, `EXIT` or `CONTINUE` out of the block (the blocks it passes out of run innermost first). A jump to a label (`GOTO`, `RETURN TO`)
-out of a `TRY` that has `FINALLY` is an error (B0171). Errors that end the run (a limit, a cancel, `STOP`, `ABORT`) do not run it. A
+out of a `TRY` that has `FINALLY` is an error (B0171). Errors that end the run (a limit, a cancel, `STOP`) do not run it. A
 `try` closes with `end try`.
 
 ### `LOCAL` variables and types
@@ -1061,7 +1067,7 @@ end
 (`IF`, `FOR`, `LOOP`, `BEGIN CASE`, `TRY`, ...) counts one level; statements side by side and the arguments of a call do not nest. Deeper
 than that the program is not read past the line that passes the limit, and the one error is reported, with the line and the limit
 (`basic.too_deep`); `wmv basic check`, `lint` and `fmt` exit 1 and carry on with the next file, and the server goes on serving.
-`wmv basic explain basic.too_deep` says more. A program that needs more levels is split with a local subroutine or a step in a variable.
+`wmv basic explain basic.too_deep` says more. A program that needs more levels is split with a routine or a step in a variable.
 
 `wmv basic describe --format json` prints the whole language as data, generated from the compiler's own tables: every statement
 (176), function (267), `@` variable, clause, directive, API type and diagnostic code (125) with its explanation. Point an AI assistant
@@ -1089,7 +1095,7 @@ A program a form uses as a **handler** (`load`, `save`) is an API subroutine wit
 `result` is an object of field values (see `save` below) - or a **refusal**: `result` carrying `"refuse"`, either a text
 (`{"refuse":"credit limit exceeded"}`) or `{"refuse":{"code":"credit.limit","params":{"max":"500"},"text":"credit limit exceeded"}}`.
 The person gets `422 handler.refused` with that text (`refuse_code` and `refuse_params` when given). That is the ONLY text of a
-handler that a person ever sees. Anything else that ends a handler badly - `ABORT`, `STOP`, `THROW`, any run-time error, a time or
+handler that a person ever sees. Anything else that ends a handler badly - `STOP`, `THROW`, any run-time error, a time or
 memory limit, an `os` call, a result of the wrong type - is a **fault**: the person gets `500 handler.fault` with a generic message
 and the request id (the problem's `instance`, also `X-Request-Id`); the program, line, code, message and stack go to the server log under that `request_id`, and nothing is saved.
 
@@ -1233,7 +1239,7 @@ list, `readnext`, `savelist`, `execute` ...) run their bodies. `while` and `unti
 (`WHILE is only allowed inside a loop`, B0146 - the code of a plain `exit` or `continue` outside every loop too, which `wmv basic check` shows; a named `exit for` whose loop is not open is B0172); a statement used as a loop's condition (`loop while readseq line from f do`) must be one that
 branches. `execute query` and `execute command` are removed forms: `execute query 'sentence'` is refused as B0159 (write
 `execute 'sentence'`, the same clauses; `wmv basic convert` deletes the word) and `execute command name with args` as B0160 (write
-`call name(args)`; `convert` lists it for a person, since `call` passes by reference and has no CAPTURING or RETURNING). `execute`
+`call name(args)`; `convert` lists it for a person, since a `call` argument goes by value unless the parameter says `byref`, and `call` has no CAPTURING or RETURNING). `execute`
 itself is not yet available at run, so a converted program compiles and stops with `sys.feature.not_yet_available`.
 
 **Select lists count against the run's memory.** The list a `select` (or `sselect`) leaves active, a `formlist`, a `getlist` copy, the list

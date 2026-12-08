@@ -157,7 +157,7 @@ fn byval_in_a_local_routine_also_leaves_the_caller_alone() {
 }
 
 #[test]
-fn byval_silences_the_expression_warning_for_a_callee_that_assigns() {
+fn b0152_never_fires_for_a_callee_that_assigns_a_plain_parameter() {
     let dir = std::env::temp_dir().join(format!("tfmd-enh-{}-b0152", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -168,8 +168,8 @@ fn byval_silences_the_expression_warning_for_a_callee_that_assigns() {
     let warn = basic_check::check_source("m.bas", "call a(1 + 1)\ncall b(1 + 1)\nend\n", &o);
     let _ = std::fs::remove_dir_all(&dir);
     let b0152: Vec<_> = warn.iter().filter(|d| d.code == "B0152").collect();
-    assert_eq!(b0152.len(), 1, "only the unmarked parameter warns: {:?}", warn.iter().map(|d| d.text()).collect::<Vec<_>>());
-    assert!(b0152[0].message.contains("CALL A"));
+    // DF-42: B0152 is retired - arguments go by value, so nothing is lost that was ever promised
+    assert!(b0152.is_empty(), "{:?}", warn.iter().map(|d| d.text()).collect::<Vec<_>>());
 }
 
 // ---------------------------------------------------------------- 2. defaults and named arguments

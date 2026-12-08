@@ -273,7 +273,8 @@ pub struct Routine {
     pub nparams: usize,
     pub nlocals: usize,
     pub is_function: bool,
-    /// The parameter names, and `byval` / `byref` as declared (None: the old rule).
+    /// The parameter names, and how each is passed: `byval` unless the parameter says `byref`.  Object code made before DF-45 may
+    /// carry None, which the VM reads as by value.
     pub pnames: Vec<String>,
     pub by: Vec<Option<String>>,
 }
@@ -288,7 +289,7 @@ pub struct Param {
     pub ty: Option<String>,
     /// `in`, `out` or `inout` as written; None means in.
     pub dir: Option<String>,
-    /// `byval` (the callee owns a copy) or `byref` (an alias; the caller must pass a variable); None: the old rule.
+    /// `byref` (an alias; the caller must pass a variable); None or `byval`: by value, the rule (the callee owns a copy).
     pub by: Option<String>,
 }
 

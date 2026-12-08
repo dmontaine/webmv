@@ -116,7 +116,7 @@ fn ours_groupstore_subroutine() {
 
 #[test]
 fn ours_getlistv_function_reads_a_saved_list_through_the_database() {
-    // a function with by-reference outputs, a file opened by name, a dynamic array selected into a list variable
+    // a function whose outputs are no longer handed back (arguments go by value), a file opened by name, a dynamic array selected into a list variable
     let mut cat = SimpleCatalog::default();
     cat.add("$savedlists", vec![]);
     let db = basic_vm::harness::MemDb::new(cat);
@@ -139,7 +139,10 @@ fn ours_getlistv_function_reads_a_saved_list_through_the_database() {
     let r = vm.run();
     assert!(r.is_ok(), "{:?} {:?}", r, buf.text());
     // (the program also set @SELECTED, a writable system variable that is gone: the converter keeps the count in a variable of its own)
-    assert_eq!(buf.text(), "1 3\na\nb\nc\n0\n");
+    // DF-45 (U7): a function takes its arguments by value and cannot take `byref`, so the outputs `lv` and `n` stay as the caller had
+    // them; the function's own answer still arrives.  (Before, the imported function handed the list and the count back by reference:
+    // "1 3\na\nb\nc\n0\n".  A program that needs outputs from such a file makes it a subroutine with `byref` parameters.)
+    assert_eq!(buf.text(), "1 0\n0\n");
 }
 
 #[test]
