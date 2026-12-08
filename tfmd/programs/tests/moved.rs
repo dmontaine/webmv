@@ -47,7 +47,9 @@ fn a_moved_database_lists_its_approval_its_deployment_and_its_jobs() {
     let live = reg.current(&d, d.catalog().state().version).unwrap();
     assert!(!live.infos.contains_key("order.total"), "the old program no longer compiles");
     // (names stage 2 part B: the first refusal of that program is now its `open`, B0258; the bare `end` of the `read ... else` is still refused)
-    assert!(live.problems.iter().any(|p| p.starts_with("order.total: B0258") || p.starts_with("order.total: B0240")), "{:?}", live.problems);
+    assert!(live.problems.iter().any(|p| p.name == "order.total" && p.held && (p.code == "B0258" || p.code == "B0240")), "{:?}", live.problems);
+    // (DF-55) it is a held stub: in the deployment, not callable
+    assert!(live.held("order.total").is_some() && live.deployment.broken("order.total").is_some());
     let (_, sources) = programs::deploy::read_sources(st.as_ref()).unwrap();
     let src = sources.get("order.total").expect("the dotted program's source is still the live one");
     assert_eq!(programs::hex(&crypto::hash(src.as_bytes())), ap[0].digest, "the approval is of this source");

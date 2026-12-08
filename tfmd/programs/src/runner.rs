@@ -426,6 +426,10 @@ pub fn run_within(req: RunRequest, session: txn::Session) -> (Result<RunResult, 
 fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunResult, RunFailure> {
     // (DF-27, FD27-14: a program that no longer compiles under this version says so, with the code - never source text - and not that
     // there is no such program)
+    // (DF-55: a program a catalog change holds says `sys.program.broken` - the run never starts - with its code only)
+    if let Some(code) = req.loaded.deployment.broken(&req.program).filter(|c| basic_check::catalog_dependent(c)) {
+        return Err(RunFailure::Start(format!("sys.program.broken: the program {} is held and does not run ({}): a catalog change broke it", req.program, code)));
+    }
     let Some(prog) = req.loaded.deployment.get(&req.program) else {
         return Err(RunFailure::Start(match approve::compile_problem(&req.loaded, &req.program) {
             Some(code) if !code.is_empty() => format!("the deployed program {} did not compile under this version of wmv ({}): check its source with `wmv basic check`", req.program, code),

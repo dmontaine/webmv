@@ -29,8 +29,10 @@ wmv catalog define CUSTOMERS --data-dir shop_data --db shop
 ```output
 made master key file shop_data/system.master (a development convenience: keep it apart from the data)
 created database shop
-{"file":"CUSTOMERS","keyspace":40}
+{"file":"CUSTOMERS","keyspace":40,"catalog_version":1,"affected_programs":[]}
 ```
+
+Every catalog change answers with two members at the end. `catalog_version` is the catalog's version after the change, and `affected_programs` lists the deployed programs the change newly warns about or holds (empty here, because no program is deployed yet). The [catalog reference](../catalog.md) says what a held program is.
 
 Three things to notice.
 
@@ -105,7 +107,7 @@ wmv basic run programs/ch03_empty_id.bas --db shop --data-dir shop_data --key-fi
 ```
 
 ```output exit=1
-{"file":"TRIAL","keyspace":41}
+{"file":"TRIAL","keyspace":41,"catalog_version":2,"affected_programs":[]}
 sys.file.illegal_id: Illegal record id: it is empty at line 3 of ch03_empty_id
   called from ch03_empty_id line 3
 ```
@@ -302,8 +304,8 @@ wmv basic run programs/ch03_orders.bas --db shop --data-dir shop_data --key-file
 ```
 
 ```output
-{"file":"PRODUCTS","keyspace":42}
-{"file":"ORDERS","keyspace":43}
+{"file":"PRODUCTS","keyspace":42,"catalog_version":3,"affected_programs":[]}
+{"file":"ORDERS","keyspace":43,"catalog_version":4,"affected_programs":[]}
 written four more customers
 written six products
 written five orders

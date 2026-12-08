@@ -126,13 +126,13 @@ wmv token create --user rita --db shop --role user --days 30 --data-dir data 2>/
 ```
 
 ```output
-{"file":"CUSTOMERS","keyspace":40}
-{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1}
-{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2}
-{"file":"CUSTOMERS","field":"TAX_ID","id":3,"pos":3}
-{"file":"ORDERS","keyspace":41}
-{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1}
-{"file":"ORDERS","field":"STATUS","id":2,"pos":2}
+{"file":"CUSTOMERS","keyspace":40,"catalog_version":1,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1,"catalog_version":2,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2,"catalog_version":3,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"TAX_ID","id":3,"pos":3,"catalog_version":4,"affected_programs":[]}
+{"file":"ORDERS","keyspace":41,"catalog_version":5,"affected_programs":[]}
+{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1,"catalog_version":6,"affected_programs":[]}
+{"file":"ORDERS","field":"STATUS","id":2,"pos":2,"catalog_version":7,"affected_programs":[]}
 dan is developer of shop
 ```
 

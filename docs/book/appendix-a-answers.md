@@ -104,8 +104,8 @@ wmv query run 'LIST TRIAL LABEL ON_DATE WHERE LABEL = "Christmas"' --data-dir sh
 ```
 
 ```output
-{"file":"TRIAL","field":"LABEL","id":1,"pos":1}
-{"file":"TRIAL","field":"ON_DATE","id":2,"pos":2}
+{"file":"TRIAL","field":"LABEL","id":1,"pos":1,"catalog_version":34,"affected_programs":[]}
+{"file":"TRIAL","field":"ON_DATE","id":2,"pos":2,"catalog_version":35,"affected_programs":[]}
 stored as 20261225
 ID    LABEL      ON_DATE
 ----  ---------  --------
@@ -138,7 +138,7 @@ wmv catalog checked ORDERS STATUS on --data-dir shop_data --db shop
 ```
 
 ```output
-{"file":"ORDERS","field":"STATUS","checked":true}
+{"file":"ORDERS","field":"STATUS","checked":true,"catalog_version":36,"affected_programs":[]}
 ```
 
 From now on a write of `MAYBE` is refused when it is committed, and the message names the record and the field, as for

@@ -6,6 +6,30 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A catalog change never takes a program out of the deployment (DF-55, 8 Dec 2026)
+
+**Changed (DF-55) - a behaviour change:** old: after a catalog change the live deployment was compiled again against the new catalog and
+a program that no longer compiled (a field it names dropped or renamed) was silently left out of the deployment - a call of it said
+"unknown program" (`sys.program.not_found`) - new: the program **stays in the deployment as a held program**. It is listed in the
+deployment's status and in `GET /dbs/{db}/programs` with `held: true` and its code, and a call of it - by the API, a job or another
+program - stops with **`sys.program.broken`** (HTTP **409**, a new problem code) before anything runs, so nothing it would have written
+before the failing line is written. A bare `catch` does not take it. It is released with no deploy step when the cause goes.
+**Changed (DF-55):** the database setting **`programs.on_catalog_break`** (new): `hold` (as delivered, in every profile) as above, or
+`run` - the program runs until the line that uses what is gone and stops there with `field.unknown` or `file.unknown`; *programs that
+name a dropped or renamed field will run until the line that uses it, and may leave a partial update.* Changed by an administrator in
+admin mode, audited.
+**Changed (DF-55):** **adding never breaks**: a field named like a member (`o..len` with a field `len` added) no longer makes `o..len` a
+**B0224** error, and a bare name in a `where` that matches a field added later no longer makes **B0111** - before, adding a field could
+take a deployed program out of the deployment. A file made with the name of a variable or routine the program uses (**B0228**) is a
+warning that never holds a program.
+**Changed (DF-55):** every catalog change's answer (`POST /dbs/{db}/catalog/changes`, `POST /dbs/{db}/files`, `PATCH
+/dbs/{db}/files/{file}`) carries **`affected_programs`** (new; `[]` when none): the programs of the live deployment it newly warned
+or held, each `{name, code, line, held}`, plus `message` for a person who may read the file; and **`catalog_version`** (new, also on
+`GET /dbs/{db}/catalog`). `GET /dbs/{db}/deployments/{version}` and the answer of a promotion carry **`catalog_problems`** (new). One
+audit entry in the database's own audit is written for each program a change newly warned or held (code `catalog.program_affected`,
+with `catalog_version`, the program, its code and `held` in `params`). A deploy, and the promotion of a version that was never live, are
+still strict; promoting a version that was live before (a rollback) is promoted as the catalog leaves it, its held programs listed.
+
 ## A function may take `byref`, `byval` is a word again, only `byref` positions hand back (DF-49, DF-53, 8 Dec 2026)
 
 **Changed (DF-49):** old: a `function` could not take `byref` (B0165 on an in-file function; B0254 on a whole-file function said to

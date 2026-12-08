@@ -408,6 +408,9 @@ impl Databases {
             },
         });
         m.insert(name.to_string(), h.clone());
+        // DF-55: what a catalog change does to a program it breaks is the database's setting, read at every load
+        let (sys, dbname) = (self.sys.clone(), name.to_string());
+        h.programs.set_hold_source(Arc::new(move || sys.db_value(&dbname, "programs.on_catalog_break").to_text() != "run"));
         // The computed fields of this database may call its deployed functions from the start.
         if let Ok(st) = h.catalog_state() {
             let _ = h.programs.current(&h.db, st.version);

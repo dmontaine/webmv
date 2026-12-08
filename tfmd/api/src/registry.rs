@@ -200,6 +200,7 @@ pub static PROBLEMS: &[Problem] = &[
     p("job.running", 409, "The job is running now. Wait for it to finish.", &[]),
     p("job.cannot_run", 409, "The job could not be started. The detail says why.", &["job"]),
     p("call.cannot_run", 422, "The subroutine could not be started. The detail says why.", &["name"]),
+    p("sys.program.broken", 409, "The program is held and does not run: a catalog change broke it. The deployment's catalog_problems say why; correct the program or the catalog and it is released.", &["name", "diagnostic"]),
     p("handler.refused", 422, "The form's handler refused the save and nothing was written. The detail says why.", &[]),
     p("handler.fault", 500, "The form's handler failed and nothing was saved. Quote the request id to an administrator.", &[]),
     // ---- reports and printing

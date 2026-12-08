@@ -543,7 +543,7 @@ wmv catalog timezone UTC --data-dir shop_data --db shop
 ```
 
 ```output
-{"time_zone":"UTC"}
+{"time_zone":"UTC","catalog_version":33,"affected_programs":[]}
 ```
 
 ```wmv-run

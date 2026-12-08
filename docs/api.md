@@ -374,6 +374,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 409 | `restore.gap` | The frames of the archive from {from} to {to} are not in any backup or in the live archive, or do not chain, so the restore cannot reach past them. |
 | 409 | `restore.ledger` | The erasure ledger cannot be read, so the restored copy is not opened. |
 | 409 | `restore.master_key` | The backup was made under a master key this machine does not have (master_key_id names it). Bring that master key or its recovery kit back first. |
+| 409 | `sys.program.broken` | The program is held and does not run: a catalog change broke it. The deployment's catalog_problems say why; correct the program or the catalog and it is released. |
 | 410 | `approval.expired` | This approval expired. The agent asks again. |
 | 410 | `bulk.plan_expired` | The plan expired. Plan again. |
 | 410 | `bulk.undo_expired` | The undo record has expired. It is kept for the number of days the bulk_undo_days setting says. |
@@ -878,9 +879,16 @@ does not have is `404 query.not_found`; a parameter the query does not declare i
 ## The catalog
 
 - `GET /dbs/{db}/catalog` - the catalog as JSON: a JSON Schema per file, fields, relationships and their reverse names, groups,
-  indexes and the time zone. This is what to give an AI assistant to explain the data.
+  indexes and the time zone, and `catalog_version`, the number of catalog changes made (the same number each change's answer reports).
+  This is what to give an AI assistant to explain the data.
 - `POST /dbs/{db}/catalog/changes` - one change, one audited transaction: `{"op":"define_field","file":"CUSTOMERS","name":"EMAIL","type":"text"}`
-  answers `{"file":"CUSTOMERS","field":"EMAIL","id":4,"pos":4}` (`pos` is optional: the next free position is taken; give one to choose).
+  answers `{"file":"CUSTOMERS","field":"EMAIL","id":4,"pos":4,"catalog_version":12,"affected_programs":[]}` (`pos` is optional: the next free
+  position is taken; give one to choose). **`affected_programs`** is on every change's answer (`POST /dbs/{db}/files` and
+  `PATCH /dbs/{db}/files/{file}` too), `[]` when nothing is affected: the programs of the LIVE deployment the change newly warned or held,
+  each `{"name","code","line","held"}` (`held: true` - the program now stops with `sys.program.broken` - or `false`: a warning, the program
+  runs) and a `message` only for a person who may read the file (everyone else sees the code and the line); a kept or candidate version's
+  programs are not listed. See "What a catalog change does to the deployed programs" in the catalog chapter; the database setting
+  `programs.on_catalog_break` (`hold` as delivered, or `run`) decides what a change that breaks a program does.
   Operations: `create_file`, `describe_file`, `define_field`,
   `alter_field`, `retype_field`, `index`, `build_index`, `set_natural` (`{"op":"set_natural","file":"PARTS","field":"CODE","natural":true}`:
   the text field's every order, and its index, compare digit runs by value - `file2` before `file10`; the index is rebuilt at once and the
@@ -964,7 +972,11 @@ never promotes.** The answer names what changes:
 
 `apps` lists every app whose reach changes: a new or removed app, or one whose forms (as frozen), saved queries or handlers changed.
 A version whose forms no longer fit the catalog (a field they use was removed since the deploy) is refused: `422 deployment.stale`,
-with a `breaks` list.
+with a `breaks` list. The answer, like `GET /dbs/{db}/deployments/{version}`, carries **`catalog_problems`** (always present, `[]` when
+none): what the catalog says of that version's programs now, each `{"name","code","line","held"}` (and `message` for a person who may
+read the file). A held program (a catalog change broke it; see the setting `programs.on_catalog_break`) is in this list and not in the
+version's `programs`. A version that was never live is checked strictly - the catalog must fit its programs - but promoting one that
+**was** live (a rollback) is never refused for what the catalog says now.
 
 **Rollback is promoting an older kept version.** The live version and the last 10 others are kept (the system setting
 `deployments_keep`, `PATCH /system/settings`, admin mode); older ones are deleted.
@@ -973,7 +985,13 @@ with a `breaks` list.
 
 - `GET /dbs/{db}/programs` lists the programs of the live version in `items`, each with `name`, `kind`, `api`, `runs_as`, `digest`,
   `bytes`, `params`, `signature` (for example `subroutine add(in A as number, in B as number, out TOTAL as number)`), `trusted` and
-  `trust`. The source is not in the list unless `?source=true` (what `wmv project pull` asks for).
+  `trust`. The source is not in the list unless `?source=true` (what `wmv project pull` asks for). A program a catalog change broke is
+  listed too, as `{"name","code","line","held":true,"callable":false}` - never as callable, with no signature - and is not in the OpenAPI
+  document.
+- **`409 sys.program.broken`**: a held program does not run. `POST /dbs/{db}/call/{name}` of it answers 409 whose `code` is `sys.program.broken`, with
+  `name` (the held program) and `diagnostic` (the BASIC code that holds it, such as `B0222`; never a message that quotes the source),
+  and so does a call of an API subroutine that calls it - the same members, `name` and `diagnostic` of the held program, with the
+  caller's own `program`, `line` and `stack`. Correct the program or the catalog and it is released with no deploy step.
 - `GET /dbs/{db}/programs/{name}` is one program: `{"name","kind","signature","digest","trusted","runs_as","source","version"}`, and with
   `Accept: text/plain` the bare source.
 - `POST /dbs/{db}/call/{name}` runs an API subroutine: `{"args":{"a":"2","b":"3.5"}}`, scope `run` and the run right. The answer is
@@ -1589,6 +1607,7 @@ ones, and **setting the delivered value removes the override**. A duration is al
 | `helper_allow_outside` | database | text | (none) | the name of a provider, or empty for none (at most 64 characters) | empty | The provider allowed to process this database's sensitive data outside this machine. Opening it: The named provider may process the sensitive data of the database although it is processed outside this machine. |
 | `report_printers` | database | text | `[]` | a JSON list of {"queue":..,"name":..}, at most 32 printers | empty | The printers reports may be printed on. Opening it: Reports of the database may be printed on the printers it lists. |
 | `changes_keep` | database | count (changes) | `1000000` | 10 to 1000000000 | neither | How many of the newest changes the change feed (GET /api/v1/dbs/{db}/changes) keeps. A client that asks from an older place is told it fell behind (410 changes.gap) and reads the records again. |
+| `programs.on_catalog_break` | database | choice | `hold` | run, hold | later | What a deployed program does after a catalog change breaks it (a field or file it names dropped or renamed): hold keeps it in the deployment as a held program that stops with sys.program.broken before it runs, so nothing is written, until the cause is fixed; run lets it run until the line that uses the name, and it may leave a partial update. Opening it: With run, programs that name a dropped or renamed field will run until the line that uses it, and may leave a partial update. |
 | `time_zone` | database | time zone | `UTC` | UTC, an offset such as +02:00, or a zone name such as Europe/Paris | neither | The database's time zone: how its dates, times and schedules are read. |
 <!-- settings-table:end -->
 

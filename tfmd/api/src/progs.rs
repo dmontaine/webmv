@@ -90,6 +90,88 @@ fn current(dbh: &DbHandle) -> ApiResult<(Arc<Loaded>, Arc<catalog::State>)> {
     Ok((l, st))
 }
 
+/// Whether `who` may be shown the MESSAGE of a program problem (DF-55 I8): it quotes source text and names fields of the files it
+/// names, so it goes only to a person with Read on every catalog file it names - and only when it names one.  Everyone else sees the
+/// code and the line.
+pub(crate) fn may_see_message(who: &Principal, st: &catalog::State, message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    let mut named = 0;
+    for tok in lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|t| !t.is_empty()) {
+        if let Ok(Some(m)) = st.file(tok) {
+            named += 1;
+            if !who.rights_for(&m.row.name).has(Right::Read) {
+                return false;
+            }
+        }
+    }
+    named > 0
+}
+
+/// One program problem as the API says it (E1, E5): `{name, code, line, held}` and `message` for a person who may see it.
+pub(crate) fn problem_json(p: &programs::deploy::ProgramProblem, st: &catalog::State, who: &Principal) -> Json {
+    let mut v = vec![("name", jx::s(&p.name)), ("code", jx::s(&p.code)), ("line", jx::n(p.line as u64)), ("held", Json::Bool(p.held))];
+    if may_see_message(who, st, &p.message) {
+        v.push(("message", jx::s(&p.message)));
+    }
+    jx::obj(v)
+}
+
+/// The problems of a deployment as the API says them: always a list, `[]` when there are none.
+pub(crate) fn problems_json(l: &Loaded, st: &catalog::State, who: &Principal) -> Json {
+    Json::Arr(l.problems.iter().map(|p| problem_json(p, st, who)).collect())
+}
+
+/// The programs a catalog change newly warned or held (E5, E17): the problems of `after` that `before` did not have (same program, code
+/// and held), for the LIVE version only.  `None` for the deployment's absence (no live version: nothing is affected).
+pub(crate) fn affected_programs(before: &Loaded, after: &Loaded) -> Vec<programs::deploy::ProgramProblem> {
+    programs::deploy::newly_affected(before, after)
+}
+
+/// The `affected_programs` member and the audit entries of a catalog change that was made: the programs of the live deployment it newly
+/// warned or held, compared before and after (I3).  One DATABASE audit entry for each, carrying the program, the code, `held` and the
+/// `catalog_version` the change produced (E16; written at the change path only - a lazy rebuild logs and writes nothing, I9: a crash
+/// between the catalog commit and these entries loses them, and the next lazy rebuild only logs).  Also logged, code and line only (E15).
+pub(crate) fn report_affected(ctx: &Ctx, dbh: &DbHandle, who: &Principal, before: Option<&Arc<Loaded>>, after_state: &catalog::State) -> ApiResult<Json> {
+    let Some(before) = before else { return Ok(Json::Arr(Vec::new())) };
+    let after = dbh.programs.current_at(&dbh.db, after_state).map_err(|e| ApiError::internal(format!("programs: {}", e)))?;
+    let hit = affected_programs(before, &after);
+    for p in &hit {
+        ctx.api.log("warn", "a catalog change affected a deployed program", vec![("database", jx::s(&dbh.name)), ("program", jx::s(&p.name)), ("code", jx::s(&p.code)), ("line", jx::n(p.line as u64)), ("held", Json::Bool(p.held))]);
+    }
+    if !hit.is_empty() {
+        let entries: Vec<journal::audit::Entry> = hit
+            .iter()
+            .map(|p| journal::audit::Entry {
+                time_ms: journal::audit::now_ms(),
+                session: 0,
+                actor: who.actor(),
+                client: ctx.client.clone(),
+                database: dbh.name.clone(),
+                file: store::ks::AUDIT_PROJECT,
+                record_id: format!("catalog change {}: program {}", after_state.version, p.name).into_bytes(),
+                fields: Vec::new(),
+                action: journal::audit::Action::Write,
+                outcome: journal::audit::Outcome::Success,
+                before: None,
+                // a coded note (the audit view words it from `audit.catalog.program_affected`): the program, the code, `held` and the
+                // `catalog_version` the change produced, in its params; never the message (it quotes source text)
+                after: Some(
+                    auth::Note::new("catalog.program_affected", format!("catalog change {} {} program {} ({})", after_state.version, if p.held { "held" } else { "warned" }, p.name, p.code))
+                        .n("catalog_version", after_state.version)
+                        .s("program", &p.name)
+                        .s("code", &p.code)
+                        .b("held", p.held)
+                        .to_json()
+                        .to_text()
+                        .into_bytes(),
+                ),
+            })
+            .collect();
+        dbh.audit_append(&entries).map_err(|m| ApiError::internal(format!("audit: {}", m)))?;
+    }
+    Ok(Json::Arr(hit.iter().map(|p| problem_json(p, after_state, who)).collect()))
+}
+
 /// `?version=v`: a developer's preview of a kept version.
 fn version_param(ctx: &Ctx) -> ApiResult<Option<u64>> {
     match ctx.req.query_param("version") {
@@ -353,7 +435,10 @@ pub fn get_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(Json::Arr(a)) => a,
         _ => Vec::new(),
     };
-    Ok(Response::new(200).json(jx::obj(vec![("deployment", version_json(info, meta.live)), ("programs", Json::Arr(progs)), ("files", Json::Arr(files)), ("forms", Json::Arr(forms))]).to_text()))
+    // (DF-55 E1) what the catalog does to this version's programs now: always present, `[]` when nothing; the held ones are not in `programs`
+    let who = ctx.principal()?.clone();
+    let problems = problems_json(&l, &st, &who);
+    Ok(Response::new(200).json(jx::obj(vec![("deployment", version_json(info, meta.live)), ("programs", Json::Arr(progs)), ("files", Json::Arr(files)), ("forms", Json::Arr(forms)), ("catalog_problems", problems)]).to_text()))
 }
 
 /// Promote: version `v` becomes the live one, atomically.  Refused when its forms no longer fit
@@ -365,9 +450,13 @@ pub fn promote_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
     // invalid is refused before anything changes
     let reg = registry(ctx, &dbh);
     let cat_version = dbh.catalog_state()?.version;
+    // DF-55 (I3): the declarations are a catalog change; the live programs before it are kept, so that a promotion the verify then
+    // refuses can say what the change did to them (a promotion that succeeds is answered with the new version's own list)
+    let mut declared_before: Option<Arc<Loaded>> = None;
     if let Ok(l) = reg.load_version(&dbh.db, v, cat_version) {
         let decls = studio::declare::declarations(&l.files);
         if !decls.is_empty() {
+            declared_before = dbh.catalog_state().ok().and_then(|st| dbh.programs.current_at(&dbh.db, &st).ok());
             // names table E5: a promoter who is not in admin mode may not do by promotion what needs admin mode on the direct route
             // (sealing a field, a retype with apply, a read audit turned off): the SAME predicate over each op the promotion would
             // apply, refused before anything is applied, listing each op
@@ -422,6 +511,9 @@ pub fn promote_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
                     ("state", jx::s("live")),
                     ("digest", jx::s(&p.new.digest)),
                     ("changes", studio::diff::diff(&p.old, &p.new)),
+                    // (DF-55 E13) what the catalog does to the version now live: a rollback to a version that was live before is promoted
+                    // as the catalog leaves it, and says so here
+                    ("catalog_problems", problems_json(&p.new, &st, ctx.principal()?)),
                 ])
                 .to_text(),
             ))
@@ -430,7 +522,14 @@ pub fn promote_deployment(ctx: &mut Ctx) -> ApiResult<Response> {
         Err(programs::deploy::PromoteError::AlreadyLive(n)) => Err(ApiError::new(409, "deployment.already_live", "That version is live already.").with("version", jx::n(n))),
         Err(programs::deploy::PromoteError::Refused(m)) => {
             let breaks = json::parse(&m).unwrap_or(Json::Str(m.clone()));
-            Err(ApiError::new(422, "deployment.stale", "That version no longer fits the catalog. Deploy it again from the current files.").with("version", jx::n(v)).with("breaks", breaks))
+            let mut e = ApiError::new(422, "deployment.stale", "That version no longer fits the catalog. Deploy it again from the current files.").with("version", jx::n(v)).with("breaks", breaks);
+            if declared_before.is_some() {
+                let who = ctx.principal()?.clone();
+                if let Ok(after) = dbh.catalog_state() {
+                    e = e.with("affected_programs", report_affected(ctx, &dbh, &who, declared_before.as_ref(), &after)?);
+                }
+            }
+            Err(e)
         }
         Err(programs::deploy::PromoteError::Store(m)) => Err(ApiError::internal(m)),
     }
@@ -608,7 +707,8 @@ fn signature_of(i: &programs::deploy::ProgInfo) -> String {
 
 pub fn list_programs(ctx: &mut Ctx) -> ApiResult<Response> {
     let dbh = ctx.dbh()?.clone();
-    let (l, _) = loaded_for(ctx, &dbh)?;
+    let (l, st) = loaded_for(ctx, &dbh)?;
+    let who = ctx.principal()?.clone();
     let with_source = bool_param(ctx, "source")?;
     let sources = if with_source { sources_of(&dbh, l.version)? } else { Default::default() };
     let trusts = approve::list(dbh.db.store().as_ref()).map_err(ApiError::internal)?;
@@ -626,9 +726,25 @@ pub fn list_programs(ctx: &mut Ctx) -> ApiResult<Response> {
         }
         out.push(j);
     }
+    // (DF-55 E14) a held program is listed, as held and with its code - never as callable: it has no signature, no digest to trust, no source here
+    let mut held: Vec<&programs::deploy::ProgramProblem> = l.problems.iter().filter(|p| p.held).collect();
+    held.sort_by(|a, b| a.name.cmp(&b.name));
+    for p in held {
+        let mut j = problem_json(p, &st, &who);
+        if let Json::Obj(m) = &mut j {
+            m.retain(|(k, _)| k != "message");
+            m.push(("callable".into(), Json::Bool(false)));
+            // a developer must be able to pull the source of a held program to correct it (`wmv project pull` reads this list)
+            if with_source {
+                m.push(("source".into(), jx::s(sources.get(&p.name).map_or("", |s| s.as_str()))));
+            }
+        }
+        out.push(j);
+    }
     let req = paging::page_req(ctx)?;
     let (items, next) = paging::slice(&req, out)?;
-    Ok(paging::respond_with(ctx, items, next, vec![("version", jx::n(l.version)), ("problems", Json::Arr(l.problems.iter().map(|p| jx::s(p)).collect()))]))
+    let said: Vec<Json> = l.problems.iter().map(|p| jx::s(&if may_see_message(&who, &st, &p.message) { format!("{}: {} {}", p.name, p.code, p.message) } else { format!("{}: {}", p.name, p.code) })).collect();
+    Ok(paging::respond_with(ctx, items, next, vec![("version", jx::n(l.version)), ("problems", Json::Arr(said))]))
 }
 
 /// `GET /dbs/{db}/programs/{name}?version=`: one program with its source.  `Accept: text/plain` answers the bare source.
@@ -636,6 +752,14 @@ pub fn get_program(ctx: &mut Ctx) -> ApiResult<Response> {
     let dbh = ctx.dbh()?.clone();
     let name = ctx.param("name").to_ascii_lowercase();
     let (l, _) = loaded_for(ctx, &dbh)?;
+    // a held program is still a program of the deployment: its source is the developer's to read and correct (DF-55)
+    if let Some(h) = l.held(&name) {
+        let source = sources_of(&dbh, l.version)?.get(&h.name).cloned().unwrap_or_default();
+        if ctx.req.header("accept").and_then(|a| a.split(',').next()).is_some_and(|first| first.trim().to_ascii_lowercase().starts_with("text/plain")) {
+            return Ok(Response::new(200).bytes("text/plain; charset=utf-8", source.into_bytes()));
+        }
+        return Ok(Response::new(200).json(jx::obj(vec![("name", jx::s(&h.name)), ("held", Json::Bool(true)), ("callable", Json::Bool(false)), ("code", jx::s(&h.code)), ("line", jx::n(h.line as u64)), ("source", jx::s(&source)), ("version", jx::n(l.version))]).to_text()));
+    }
     let Some(i) = l.infos.get(&name) else {
         return Err(ApiError::new(404, "program.not_found", "There is no such program in that deployment.").with("name", jx::s(&name)));
     };
@@ -724,11 +848,24 @@ pub fn delete_trust(ctx: &mut Ctx) -> ApiResult<Response> {
 
 // ---------------------------------------------------------------------------- calling
 
+/// `409 sys.program.broken`: the program is held (DF-55 E3, I7).  `code` stays the problem's own code; the held program's name is `name`
+/// and the BASIC diagnostic that holds it is `diagnostic`.  Never the diagnostic's message: it quotes source text and the catalog's names.
+pub(crate) fn program_broken(name: &str, diagnostic: &str) -> ApiError {
+    ApiError::new(409, "sys.program.broken", "The program is held and does not run: a catalog change broke it. The deployment's catalog_problems say why; correct the program or the catalog and it is released.")
+        .with("name", jx::s(name))
+        .with("diagnostic", jx::s(diagnostic))
+}
+
 /// A BASIC run-time error as the API shows it.  A refusal by the caller's rights or by the operating-system trust is
 /// the one 403 (`reason: grant`); the BASIC code stays in `basic_code`.
 fn run_problem(e: &basic_vm::RunError) -> ApiError {
     let stack: Vec<Json> = e.stack.iter().map(|s| jx::obj(vec![("program", jx::s(&s.program)), ("line", jx::n(s.line as u64))])).collect();
-    let mut p = if e.code.starts_with("sys.permission") || e.code.starts_with("sys.os.") {
+    let mut p = if e.code == "sys.program.broken" {
+        // a caller of a held program (E3): the same answer as the held program called directly - the held program's name and its
+        // diagnostic (the VM carries both in `data` as `NAME CODE`), beside the caller's own program, line and stack
+        let (name, diagnostic) = e.data.split_once(' ').unwrap_or(("", ""));
+        program_broken(name, diagnostic)
+    } else if e.code.starts_with("sys.permission") || e.code.starts_with("sys.os.") {
         ApiError::denied("grant", sentence(&e.message)).with("basic_code", jx::s(&e.code))
     } else {
         let status = if e.code.starts_with("sys.lock") || e.code.starts_with("sys.locks") {
@@ -741,7 +878,7 @@ fn run_problem(e: &basic_vm::RunError) -> ApiError {
         ApiError::dynamic(status, e.code.clone(), sentence(&e.message))
     };
     p = p.with("program", jx::s(&e.program)).with("line", jx::n(e.line as u64)).with("stack", Json::Arr(stack));
-    if !e.data.is_empty() {
+    if !e.data.is_empty() && e.code != "sys.program.broken" {
         p = p.with("data", jx::s(&e.data));
     }
     p
@@ -909,6 +1046,10 @@ pub fn call(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let (loaded, st) = loaded_for(ctx, &dbh)?;
     let not_found = || ApiError::new(404, "call.not_found", "There is no such API subroutine in the live deployment.").with("name", jx::s(&name));
+    // DF-55 (I7): a held program is in the deployment but does not run: 409, never 404, 200 or 500 - checked before the kind
+    if let Some(h) = loaded.held(&name) {
+        return Err(program_broken(&h.name, &h.code));
+    }
     let info = loaded.infos.get(&name).filter(|i| i.api).ok_or_else(not_found)?.clone();
     let b = ctx.json_body_or_empty()?;
     let given: &[(String, Json)] = match b.get("args") {

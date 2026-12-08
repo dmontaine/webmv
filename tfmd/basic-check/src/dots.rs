@@ -450,11 +450,16 @@ impl<'a> Pass<'a> {
             );
             return;
         }
+        // DF-55 (I1): `..` is always a member.  Adding a field to a file never makes a program that was right wrong, so the catalog
+        // only IMPROVES the message of an error the member check below raises anyway (not a built-in member, not a function of the
+        // program or a module, not a built-in function): a field named like a member (`len`) is still the member.
+        let known = self.members.iter().any(|m| *m == lname) || self.a.functions.contains(&lname) || self.uses_modules;
+        let a_member = known || tables::FUNCTIONS.contains(&lname.as_str());
         // `..` never reaches data
         if let K::Record(f) | K::Ref(f) = &kb {
-            if let Some(d) = self.detail(f) {
+            if let Some(d) = self.detail(f).filter(|_| !a_member) {
                 // (a field and a function of one name need no warning: `.` is the data, `..` the function the program defines)
-                if (lname == "id" || d.fields.contains_key(&lname) || d.groups.contains_key(&lname)) && !self.a.functions.contains(&lname) {
+                if lname == "id" || d.fields.contains_key(&lname) || d.groups.contains_key(&lname) {
                     let fix = self.fix_dots(e, b, 2, ".", format!("write {}.{}", shown_base, name));
                     self.push(sp, "B0224", format!("{}..{}: `..` reaches a property or an operation of a value, never its data: write {}.{}", shown_base, name, shown_base, name), Some(fix));
                     return;
@@ -477,8 +482,7 @@ impl<'a> Pass<'a> {
             return;
         }
         // an unknown member of a known kind: the nearest one
-        let known = self.members.iter().any(|m| *m == lname) || self.a.functions.contains(&lname) || self.uses_modules;
-        if !known && !tables::FUNCTIONS.contains(&lname.as_str()) {
+        if !a_member {
             // the members of the value's own kind come first
             let own: Vec<String> = match &kb {
                 K::Date | K::Time | K::DateTime => ["add_days", "add_months", "days_between", "year", "month", "day", "weekday", "format"].iter().map(|s| s.to_string()).collect(),

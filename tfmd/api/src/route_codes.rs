@@ -78,7 +78,7 @@ pub fn specific(id: &str) -> &'static [&'static str] {
         "putTrust" => &["program.not_found", "trust.invalid"],
         "deleteTrust" => &["trust.not_found"],
         "listTrust" => &[],
-        "callProgram" => &["call.not_found", "call.invalid_argument", "call.missing_argument", "call.unknown_argument", "call.invalid_output", "call.cannot_run", "deployment.not_found"],
+        "callProgram" => &["call.not_found", "call.invalid_argument", "call.missing_argument", "call.unknown_argument", "call.invalid_output", "call.cannot_run", "sys.program.broken", "deployment.not_found"],
         "dbOpenapi" => &["deployment.not_found"],
         "createJob" => &["job.exists", "job.invalid"],
         "updateJob" => &["job.not_found", "job.invalid"],

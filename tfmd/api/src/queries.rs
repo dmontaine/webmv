@@ -495,7 +495,12 @@ pub fn list_results(ctx: &mut Ctx) -> ApiResult<Response> {
 pub fn get_catalog(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p) = (ctx.dbh()?.clone(), ctx.principal()?.clone());
     let st = dbh.catalog_state()?;
-    let doc = catalog::schema::describe(&st, &|f| p.rights_for(f).has(Right::Read));
+    let mut doc = catalog::schema::describe(&st, &|f| p.rights_for(f).has(Right::Read));
+    // DF-55 (E16): the number of catalog changes made, the same one a change's answer and the audit entries of the programs it
+    // affected report as `catalog_version`
+    if let Json::Obj(m) = &mut doc {
+        m.push(("catalog_version".into(), jx::n(st.version)));
+    }
     Ok(Response::new(200).json(doc.to_text()))
 }
 
@@ -586,8 +591,12 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     // A change that would break the LIVE deployment (a field a live form or query uses removed or
     // retyped out of its family, a group changed) is refused, with the list of what breaks.
+    // DF-55 (I3) the programs of the live deployment BEFORE the change, as the catalog stands now (the same `Loaded` the guard builds; cached).
+    // Lock rule: the catalog lock (held here), then the registry's gate inside `current_at`; never the catalog lock inside promote's verify,
+    // and never `current` from it.  The AFTER list is computed below, under this same catalog lock.
+    let before_live = dbh.programs.current_at(&dbh.db, &before_state).ok();
     let guard = |before: &catalog::State, after: &catalog::State| -> Result<(), String> {
-        let live = dbh.programs.current(&dbh.db, before.version).map_err(|e| format!("[{{\"by\":\"deployment\",\"what\":{:?}}}]", e))?;
+        let live = dbh.programs.current_at(&dbh.db, before).map_err(|e| format!("[{{\"by\":\"deployment\",\"what\":{:?}}}]", e))?;
         if live.version == 0 || (live.files.is_empty() && live.frozen.is_none()) {
             return Ok(());
         }
@@ -598,8 +607,15 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
             Err(Json::Arr(broken.iter().map(|x| x.to_json()).collect()).to_text())
         }
     };
-    let report = dbh.catalog.apply_guarded(&p.actor(), &ctx.client, &b, Some(&guard)).map_err(catalog_error)?;
+    let mut report = dbh.catalog.apply_guarded(&p.actor(), &ctx.client, &b, Some(&guard)).map_err(catalog_error)?;
     dbh.hub.notify();
+    // DF-55: what the change did to the live programs (always present, `[]` when nothing), and the catalog version it produced
+    let after_state = dbh.catalog_state()?;
+    let affected = crate::progs::report_affected(ctx, &dbh, &p, before_live.as_ref(), &after_state)?;
+    if let Json::Obj(m) = &mut report {
+        m.push(("catalog_version".into(), jx::n(after_state.version)));
+        m.push(("affected_programs".into(), affected));
+    }
     Ok(Response::new(200).json(report.to_text()))
 }
 

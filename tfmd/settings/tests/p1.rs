@@ -85,7 +85,7 @@ const PINNED_NO: &[&str] = &[
     "apps_enabled", "apps_paused", "backup_offsite_folder", "bulk_max_records", "bulk_undo_days", "cors_origins", "deployments_keep", "developers_promote",
     "group_notice_bytes", "group_notice_rows", "group_serious_share", "group_warning_bytes", "group_warning_rows", "helper_allow_outside", "helper_enabled",
     "http_max_body", "jobs_paused", "lockout_failures", "oauth_access_seconds", "oauth_authorization_max_seconds", "oauth_device_code_seconds",
-    "oauth_device_pending_max", "oauth_enabled", "oauth_recent_signin_seconds", "report_printers", "same_key_members", "table_min_count", "users_read_raw",
+    "oauth_device_pending_max", "oauth_enabled", "oauth_recent_signin_seconds", "programs.on_catalog_break", "report_printers", "same_key_members", "table_min_count", "users_read_raw",
 ];
 
 #[test]

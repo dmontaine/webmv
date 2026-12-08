@@ -138,13 +138,13 @@ created user alice
 alice is developer of shop
 api access of alice is on
 API tokens in shop are on
-{"file":"CUSTOMERS","keyspace":40}
-{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1}
-{"file":"ORDERS","keyspace":41}
-{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1}
-{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2}
-{"file":"ORDERS","field":"AMOUNT","id":3,"pos":3}
-{"file":"ORDERS","field":"STATUS","id":4,"pos":4}
+{"file":"CUSTOMERS","keyspace":40,"catalog_version":1,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1,"catalog_version":2,"affected_programs":[]}
+{"file":"ORDERS","keyspace":41,"catalog_version":3,"affected_programs":[]}
+{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1,"catalog_version":4,"affected_programs":[]}
+{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2,"catalog_version":5,"affected_programs":[]}
+{"file":"ORDERS","field":"AMOUNT","id":3,"pos":3,"catalog_version":6,"affected_programs":[]}
+{"file":"ORDERS","field":"STATUS","id":4,"pos":4,"catalog_version":7,"affected_programs":[]}
 C1001
 O1
 O2

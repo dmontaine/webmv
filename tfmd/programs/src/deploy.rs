@@ -85,6 +85,39 @@ pub struct ProjectFile {
     pub text: String,
 }
 
+/// What a deployment found wrong with one program when it was compiled (DF-55, I6).  `held` says the program is a STUB: it is in
+/// the deployment but not callable (`sys.program.broken`) and in no list of callable programs.  A problem with `held` false is a
+/// warning: the program runs (a catalog change that only ADDED something, or the setting `programs.on_catalog_break = run`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramProblem {
+    pub name: String,
+    /// The diagnostic's code (`B0222`, ...).
+    pub code: String,
+    pub line: u32,
+    /// The diagnostic's message.  It quotes source text and the catalog's names: it goes only to a person who may read the file
+    /// (I8) - a caller without that right is shown the code and the line.
+    pub message: String,
+    pub held: bool,
+}
+
+/// The programs a catalog change newly warned or held (DF-55 E5, E17): the problems of `after` that `before` did not have (the same
+/// program, code and `held`).  `before` and `after` are the LIVE deployment on either side of the change.
+pub fn newly_affected(before: &Loaded, after: &Loaded) -> Vec<ProgramProblem> {
+    after.problems.iter().filter(|p| !before.problems.iter().any(|b| b.name == p.name && b.code == p.code && b.held == p.held)).cloned().collect()
+}
+
+/// How the programs of a version are compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A diagnostic that depends on the catalog is an error and the version is refused: a deploy, and the promotion of a version
+    /// that was never live (a typo is caught while writing).
+    Strict,
+    /// A catalog-driven rebuild (the live version or a kept one reloaded because the catalog changed, a rollback to a version that
+    /// was live before): a program the catalog breaks is held, or - with the setting `run` - compiled leniently; a program that does
+    /// not compile at all is held in both.  Nothing is ever left out of the deployment.
+    Rebuild,
+}
+
 /// One deployment, compiled: what a run resolves its CALLs against.
 pub struct Loaded {
     /// 0 when the database has no live deployment at all.
@@ -92,8 +125,11 @@ pub struct Loaded {
     pub catalog_version: u64,
     pub deployment: Arc<Deployment>,
     pub infos: BTreeMap<String, ProgInfo>,
-    /// Programs that no longer compile (after a catalog change, say): named with the reason; they are not callable.
-    pub problems: Vec<String>,
+    /// What the compile found wrong with programs (after a catalog change, say), one entry for each program: a held one is a stub
+    /// (not in `infos`, not callable), the others run.
+    pub problems: Vec<ProgramProblem>,
+    /// The setting `programs.on_catalog_break` was `hold` when this was built (a change of the setting builds it again).
+    pub hold: bool,
     /// The project's forms, apps and queries as deployed.
     pub files: Vec<ProjectFile>,
     /// The forms as resolved at deploy time (JSON text, an array), with the version.
@@ -125,6 +161,16 @@ impl Loaded {
 
     pub fn file(&self, kind: &str, name: &str) -> Option<&ProjectFile> {
         self.files.iter().find(|f| f.kind == kind && f.name == name)
+    }
+
+    /// The problem of a program that is HELD (a stub): None for a program that is callable or not in the deployment.
+    pub fn held(&self, name: &str) -> Option<&ProgramProblem> {
+        self.problems.iter().find(|p| p.held && p.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The names of the programs held (stubs).
+    pub fn held_names(&self) -> Vec<String> {
+        self.problems.iter().filter(|p| p.held).map(|p| p.name.clone()).collect()
     }
 }
 
@@ -274,6 +320,63 @@ fn compile_as(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, a
         return Err(bad);
     }
     Ok((p, c.warnings))
+}
+
+/// What compiling one program of a version came to: the program (None: a stub) and what was found wrong with it.
+pub struct Built {
+    pub prog: Option<Arc<Program>>,
+    pub found: Option<Found>,
+}
+
+/// The first problem of one program, without its name (the same source may be deployed under two names).
+#[derive(Clone)]
+pub struct Found {
+    pub code: String,
+    pub line: u32,
+    pub message: String,
+    pub held: bool,
+}
+
+fn found_of(d: &Diagnostic, held: bool) -> Found {
+    Found { code: d.code.to_string(), line: d.line, message: d.message.clone(), held }
+}
+
+/// The key of the compile cache's mode: strict, rebuild holding, rebuild running.
+fn mode_key(mode: Mode, hold: bool) -> u8 {
+    match (mode, hold) {
+        (Mode::Strict, _) => 0,
+        (Mode::Rebuild, true) => 1,
+        (Mode::Rebuild, false) => 2,
+    }
+}
+
+/// Compiles one program of a version in `mode` (DF-55 H5, I5).  STRICT: any failure is a stub (the caller refuses the version).
+/// REBUILD: a failure whose every error is a diagnostic only the catalog causes (`basic_check::CATALOG_CODES`) is the catalog's doing -
+/// an ADDITION (`ADDITION_CODES`) never holds the program (E2), a BREAK holds it when `hold` and otherwise compiles it leniently,
+/// without the catalog (the code generator never sees the catalog, so the program is the one the catalog would have given; the
+/// run raises `field.unknown` or `file.unknown` at the line that names what is gone) - and a program that does not compile even so,
+/// or fails for another reason (a form removed after an upgrade), is held in both.  Never left out of the deployment.
+fn compile_built(name: &str, src: &str, siblings: &Arc<BTreeMap<String, String>>, catalog: Option<&basic_check::Catalog>, mode: Mode, hold: bool) -> Built {
+    let ds = match compile_one(name, src, siblings, true, catalog) {
+        Ok((p, _)) => return Built { prog: Some(Arc::new(p)), found: None },
+        Err(ds) => ds,
+    };
+    let errs: Vec<&Diagnostic> = ds.iter().filter(|d| d.severity == Severity::Error).collect();
+    let Some(first_any) = errs.first().copied().or_else(|| ds.first()) else {
+        return Built { prog: None, found: Some(Found { code: String::new(), line: 1, message: String::new(), held: true }) };
+    };
+    let catalog_only = !errs.is_empty() && errs.iter().all(|d| basic_check::catalog_dependent(d.code));
+    if mode == Mode::Rebuild && catalog_only && catalog.is_some() {
+        let breaking = errs.iter().copied().find(|d| basic_check::catalog_breaking(d.code));
+        let first = breaking.unwrap_or(first_any);
+        if breaking.is_none() || !hold {
+            if let Ok((p, _)) = compile_one(name, src, siblings, true, None) {
+                return Built { prog: Some(Arc::new(p)), found: Some(found_of(first, false)) };
+            }
+        }
+        return Built { prog: None, found: Some(found_of(first, true)) };
+    }
+    Built { prog: None, found: Some(found_of(first_any, true)) }
 }
 
 // ---------------------------------------------------------------------------- stored form
@@ -466,7 +569,11 @@ pub fn read_sources(r: &dyn store::Rd) -> Result<(u64, BTreeMap<String, String>)
 /// The compiled programs of a database, kept current.  One per open database.
 pub struct Registry {
     scope: u64,
-    cache: Mutex<HashMap<([u8; 32], u64), Arc<Program>>>,
+    /// Compiled programs by (source and version digest, catalog version, mode): the MODE is part of the key so that a lenient
+    /// compile never answers for a strict one (DF-55 H1), and the entry keeps what the compile found (what a hit still reports).
+    cache: Mutex<HashMap<([u8; 32], u64, u8), Arc<Built>>>,
+    /// Where the setting `programs.on_catalog_break` is read: true = `hold` (as delivered).  None: hold.
+    hold_source: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     cur: Mutex<Option<Arc<Loaded>>>,
     /// Versions other than the live one that were loaded (previews, the diff of a promotion).
     others: Mutex<HashMap<(u64, u64), Arc<Loaded>>>,
@@ -495,7 +602,19 @@ impl Registry {
     /// `scope` is the database's catalog scope: the computed fields of that database call the
     /// programs of this registry.
     pub fn new(scope: u64) -> Registry {
-        Registry { scope, cache: Mutex::new(HashMap::new()), cur: Mutex::new(None), others: Mutex::new(HashMap::new()), gate: Mutex::new(()), keep: AtomicUsize::new(DEFAULT_KEEP) }
+        Registry { scope, cache: Mutex::new(HashMap::new()), hold_source: Mutex::new(None), cur: Mutex::new(None), others: Mutex::new(HashMap::new()), gate: Mutex::new(()), keep: AtomicUsize::new(DEFAULT_KEEP) }
+    }
+
+    /// Tells the registry where to read the database's setting `programs.on_catalog_break` (true: `hold`).  Read at every load, so a
+    /// change of the setting is picked up by the next one with no deploy step.
+    pub fn set_hold_source(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.hold_source.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// Whether a program a catalog change breaks is held now (the setting; `hold` when no source is set).
+    pub fn hold_now(&self) -> bool {
+        let f = self.hold_source.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        f.map_or(true, |f| f())
     }
 
     /// The command line runs what the server runs (names decision 11): a process that opens a database itself (the server is stopped)
@@ -503,7 +622,7 @@ impl Registry {
     /// no deployment live there is nothing to load: a formula that calls a `safe` function is then refused naming it.
     pub fn load_live(db: &db::Database) {
         let cat = db.catalog();
-        let _ = Registry::new(cat.scope).current(db, cat.state().version);
+        let _ = Registry::new(cat.scope).current_at(db, &cat.state());
     }
 
     /// How many versions are kept besides the live one (the system setting).
@@ -566,37 +685,42 @@ impl Registry {
         Ok(p)
     }
 
-    fn build(&self, version: u64, catalog_version: u64, data: &VersionData, catalog: Option<&basic_check::Catalog>) -> Loaded {
+    /// Compiles every program of a version in `mode`, against `catalog` (the state labelled `catalog_version`).  A program that does not
+    /// compile is a held stub in the deployment, never left out (DF-55); `Loaded::problems` says what was found.
+    fn build(&self, version: u64, catalog_version: u64, data: &VersionData, catalog: Option<&basic_check::Catalog>, mode: Mode, hold: bool) -> Loaded {
         let mut dep = Deployment::new();
         let mut infos = BTreeMap::new();
         let mut problems = Vec::new();
         let siblings: Arc<BTreeMap<String, String>> = Arc::new(data.sources.clone());
+        let mk = mode_key(mode, hold);
         for (name, src) in &data.sources {
             // what a program compiles to depends on the signatures of the programs it calls: the key holds the whole version
             let mut keyed = crypto::hash(src.as_bytes()).to_vec();
             keyed.extend_from_slice(data.info.digest.as_bytes());
             let digest = crypto::hash(&keyed);
-            let cached = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&(digest, catalog_version)).cloned();
-            let prog = match cached {
-                Some(p) => p,
-                None => match compile_one(name, src, &siblings, true, catalog) {
-                    Ok((p, _)) => {
-                        let p = Arc::new(p);
-                        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                        if c.len() > 20_000 {
-                            c.clear();
-                        }
-                        c.insert((digest, catalog_version), p.clone());
-                        p
+            let cached = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&(digest, catalog_version, mk)).cloned();
+            let built = match cached {
+                Some(b) => b,
+                None => {
+                    let b = Arc::new(compile_built(name, src, &siblings, catalog, mode, hold));
+                    let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    if c.len() > 20_000 {
+                        c.clear();
                     }
-                    Err(ds) => {
-                        problems.push(format!("{}: {}", name, ds.first().map(|d| format!("{} {}", d.code, d.message)).unwrap_or_default()));
-                        continue;
-                    }
-                },
+                    c.insert((digest, catalog_version, mk), b.clone());
+                    b
+                }
             };
-            infos.insert(name.clone(), info_of(name, &prog, src.len()));
-            dep.insert(name, (*prog).clone());
+            if let Some(f) = &built.found {
+                problems.push(ProgramProblem { name: name.clone(), code: f.code.clone(), line: f.line, message: f.message.clone(), held: f.held });
+            }
+            match &built.prog {
+                Some(prog) => {
+                    infos.insert(name.clone(), info_of(name, prog, src.len()));
+                    dep.insert(name, (**prog).clone());
+                }
+                None => dep.set_broken(name, built.found.as_ref().map_or("", |f| f.code.as_str())),
+            }
         }
         dep.set_sources(siblings.clone());
         Loaded {
@@ -605,6 +729,7 @@ impl Registry {
             deployment: Arc::new(dep),
             infos,
             problems,
+            hold,
             files: data.files.clone(),
             frozen: data.frozen.clone(),
             digest: version_digest(&data.sources, &data.files, data.frozen.as_deref()),
@@ -612,13 +737,14 @@ impl Registry {
     }
 
     /// Loads version `v` from a view (no turn taken: the caller holds the gate or does not need it).
-    fn load_in(&self, r: &dyn store::Rd, meta: &Meta, v: u64, catalog_version: u64, catalog: Option<&basic_check::Catalog>) -> Result<Arc<Loaded>, String> {
+    fn load_in(&self, r: &dyn store::Rd, meta: &Meta, v: u64, catalog_version: u64, catalog: Option<&basic_check::Catalog>, mode: Mode) -> Result<Arc<Loaded>, String> {
+        let hold = self.hold_now();
         if v == 0 {
             let empty = VersionData { info: VersionInfo { version: 0, at: 0, by: String::new(), programs: 0, files: 0, digest: String::new(), promoted_at: None, promoted_by: None }, sources: BTreeMap::new(), files: Vec::new(), frozen: None };
-            return Ok(Arc::new(self.build(0, catalog_version, &empty, catalog)));
+            return Ok(Arc::new(self.build(0, catalog_version, &empty, catalog, mode, hold)));
         }
         let data = read_version(r, meta, v)?.ok_or_else(|| format!("version {} is not kept (the live version and the last {} are)", v, self.keep.load(Ordering::SeqCst)))?;
-        Ok(Arc::new(self.build(v, catalog_version, &data, catalog)))
+        Ok(Arc::new(self.build(v, catalog_version, &data, catalog, mode, hold)))
     }
 
     /// Brings the layout before candidates up to date: that deployment becomes version 1, live.
@@ -656,12 +782,25 @@ impl Registry {
     /// it.  It is read again when the live version moved (another process promoted) or the
     /// catalog changed (every program is compiled again, and those that no longer compile are
     /// reported).
-    pub fn current(&self, db: &db::Database, catalog_version: u64) -> Result<Arc<Loaded>, String> {
+    ///
+    /// The version argument is the label the caller has; what the programs are compiled against is the catalog state read here (I10), so a
+    /// label and a catalog can never differ.  A caller that holds a state - above all a catalog change, which must compile against the
+    /// state it names, not whichever is current - calls [`Registry::current_at`].
+    pub fn current(&self, db: &db::Database, _catalog_version: u64) -> Result<Arc<Loaded>, String> {
+        self.current_at(db, &db.catalog().state())
+    }
+
+    /// [`Registry::current`] for the catalog state `st` (DF-55 I10): the programs are compiled against `st` and the result is labelled
+    /// with its version.  A program the catalog breaks stays in the deployment as a held stub (the setting `hold`) or is compiled
+    /// leniently (`run`); nothing is ever left out.  Lock rule: a caller that holds the catalog lock may call this (catalog lock, then the
+    /// gate here); nothing under the gate - promote's `verify` above all - may take the catalog lock or call `current`.
+    pub fn current_at(&self, db: &db::Database, st: &catalog::State) -> Result<Arc<Loaded>, String> {
         self.ensure_layout(db)?;
         let store = db.store();
         let live = read_meta(store.as_ref())?.live;
+        let hold = self.hold_now();
         if let Some(c) = self.cur.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            if c.version == live && c.catalog_version == catalog_version {
+            if c.version == live && c.catalog_version == st.version && c.hold == hold {
                 return Ok(c);
             }
         }
@@ -669,42 +808,50 @@ impl Registry {
         let snap = store.snapshot().map_err(|e| e.to_string())?;
         let meta = read_meta(&snap.as_ref())?;
         if let Some(c) = self.cur.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            if c.version == meta.live && c.catalog_version == catalog_version {
+            if c.version == meta.live && c.catalog_version == st.version && c.hold == hold {
                 return Ok(c);
             }
         }
-        let l = self.load_in(&snap.as_ref(), &meta, meta.live, catalog_version, live_catalog(db).as_ref())?;
+        let cat = basic_vm::harness::compile_catalog(st);
+        let l = self.load_in(&snap.as_ref(), &meta, meta.live, st.version, cat.as_ref(), Mode::Rebuild)?;
         // DF-27 (FD27-14): one line for each program that does not compile under this version - its name and its code, never its text
+        // (DF-55 E15: nor the catalog's names; the line number says where)
         for p in &l.problems {
-            let (name, rest) = p.split_once(": ").unwrap_or((p.as_str(), ""));
-            let code = rest.split_whitespace().next().unwrap_or("");
+            if basic_check::catalog_dependent(&p.code) {
+                eprintln!("wmv: the deployed program {} {} after a catalog change ({} at line {}): see `wmv basic check {}`", p.name, if p.held { "is held and does not run" } else { "runs with a warning" }, p.code, p.line, p.name);
+                continue;
+            }
             // (DF-32, E2: B0159 is in the batch, so `convert`; B0160 is not, so it says "check": a person writes the call)
-            let fix = if basic_check::removed::BATCH_CODES.contains(&code) { "wmv basic convert" } else { "wmv basic check" };
-            eprintln!("wmv: the deployed program {} does not compile under this version ({}): see `{} {}`", name, code, fix, name);
+            let fix = if basic_check::removed::BATCH_CODES.contains(&p.code.as_str()) { "wmv basic convert" } else { "wmv basic check" };
+            eprintln!("wmv: the deployed program {} does not compile under this version ({}): see `{} {}`", p.name, p.code, fix, p.name);
         }
         self.publish(&l);
         Ok(l)
     }
 
-    /// Any kept version, live or candidate, loaded without making it live (a preview, a diff).
-    pub fn load_version(&self, db: &db::Database, v: u64, catalog_version: u64) -> Result<Arc<Loaded>, String> {
+    /// Any kept version, live or candidate, loaded without making it live (a preview, a diff).  Rebuilt as a catalog change does (a
+    /// program the catalog breaks is a held stub, `problems` says so): a preview is never refused for what the catalog says now.
+    pub fn load_version(&self, db: &db::Database, v: u64, _catalog_version: u64) -> Result<Arc<Loaded>, String> {
         self.ensure_layout(db)?;
         let meta = read_meta(db.store().as_ref())?;
+        let st = db.catalog().state();
         if v == meta.live {
-            return self.current(db, catalog_version);
+            return self.current_at(db, &st);
         }
-        if let Some(l) = self.others.lock().unwrap_or_else(|e| e.into_inner()).get(&(v, catalog_version)) {
+        let hold = self.hold_now();
+        if let Some(l) = self.others.lock().unwrap_or_else(|e| e.into_inner()).get(&(v, st.version)).filter(|l| l.hold == hold) {
             return Ok(l.clone());
         }
         let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         let snap = db.store().snapshot().map_err(|e| e.to_string())?;
         let meta = read_meta(&snap.as_ref())?;
-        let l = self.load_in(&snap.as_ref(), &meta, v, catalog_version, live_catalog(db).as_ref())?;
+        let cat = basic_vm::harness::compile_catalog(&st);
+        let l = self.load_in(&snap.as_ref(), &meta, v, st.version, cat.as_ref(), Mode::Rebuild)?;
         let mut o = self.others.lock().unwrap_or_else(|e| e.into_inner());
         if o.len() > 32 {
             o.clear();
         }
-        o.insert((v, catalog_version), l.clone());
+        o.insert((v, st.version), l.clone());
         Ok(l)
     }
 
@@ -786,11 +933,11 @@ impl Registry {
         dep.set_sources(Arc::new(prep.compiled.iter().map(|(n, s, _)| (n.to_ascii_lowercase(), s.clone())).collect()));
         for (name, src, p) in prep.compiled {
             let arc = Arc::new(p);
-            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert((arc.digest, catalog_version), arc.clone());
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert((arc.digest, catalog_version, mode_key(Mode::Strict, true)), Arc::new(Built { prog: Some(arc.clone()), found: None }));
             infos.insert(name.clone(), info_of(&name, &arc, src.len()));
             dep.insert(&name, (*arc).clone());
         }
-        let loaded = Arc::new(Loaded { version, catalog_version, deployment: Arc::new(dep), infos, problems: Vec::new(), files, frozen, digest });
+        let loaded = Arc::new(Loaded { version, catalog_version, deployment: Arc::new(dep), infos, problems: Vec::new(), hold: self.hold_now(), files, frozen, digest });
         {
             // a version this deploy pruned must not stay loadable from the cache
             let mut o = self.others.lock().unwrap_or_else(|e| e.into_inner());
@@ -817,10 +964,18 @@ impl Registry {
             return Err(PromoteError::NotFound(format!("there is no version {} (versions kept: the live one and the last {})", version, self.keep.load(Ordering::SeqCst))));
         };
         let cat = live_catalog(db);
-        let old = self.load_in(&snap.as_ref(), &meta, meta.live, catalog_version, cat.as_ref()).map_err(PromoteError::Store)?;
-        let new = Arc::new(self.build(version, catalog_version, &data, cat.as_ref()));
-        if !new.problems.is_empty() {
-            return Err(PromoteError::Refused(format!("version {} has programs that do not compile now: {}", version, new.problems.join("; "))));
+        let old = self.load_in(&snap.as_ref(), &meta, meta.live, catalog_version, cat.as_ref(), Mode::Rebuild).map_err(PromoteError::Store)?;
+        // (DF-55 I5) a version that was never live is checked STRICTLY - a typo is caught - but a version that was live before (a
+        // rollback) is promoted as the catalog now leaves it: its programs the catalog breaks are held stubs, shown in `problems`, and
+        // it is never refused for what the live version carries too
+        let mode = if data.info.promoted_at.is_some() { Mode::Rebuild } else { Mode::Strict };
+        let new = Arc::new(self.build(version, catalog_version, &data, cat.as_ref(), mode, self.hold_now()));
+        // (a rollback is lenient about what the CATALOG says, never about a program that does not compile for another reason - a form
+        // an upgrade removed, DF-27: there is no way back to such a version until its source is fixed and deployed again)
+        let refusing: Vec<&ProgramProblem> = new.problems.iter().filter(|p| mode == Mode::Strict || (p.held && !basic_check::catalog_dependent(&p.code))).collect();
+        if !refusing.is_empty() {
+            let said: Vec<String> = refusing.iter().map(|p| format!("{}: {} {}", p.name, p.code, p.message)).collect();
+            return Err(PromoteError::Refused(format!("version {} has programs that do not compile now: {}", version, said.join("; "))));
         }
         verify(&new).map_err(PromoteError::Refused)?;
         let from = meta.live;

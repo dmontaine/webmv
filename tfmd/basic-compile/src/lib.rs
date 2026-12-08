@@ -398,11 +398,23 @@ pub struct Deployment {
     /// The sources of the programs (lower-case name to text): the formulas of a database read the `safe` functions of its modules
     /// from here.  Empty when the deployment was built without them.
     sources: Arc<BTreeMap<String, String>>,
+    /// Programs the deployment holds as STUBS (DF-55): in the deployment, not runnable.  Lower-case name to the code of the diagnostic
+    /// that holds it.  A call of one raises `sys.program.broken` before anything else is looked at.
+    broken: BTreeMap<String, String>,
 }
 
 impl Deployment {
     pub fn new() -> Deployment {
         Deployment::default()
+    }
+    /// Holds `name` as a stub, for the reason of `code`.
+    pub fn set_broken(&mut self, name: &str, code: &str) {
+        self.broken.insert(name.to_ascii_lowercase(), code.to_string());
+    }
+    /// The code that holds `name` as a stub, when it is one.
+    pub fn broken(&self, name: &str) -> Option<&str> {
+        let n = name.to_ascii_lowercase();
+        self.broken.get(&n).or_else(|| self.broken.get(n.trim_start_matches('!'))).map(|s| s.as_str())
     }
     /// Keeps the sources the programs were compiled from.
     pub fn set_sources(&mut self, sources: Arc<BTreeMap<String, String>>) {

@@ -363,6 +363,13 @@ narrows and never widens the caller's grants; every app read and write is audite
 app routes are keyed (an HMAC with a key of the database's own) so they reveal nothing of a field the form does not show.
 `apps_paused` withdraws every app (503) for a maintenance window; `apps_enabled` off closes them (`403 permission.denied`, `reason: "gate"`).
 
+**A catalog change never widens what a program may touch, and by default it stops what it breaks.** After a field is dropped or renamed,
+a deployed program that names it is *held* (`programs.on_catalog_break` is `hold` in every profile as delivered): it stays in the
+deployment, listed with its code and line, and stops with `sys.program.broken` before it runs, so it can write nothing. The looser
+choice, `run`, is an administrator's, in admin mode and audited: *programs that name a dropped or renamed field will run until the line
+that uses it, and may leave a partial update*. The code and line of a held program are shown to every developer, the message (which quotes
+source text and names fields) only to a person with Read on the file it names.
+
 **A computed field is read with the rights of whoever reads it.** A formula that follows a ref, or a same-key member, to a file the caller may not read is refused whole - in a query, a record read, a report and through MCP - with `403 permission.denied` (reason `grant`), as a direct ref to that file is; the answer is judged by the files the formula reads, never by who wrote it. (A stored formula reads only its own record, so what it holds is of its own file.) In an app, a form that shows such a field leaves it out of that person's answer - a record and a list - and says so in `left_out`; the rest of the record is theirs, and the deploy check warns when a form shows a computed field that reaches a file its own file does not refer to, so the audience can be chosen knowingly.
 
 `wmv user ai NAME on|off` sets a per-user flag for AI assistants; it is **off by default** (see section 7). A token is for one person,

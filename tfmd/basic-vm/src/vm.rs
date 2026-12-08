@@ -790,6 +790,15 @@ impl Vm {
                 return Ok(Flow::Next);
             }
         }
+        // DF-55: a program a catalog change broke is held as a stub.  Checked before the kind and before RUNS AS (a stub has neither),
+        // and a `sys.*` code: a bare `catch` does not take it, so a program never carries on as if the call had worked.  Only the
+        // name and the code: the diagnostic's message quotes source text and the catalog's names.
+        if let Some(code) = self.deployment.broken(name) {
+            let mut r = Raise::new("sys.program.broken", format!("The program {} is held and does not run ({}): its source no longer fits the catalog or this version of wmv", name.to_uppercase(), code));
+            // the held program's name and the diagnostic's code, for a caller that answers with them (`NAME CODE`)
+            r.data = format!("{} {}", name.to_ascii_lowercase(), code);
+            return Err(r);
+        }
         let Some(prog) = self.deployment.get(name) else {
             return Err(Raise::new("sys.program.not_found", format!("Unable to load '{}' object code: the subroutine is not in the deployment", name)));
         };

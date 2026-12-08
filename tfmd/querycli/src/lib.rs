@@ -29,7 +29,7 @@ fn apply_guarded(database: &Database, change: &Json) -> std::result::Result<Json
     let cat = database.catalog();
     let reg = programs::deploy::Registry::new(cat.scope);
     let guard = |before: &catalog::State, after: &catalog::State| -> std::result::Result<(), String> {
-        let live = reg.current(database, before.version).map_err(|e| format!("[{{\"by\":\"deployment\",\"what\":{:?}}}]", e))?;
+        let live = reg.current_at(database, before).map_err(|e| format!("[{{\"by\":\"deployment\",\"what\":{:?}}}]", e))?;
         if live.version == 0 || (live.files.is_empty() && live.frozen.is_none()) {
             return Ok(());
         }
@@ -40,8 +40,28 @@ fn apply_guarded(database: &Database, change: &Json) -> std::result::Result<Json
             Err(Json::Arr(broken.iter().map(|x| x.to_json()).collect()).to_text())
         }
     };
+    // DF-55 (H8): the live programs before, and after (the registry compiles against the state it is given); each one newly warned or
+    // held is logged - name, code and line, never the catalog's names - and listed in the JSON answer as the API lists it
+    let before = reg.current_at(database, &cat.state()).ok();
     match cat.apply_guarded(&actor(), "local", change, Some(&guard)) {
-        Ok(r) => Ok(r),
+        Ok(mut r) => {
+            let hit = match (&before, reg.current_at(database, &cat.state())) {
+                (Some(b), Ok(a)) => programs::deploy::newly_affected(b, &a),
+                _ => Vec::new(),
+            };
+            for p in &hit {
+                oslayer::errln!("wmv catalog: the program {} {} ({} at line {})", p.name, if p.held { "is now held and does not run" } else { "runs with a warning" }, p.code, p.line);
+            }
+            if let Json::Obj(m) = &mut r {
+                m.push(("catalog_version".to_string(), Json::Num(cat.state().version.to_string())));
+                let items: Vec<Json> = hit
+                    .iter()
+                    .map(|p| Json::Obj(vec![("name".to_string(), Json::Str(p.name.clone())), ("code".to_string(), Json::Str(p.code.clone())), ("line".to_string(), Json::Num(p.line.to_string())), ("held".to_string(), Json::Bool(p.held))]))
+                    .collect();
+                m.push(("affected_programs".to_string(), Json::Arr(items)));
+            }
+            Ok(r)
+        }
         Err(catalog::Error::Refused(m)) => Err(format!("catalog.breaks_live: the change would break the live deployment and nothing was changed: {}", m)),
         Err(e) => Err(e.to_string()),
     }

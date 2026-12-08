@@ -51,6 +51,27 @@ use std::path::{Path, PathBuf};
 pub use diag::{apply_fixes, apply_fixes_mapped, diagnostics_json, Diagnostic, Edit, Fix};
 pub use project::Project;
 
+/// The codes that exist only because a catalog was supplied: what a catalog change (a field dropped, renamed, retyped, a file made
+/// or removed) can turn into a diagnostic of a program that compiled before (DF-55, H4).  B0224 and B0111 are NOT here: after I1
+/// they never depend on the catalog for whether they are raised, only for how their message reads, so adding a field never
+/// produces a diagnostic.  B0153 (the generator's) and B0271-B0273 (formulas files, never compiled by a deployment) are not here.
+pub const CATALOG_CODES: &[&str] = &["B0140", "B0163", "B0222", "B0223", "B0225", "B0226", "B0227", "B0228", "B0264"];
+
+/// The catalog codes a purely ADDITIVE change can raise (a file made with the name of a variable or a routine): they stay warnings
+/// of a catalog-driven rebuild and never hold a program (E2) - the variable is still the variable at run time.
+pub const ADDITION_CODES: &[&str] = &["B0228"];
+
+/// Whether a diagnostic of this code is one a catalog change can cause.
+pub fn catalog_dependent(code: &str) -> bool {
+    CATALOG_CODES.contains(&code)
+}
+
+/// Whether a catalog change that raises this code BREAKS the program (a name it uses is gone or changed), so that under the
+/// setting `hold` it is held; a code of `ADDITION_CODES` is a warning only.
+pub fn catalog_breaking(code: &str) -> bool {
+    catalog_dependent(code) && !ADDITION_CODES.contains(&code)
+}
+
 /// An exported catalog: file names to their field names (lower case), and what the catalog says of each field.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {

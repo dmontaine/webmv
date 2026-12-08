@@ -460,7 +460,7 @@ pub fn run_catalog_same_key(raw: &[Vec<u8>]) -> i32 {
     // as the API's catalog change does: what would break the LIVE deployment (a saved query, a form) is refused, with the list
     let reg = Registry::new(d.catalog().scope);
     let guard = |before: &catalog::State, after: &catalog::State| -> Result<(), String> {
-        let live = reg.current(&d, before.version).map_err(|e| format!("[{{\"by\":\"deployment\",\"what\":{:?}}}]", e))?;
+        let live = reg.current_at(&d, before).map_err(|e| format!("[{{\"by\":\"deployment\",\"what\":{:?}}}]", e))?;
         if live.version == 0 || (live.files.is_empty() && live.frozen.is_none()) {
             return Ok(());
         }
@@ -471,11 +471,18 @@ pub fn run_catalog_same_key(raw: &[Vec<u8>]) -> i32 {
             Err(text::json::Json::Arr(broken.iter().map(|x| x.to_json()).collect()).to_text())
         }
     };
+    // DF-55 (H8): the same-key change is a catalog change too: what it did to the live programs is logged, name, code and line only
+    let before_live = reg.current_at(&d, &d.catalog().state()).ok();
     let report = match d.catalog().apply_guarded(&crate::admin::actor(), "local", &op, Some(&guard)) {
         Ok(r) => r,
         Err(catalog::Error::Refused(m)) => return fail("catalog", &format!("catalog.breaks_live: the change would break the live deployment and nothing was changed: {}", m)),
         Err(e) => return fail("catalog", &e.to_string()),
     };
+    if let (Some(b), Ok(a)) = (&before_live, reg.current_at(&d, &d.catalog().state())) {
+        for p in programs::deploy::newly_affected(b, &a) {
+            oslayer::errln!("wmv catalog: the program {} {} ({} at line {})", p.name, if p.held { "is now held and does not run" } else { "runs with a warning" }, p.code, p.line);
+        }
+    }
     if json {
         oslayer::outln!("{}", report.to_text());
         return 0;

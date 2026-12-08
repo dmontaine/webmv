@@ -558,6 +558,38 @@ type for another) goes through, and a type out of its family is refused with `ca
   every stored id that breaks it, whichever the breach. Reading, locking and deleting by id stay lenient so that an old id can still be
   reached and renamed.
 
+### What a catalog change does to the deployed programs
+
+A catalog change never takes a program out of the deployment. Dropping or renaming a field, removing a file or retyping a field can
+make a deployed program that names it wrong; **adding** a field or a file never does (`o..len` stays the member `len` when a field
+`len` is added, and a bare name in a `where` is always the program's - adding a field never produces a new finding).
+
+When a change does break a program, the program **stays in the deployment** and what happens to it is the database's setting
+`programs.on_catalog_break`:
+
+- `hold` (**as delivered, in every profile**): the program is *held*. It is listed in the deployment's status (`catalog_problems`
+  on `GET /dbs/{db}/deployments/{version}`, and on a rollback's answer) and in `GET /dbs/{db}/programs` with `held: true` and its code,
+  but it is not callable: a call of it - by the API, by a job, or from another program - stops with `sys.program.broken` (HTTP 409)
+  before anything runs, so no write that would come before the failing line ever happens. A bare `catch` does not take it (it is a
+  `sys.*` code); it is out of the OpenAPI document, and an agent's `call_subroutine` does not find it.
+- `run`: the program runs until the line that uses what is gone and stops there with `field.unknown` (or `file.unknown`). **Programs that
+  name a dropped or renamed field will run until the line that uses it, and may leave a partial update.** An administrator changes the
+  setting in admin mode; it is audited, and the next load of the deployment picks it up.
+
+A held program is **released with no deploy step** when the cause goes: define the field again (or deploy the program with the name
+corrected) and the next load finds it clean. A file made with the name of a variable the program uses (code `B0228`) is only a
+warning - the variable is still the variable - and never holds a program in either setting.
+
+Every catalog change answers `affected_programs` (a list, `[]` when none): the programs of the **live** deployment the change newly
+warned or held, each `{name, code, line, held}`; the message (which quotes source text and names fields) is added only for a person
+who may read the file - everyone else sees the code and the line. The answer also says `catalog_version`, the number of catalog changes
+made, which is the same number `GET /dbs/{db}/catalog` reports and the audit entry of each affected program carries (one entry for each, in the
+database's audit, written by the change itself - a rebuild that another process makes later only logs, and a crash between the catalog
+commit and the entry loses that entry; the program is still held and still listed). A *deploy* is
+still strict: `wmv project deploy` and the deploy route refuse a program that does not fit the catalog as it stands (a typo is caught
+while you write), and so does promoting a version that was never live; promoting a version that **was** live (a rollback) is never
+refused for what the catalog says now - its held programs are listed in the answer.
+
 ## Formulas: computed fields in the BASIC formula language
 
 A **computed field** is a **formula**: BASIC with the fields of the record written bare. One expression is a formula

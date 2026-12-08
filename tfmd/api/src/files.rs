@@ -112,9 +112,17 @@ pub fn create_file(ctx: &mut Ctx) -> ApiResult<Response> {
     // The catalog's own change path makes the file (its row and its description) and moves
     // `catalog.version`, so every process and the program cache see it.
     let op = jx::obj(vec![("op", jx::s("create_file")), ("file", jx::s(name)), ("sensitive", jx::b(sensitive)), ("encrypted", Json::Arr(Vec::new()))]);
+    // DF-55 (H8): the live programs before and after the change, as a catalog change through the catalog route reports them
+    let before_live = dbh.catalog_state().ok().and_then(|st| dbh.programs.current_at(&dbh.db, &st).ok());
     dbh.catalog.apply(&p.actor(), &ctx.client, &op).map_err(catalog_error)?;
     let info = dbh.file(name)?.ok_or_else(|| ApiError::internal("The file was made but is not in the catalog."))?;
-    Ok(Response::new(201).json(file_json(&dbh, &info, p.rights_for(name)).to_text()))
+    let mut doc = file_json(&dbh, &info, p.rights_for(name));
+    let after = dbh.catalog_state()?;
+    let affected = crate::progs::report_affected(ctx, &dbh, &p, before_live.as_ref(), &after)?;
+    if let Json::Obj(m) = &mut doc {
+        m.push(("affected_programs".into(), affected));
+    }
+    Ok(Response::new(201).json(doc.to_text()))
 }
 
 pub fn configure_file(ctx: &mut Ctx) -> ApiResult<Response> {
@@ -138,11 +146,18 @@ pub fn configure_file(ctx: &mut Ctx) -> ApiResult<Response> {
         }
     }
     // The catalog's own change path: each change is one transaction that moves `catalog.version`.
+    let before_live = dbh.catalog_state().ok().and_then(|st| dbh.programs.current_at(&dbh.db, &st).ok());
     for op in &ops {
         dbh.catalog.apply(&p.actor(), &ctx.client, op).map_err(catalog_error)?;
     }
     let info = dbh.file(&file)?.ok_or_else(|| ApiError::internal("The file is no longer in the catalog."))?;
-    Ok(Response::new(200).json(file_json(&dbh, &info, p.rights_for(&file)).to_text()))
+    let mut doc = file_json(&dbh, &info, p.rights_for(&file));
+    let after = dbh.catalog_state()?;
+    let affected = crate::progs::report_affected(ctx, &dbh, &p, before_live.as_ref(), &after)?;
+    if let Json::Obj(m) = &mut doc {
+        m.push(("affected_programs".into(), affected));
+    }
+    Ok(Response::new(200).json(doc.to_text()))
 }
 
 /// The time a lock request may wait: `wait_seconds` (fractions allowed), at most the server's longest.

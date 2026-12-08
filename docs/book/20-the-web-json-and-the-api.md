@@ -87,11 +87,11 @@ created user alice
 alice is developer of shop
 api access of alice is on
 API tokens in shop are on
-{"file":"CUSTOMERS","keyspace":40}
-{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1}
-{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2}
-{"file":"CUSTOMERS","field":"SINCE","id":3,"pos":3}
-{"file":"CUSTOMERS","field":"PHONE","id":4,"pos":4}
+{"file":"CUSTOMERS","keyspace":40,"catalog_version":1,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1,"catalog_version":2,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2,"catalog_version":3,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"SINCE","id":3,"pos":3,"catalog_version":4,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"PHONE","id":4,"pos":4,"catalog_version":5,"affected_programs":[]}
 ```
 
 The three functions are these. The server writes its log, one JSON line for each event, to the error output; `start` sends that to

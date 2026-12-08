@@ -104,15 +104,15 @@ created user dan
 dan is developer of shop
 api access of dan is on
 API tokens in shop are on
-{"file":"CUSTOMERS","keyspace":40}
-{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1}
-{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2}
-{"file":"CUSTOMERS","field":"SINCE","id":3,"pos":3}
-{"file":"ORDERS","keyspace":41}
-{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1}
-{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2}
-{"file":"ORDERS","field":"AMOUNT","id":3,"pos":3}
-{"file":"ORDERS","field":"STATUS","id":4,"pos":4}
+{"file":"CUSTOMERS","keyspace":40,"catalog_version":1,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1,"catalog_version":2,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2,"catalog_version":3,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"SINCE","id":3,"pos":3,"catalog_version":4,"affected_programs":[]}
+{"file":"ORDERS","keyspace":41,"catalog_version":5,"affected_programs":[]}
+{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1,"catalog_version":6,"affected_programs":[]}
+{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2,"catalog_version":7,"affected_programs":[]}
+{"file":"ORDERS","field":"AMOUNT","id":3,"pos":3,"catalog_version":8,"affected_programs":[]}
+{"file":"ORDERS","field":"STATUS","id":4,"pos":4,"catalog_version":9,"affected_programs":[]}
 ```
 
 Start the server, put in two records so that there is something to ask about (as in chapter 20), and stop it. `api` sends the token

@@ -37,11 +37,11 @@ made master key file data17/system.master (a development convenience: keep it ap
 created database shop
 created user alice with the admin role (the admin password and the second factor are set at the first sign-in)
 alice is developer of shop
-{"file":"ORDERS","keyspace":40}
-{"file":"ORDERS","field":"ORDER_DATE","id":1,"pos":1}
-{"file":"ORDERS","field":"STATUS","id":2,"pos":2}
-{"file":"ORDERS","field":"AMOUNT","id":3,"pos":3}
-{"time_zone":"Europe/Paris"}
+{"file":"ORDERS","keyspace":40,"catalog_version":1,"affected_programs":[]}
+{"file":"ORDERS","field":"ORDER_DATE","id":1,"pos":1,"catalog_version":2,"affected_programs":[]}
+{"file":"ORDERS","field":"STATUS","id":2,"pos":2,"catalog_version":3,"affected_programs":[]}
+{"file":"ORDERS","field":"AMOUNT","id":3,"pos":3,"catalog_version":4,"affected_programs":[]}
+{"time_zone":"Europe/Paris","catalog_version":5,"affected_programs":[]}
 ```
 
 A program to put five orders in the file:

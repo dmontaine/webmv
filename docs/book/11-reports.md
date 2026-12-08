@@ -42,17 +42,17 @@ wmv user role alice developer --db shop --data-dir data
 ```output
 made master key file data/system.master (a development convenience: keep it apart from the data)
 created database shop
-{"file":"CUSTOMERS","keyspace":40}
-{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1}
-{"file":"CUSTOMERS","field":"REGION","id":2,"pos":2}
-{"file":"ORDERS","keyspace":41}
-{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1}
-{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2}
-{"file":"ORDERS","field":"STATUS","id":3,"pos":3}
-{"file":"ORDERS","field":"AMOUNT","id":4,"pos":4}
-{"file":"ORDERS","field":"ITEM","id":5,"pos":5}
-{"file":"ORDERS","field":"QTY","id":6,"pos":6}
-{"file":"ORDERS","field":"PRICE","id":7,"pos":7}
+{"file":"CUSTOMERS","keyspace":40,"catalog_version":1,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1,"catalog_version":2,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"REGION","id":2,"pos":2,"catalog_version":3,"affected_programs":[]}
+{"file":"ORDERS","keyspace":41,"catalog_version":4,"affected_programs":[]}
+{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1,"catalog_version":5,"affected_programs":[]}
+{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2,"catalog_version":6,"affected_programs":[]}
+{"file":"ORDERS","field":"STATUS","id":3,"pos":3,"catalog_version":7,"affected_programs":[]}
+{"file":"ORDERS","field":"AMOUNT","id":4,"pos":4,"catalog_version":8,"affected_programs":[]}
+{"file":"ORDERS","field":"ITEM","id":5,"pos":5,"catalog_version":9,"affected_programs":[]}
+{"file":"ORDERS","field":"QTY","id":6,"pos":6,"catalog_version":10,"affected_programs":[]}
+{"file":"ORDERS","field":"PRICE","id":7,"pos":7,"catalog_version":11,"affected_programs":[]}
 created user alice with the admin role (the admin password and the second factor are set at the first sign-in)
 alice is developer of shop
 ```

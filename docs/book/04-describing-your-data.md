@@ -35,9 +35,9 @@ wmv catalog field CUSTOMERS SINCE --pos 3 --type date --data-dir shop_data --db 
 ```
 
 ```output
-{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1}
-{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2}
-{"file":"CUSTOMERS","field":"SINCE","id":3,"pos":3}
+{"file":"CUSTOMERS","field":"NAME","id":1,"pos":1,"catalog_version":5,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"STATE","id":2,"pos":2,"catalog_version":6,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"SINCE","id":3,"pos":3,"catalog_version":7,"affected_programs":[]}
 ```
 
 Each answer gives the field's stable `id` and its position. The options say:
@@ -98,8 +98,8 @@ wmv catalog field CUSTOMERS PHONE_KIND --pos 5 --type text --shape multi --group
 ```
 
 ```output
-{"file":"CUSTOMERS","field":"PHONE","id":4,"pos":4}
-{"file":"CUSTOMERS","field":"PHONE_KIND","id":5,"pos":5}
+{"file":"CUSTOMERS","field":"PHONE","id":4,"pos":4,"catalog_version":8,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"PHONE_KIND","id":5,"pos":5,"catalog_version":9,"affected_programs":[]}
 ```
 
 `--allowed` is a list of the only values the field may hold, enforced when the field is checked. The catalog now holds the group,
@@ -173,10 +173,10 @@ wmv catalog field PRODUCTS COLOURS --pos 4 --type text --shape multi --data-dir 
 ```
 
 ```output
-{"file":"PRODUCTS","field":"NAME","id":1,"pos":1}
-{"file":"PRODUCTS","field":"KIND","id":2,"pos":2}
-{"file":"PRODUCTS","field":"PRICE","id":3,"pos":3}
-{"file":"PRODUCTS","field":"COLOURS","id":4,"pos":4}
+{"file":"PRODUCTS","field":"NAME","id":1,"pos":1,"catalog_version":10,"affected_programs":[]}
+{"file":"PRODUCTS","field":"KIND","id":2,"pos":2,"catalog_version":11,"affected_programs":[]}
+{"file":"PRODUCTS","field":"PRICE","id":3,"pos":3,"catalog_version":12,"affected_programs":[]}
+{"file":"PRODUCTS","field":"COLOURS","id":4,"pos":4,"catalog_version":13,"affected_programs":[]}
 ```
 
 The quotes round `number(2)` stop the shell from reading the brackets. `number(2)` means money: exactly two decimals.
@@ -204,13 +204,13 @@ wmv catalog field ORDERS AMOUNT --pos 7 --type 'number(2)' --data-dir shop_data 
 ```
 
 ```output
-{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1}
-{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2}
-{"file":"ORDERS","field":"STATUS","id":3,"pos":3}
-{"file":"ORDERS","field":"PRODUCT","id":4,"pos":4}
-{"file":"ORDERS","field":"QTY","id":5,"pos":5}
-{"file":"ORDERS","field":"UNIT_PRICE","id":6,"pos":6}
-{"file":"ORDERS","field":"AMOUNT","id":7,"pos":7}
+{"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1,"catalog_version":14,"affected_programs":[]}
+{"file":"ORDERS","field":"ORDER_DATE","id":2,"pos":2,"catalog_version":15,"affected_programs":[]}
+{"file":"ORDERS","field":"STATUS","id":3,"pos":3,"catalog_version":16,"affected_programs":[]}
+{"file":"ORDERS","field":"PRODUCT","id":4,"pos":4,"catalog_version":17,"affected_programs":[]}
+{"file":"ORDERS","field":"QTY","id":5,"pos":5,"catalog_version":18,"affected_programs":[]}
+{"file":"ORDERS","field":"UNIT_PRICE","id":6,"pos":6,"catalog_version":19,"affected_programs":[]}
+{"file":"ORDERS","field":"AMOUNT","id":7,"pos":7,"catalog_version":20,"affected_programs":[]}
 ```
 
 (`AMOUNT` is the total, stored in the order. Chapter 12 shows how a formula can work it out from the lines instead.)
@@ -377,9 +377,9 @@ wmv catalog checked ORDERS CUSTOMER on --data-dir shop_data --db shop
 ```output
 mended C1099: since 2026-05-12, phone kind shop
 catalog check CUSTOMERS: 6 record(s), 0 violation(s)
-{"file":"CUSTOMERS","field":"SINCE","checked":true}
-{"file":"CUSTOMERS","field":"PHONE_KIND","checked":true}
-{"file":"ORDERS","field":"CUSTOMER","checked":true}
+{"file":"CUSTOMERS","field":"SINCE","checked":true,"catalog_version":21,"affected_programs":[]}
+{"file":"CUSTOMERS","field":"PHONE_KIND","checked":true,"catalog_version":22,"affected_programs":[]}
+{"file":"ORDERS","field":"CUSTOMER","checked":true,"catalog_version":23,"affected_programs":[]}
 ```
 
 From now on a write that would put a bad value in a checked field is **refused** when it is committed, and the message says which
@@ -445,7 +445,7 @@ wmv catalog field CUSTOMERS TAX_ID --pos 6 --type text --encrypted --data-dir sh
 ```
 
 ```output
-{"file":"CUSTOMERS","field":"TAX_ID","id":6,"pos":6}
+{"file":"CUSTOMERS","field":"TAX_ID","id":6,"pos":6,"catalog_version":24,"affected_programs":[]}
 ```
 
 A value is put into an encrypted field **through the API, by a person who is allowed to decrypt that field**. The command line holds
@@ -546,12 +546,12 @@ wmv catalog field REPAIRS DUE --pos 5 --type date --data-dir shop_data --db shop
 ```
 
 ```output
-{"file":"REPAIRS","keyspace":44}
-{"file":"REPAIRS","field":"CUSTOMER","id":1,"pos":1}
-{"file":"REPAIRS","field":"JOB","id":2,"pos":2}
-{"file":"REPAIRS","field":"BOOKED","id":3,"pos":3}
-{"file":"REPAIRS","field":"OPENS","id":4,"pos":4}
-{"file":"REPAIRS","field":"DUE","id":5,"pos":5}
+{"file":"REPAIRS","keyspace":44,"catalog_version":25,"affected_programs":[]}
+{"file":"REPAIRS","field":"CUSTOMER","id":1,"pos":1,"catalog_version":26,"affected_programs":[]}
+{"file":"REPAIRS","field":"JOB","id":2,"pos":2,"catalog_version":27,"affected_programs":[]}
+{"file":"REPAIRS","field":"BOOKED","id":3,"pos":3,"catalog_version":28,"affected_programs":[]}
+{"file":"REPAIRS","field":"OPENS","id":4,"pos":4,"catalog_version":29,"affected_programs":[]}
+{"file":"REPAIRS","field":"DUE","id":5,"pos":5,"catalog_version":30,"affected_programs":[]}
 ```
 
 The program writes the three values in their ISO forms, and prints what it reads back, which is the stored form:
@@ -658,7 +658,7 @@ wmv catalog show REPAIRS --data-dir shop_data --db shop --format json | jq -r '.
 ```
 
 ```output
-{"time_zone":"America/Los_Angeles"}
+{"time_zone":"America/Los_Angeles","catalog_version":31,"affected_programs":[]}
 America/Los_Angeles
 ```
 
@@ -681,7 +681,7 @@ wmv query run 'LIST ORDERS AMOUNT VAT' --data-dir shop_data --db shop
 ```
 
 ```output
-{"file":"ORDERS","field":"VAT","id":8,"pos":0}
+{"file":"ORDERS","field":"VAT","id":8,"pos":0,"catalog_version":32,"affected_programs":[]}
 ID    AMOUNT     VAT
 ----  ------  ------
 O1    489.89   97.98

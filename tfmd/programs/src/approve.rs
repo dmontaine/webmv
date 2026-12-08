@@ -97,8 +97,8 @@ pub fn compile_problem(loaded: &Loaded, name: &str) -> Option<String> {
     if loaded.infos.contains_key(name) {
         return None;
     }
-    let prefix = format!("{}: ", name);
-    loaded.problems.iter().find_map(|p| p.strip_prefix(prefix.as_str())).map(|rest| rest.split_whitespace().next().unwrap_or("").to_string())
+    // (a held program, a stub, is one the live deployment did not compile; DF-55)
+    loaded.problems.iter().find(|p| p.held && p.name == name).map(|p| p.code.clone())
 }
 
 /// Every stored trust whose program the live deployment did not compile (a trust is never dropped from a listing because its

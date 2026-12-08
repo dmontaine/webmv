@@ -106,6 +106,11 @@ impl<'a> Pass<'a> {
             if n == var || self.bound.contains(&n) || is_bound(self.a, &n) {
                 continue;
             }
+            // DF-55 (I1): a bare name in a `where` is always the program's; the catalog only gives the hint of an error the
+            // read-but-never-assigned check (checks.rs) raises anyway, under the same guard - adding a field never adds a diagnostic
+            if !self.a.unresolved_includes.is_empty() || self.a.has_file_stmt || self.a.has_dict {
+                continue;
+            }
             if let Some(f) = file {
                 if let Some(h) = self.field_hint(&n, f) {
                     let fix = Fix { description: format!("write {}.{}", var, h), edits: vec![Edit { start: sp.start, end: sp.end, replacement: format!("{}.{}", var, h) }].into() };
