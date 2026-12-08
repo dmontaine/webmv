@@ -29,7 +29,7 @@ pub const N: u8 = 255;
 pub enum Kind {
     /// Any expression.
     Any,
-    /// Something assigned (a name, `x<..>`, `x.m`, `x[..]` ...); what is not assignable is already B0142 in the generator.
+    /// Something assigned (a name, `x<..>`, `x.m`, `x[..]` ...); what is not assignable is already B0153 in the generator.
     Target,
     /// A plain name.
     Name,
@@ -310,7 +310,12 @@ pub struct Finding {
 }
 
 fn found(message: String) -> Finding {
-    Finding { code: "B0147", message }
+    found_as("B0147", message)
+}
+
+/// A finding with a code of its own (WHILE / UNTIL outside every loop is B0146, not a missing part).
+fn found_as(code: &'static str, message: String) -> Finding {
+    Finding { code, message }
 }
 
 struct Grouped<'a> {
@@ -625,7 +630,7 @@ impl Walk<'_> {
         let is_cat = |e: &Expr| is_catalog_name(a, e);
         if matches!(verb, "while" | "until") {
             if !in_loop {
-                self.push(hdr, found(format!("{} is only allowed inside a loop", verb.to_ascii_uppercase())));
+                self.push(hdr, found_as("B0146", format!("{} is only allowed inside a loop", verb.to_ascii_uppercase())));
                 return;
             }
             let f = match items.first() {

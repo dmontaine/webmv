@@ -197,6 +197,12 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0140 | error | unknown file or field in REC<FILE::FIELD> |  |
 | B0142 | error | an old query sentence in an EXECUTE literal |  |
 | B0141 | error | EXECUTE of built text in an API-reachable program |  |
+| B0144 | error | a built-in function given the wrong number of arguments, or a named argument it does not take |  |
+| B0145 | error | $MODE (other than UV.LOCATE) and $DICT are not supported |  |
+| B0146 | error | EXIT, CONTINUE, WHILE or UNTIL outside every loop |  |
+| B0149 | error | the compiler met a form the checker should have refused |  |
+| B0153 | error | this cannot be assigned to |  |
+| B0158 | error | no function, DEFFUN or routine of this name to call |  |
 | B0150 | warning | variable assigned but never read |  |
 | B0152 | warning | expression passed to a parameter the subroutine assigns |  |
 | B0161 | error | API parameter without a type |  |
@@ -207,7 +213,7 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B0167 | error | wrong arguments for a known routine |  |
 | B0168 | error | bad type for a LOCAL variable or parameter |  |
 | B0169 | error | BYVAL / BYREF used wrongly |  |
-| B0170 | error | CONST or enum member assigned |  |
+| B0170 | error | a constant the program declares is assigned (CONST, enum member, EQUATE, $define name) |  |
 | B0171 | error | jump out of TRY ... FINALLY |  |
 | B0172 | error | EXIT / CONTINUE names a loop that is not open |  |
 | B0173 | error | FOR EACH or ADD used wrongly |  |
@@ -327,3 +333,7 @@ B00xx syntax, B01xx removed features and meaning checks, B2xxx lint advice (`wmv
 | B2030 | lint | THROW with a bare name |  |
 | B2031 | lint | number followed by a name |  |
 | B2032 | lint | CHAR(251-255) or a multi-byte delimiter |  |
+
+Retired codes, which `wmv basic explain CODE` still answers: B0143 is retired to B0113 (a local subroutine or label that does not exist is one meaning, a label referenced but not defined); B0151 is retired with no successor (a program no longer needs a final END); B2010 and B2019 are retired to B0276.
+
+B0144, B0149, B0153, B0158, B0280 and B0281 are reported by the compiler (`wmv basic run`, a deployment, a test), not by `wmv basic check`; `wmv basic explain CODE` says which in its `Reported by` line, and `wmv basic describe --format json` gives each code a `stage`. B0149 is a guard: a program that shows it is a defect in WebMV - report it.

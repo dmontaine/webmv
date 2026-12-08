@@ -110,7 +110,7 @@ impl Gen {
             _ => value.is_some(),
         };
         if !shape_ok {
-            self.err(*span, "B0140", format!("{}(...) takes {} here", name, if value.is_none() { "the value shape `EXPR for NAME in COLLECTION`" } else { "the filter shape `NAME in COLLECTION where CONDITION`" }));
+            self.err(*span, "B0230", format!("{}(...) takes {} here", name, if value.is_none() { "the value shape `EXPR for NAME in COLLECTION`" } else { "the filter shape `NAME in COLLECTION where CONDITION`" }));
             self.emit(Instr::Unassigned);
             return;
         }
@@ -235,7 +235,7 @@ impl Gen {
                 self.emit(Instr::Quant { word: w, test: 6 + if *regex { 2 } else { 0 } + u8::from(*negated) });
             }
             _ => {
-                self.err(sp, "B0140", format!("{} takes one comparison (`{} order.tags = 'red'`)", word, word));
+                self.err(sp, "B0237", format!("{} takes one comparison (`{} order.tags = 'red'`)", word, word));
                 self.emit(Instr::Unassigned);
             }
         }

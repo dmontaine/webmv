@@ -32,7 +32,7 @@ wmv project check myproject
 ```
 
 It compiles every program and prints `74 program(s), 0 file(s) checked: 0 error(s), 1 warning(s)`. Without `--db` it checks the
-programs and the shape of the files, and says so; it does not check them against a catalog. The one warning is `B0117` on the
+programs and the shape of the files, and says so; it does not check them against a catalog. The one warning is `B0117` (an unknown function, which the checker can only warn about) on the
 `select(...)` of `ch07_select.bas`: the checker knows that function only when it can read the catalog.
 
 This folder, `examples_bp`, holds more than one project: `ch15_shop` and `ch15_shop_totals` are small projects of their own, for

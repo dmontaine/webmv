@@ -47,10 +47,11 @@ fn a_use_module_of_the_bundle_is_found_by_the_check_and_by_the_deployment_as_bas
     let reg = Registry::new(t.db.catalog().scope);
     let module = "function with_vat(net)\n   return net * 1.2\nend function\n";
     let main = "use pricing\nprint with_vat(100)\nend\n";
-    // the check (a bundle compiled in memory, nothing stored): no B0140 for a function the module brings in
+    // the check (a bundle compiled in memory, nothing stored): no "unknown function" for a function the module brings in -
+    // neither the checker's warning B0117 nor the compiler's error B0158
     let bundle = [("pricing".to_string(), module.to_string()), ("main".to_string(), main.to_string())];
     let p = Registry::prepare(&bundle).unwrap();
-    assert!(p.diags.iter().all(|d| d.code != "B0140"), "{:?}", p.diags.iter().map(|d| (d.code, d.message.clone())).collect::<Vec<_>>());
+    assert!(p.diags.iter().all(|d| d.code != "B0117" && d.code != "B0158"), "{:?}", p.diags.iter().map(|d| (d.code, d.message.clone())).collect::<Vec<_>>());
     assert!(p.diags.is_empty(), "{:?}", p.diags.iter().map(|d| (d.code, d.message.clone())).collect::<Vec<_>>());
     // and the deployed program runs: the module's function is part of it
     assert_eq!(deploy(&reg, &t.db, &[("pricing", module), ("main", main)]).unwrap(), 1);

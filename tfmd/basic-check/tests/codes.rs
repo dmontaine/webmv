@@ -49,6 +49,9 @@ fn every_check_code_has_positive_and_negative_example() {
         if c.bad.is_empty() {
             continue; // needs files or a catalog: tested below
         }
+        if c.stage == basic_syntax::codes::Stage::Compile {
+            continue; // reported by the compiler only (DF-31): basic-compile's registry test runs its examples through `compile`
+        }
         let bad = check_source("t.bas", c.bad, &Options::default());
         assert!(has(&bad, c.code), "{} not produced by its example {:?}: {:?}", c.code, c.bad, codes_of(&bad));
         let good = check_source("t.bas", c.good, &Options::default());
@@ -132,9 +135,9 @@ fn read_never_assigned_has_did_you_mean_and_a_fix() {
 fn screen_keywords_are_not_variables() {
     let ds = check_source("t.bas", "screen msgbox 'hello' returning r else null\nprint r\nend\n", &Options::default());
     assert!(!has(&ds, "B0111"), "{:?}", ds.iter().map(|d| d.message.clone()).collect::<Vec<_>>());
-    // a dictionary program may name fields in braces
+    // `$dict` never compiled: the checker says so (B0145, DF-31) and the name in braces is not reported as unassigned
     let ds = check_source("t.bas", "$dict orders\nprint {total}\nend\n", &Options::default());
-    assert!(!has(&ds, "B0111") && ds.iter().all(|d| d.severity != Severity::Error), "{:?}", codes_of(&ds));
+    assert!(!has(&ds, "B0111") && has(&ds, "B0145"), "{:?}", codes_of(&ds));
 }
 
 #[test]

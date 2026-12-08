@@ -651,7 +651,7 @@ array. `CHANGE` and `SWAP` replace text.
 
 **In WebMV.** `ins` and `del` still run (see `marks.bas`). The five-argument `replace` is `replace_at(s, f, v, sv, new)`; the
 three-argument `replace(s, old, new)` replaces every occurrence of text (it is `change`). `extract(...)` is the `<f, v, s>` form;
-`change`, `swap` and `pwr` are gone. Lists have `add`, `remove`, `split`, `join`, `find` and `sort`.
+`change`, the `swap()` function (write `replace(s, old, new)`) and `pwr` are gone. Lists have `add`, `remove`, `split`, `join`, `find` and `sort`.
 
 **How to do it in WebMV.** See the `marks.bas` and `strings.bas` programs above. Read more: [basic.md](basic.md).
 
@@ -1990,6 +1990,8 @@ the files you name and only writes when you say `--write`.
 
    ```text
    B0201 (error): matrices are removed
+
+   Reported by: wmv basic check
 
    DIM, MAT, MATREAD, MATWRITE and the other matrix statements are gone: use a list, a collection or a record value.  `wmv basic convert` lists each one for a person.
 

@@ -6,6 +6,42 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## One diagnostic code, one meaning, every code explained (DF-31, 8 Dec 2026)
+
+**Fixed:** old: the compiler gave codes meanings the registry did not have - B0140 ("unknown file or field in REC<FILE::FIELD>") for
+eight different faults, B0142 ("an old query sentence") for an assignment that is not allowed, B0147 ("a statement is missing a part")
+for `while` outside a loop - and four codes, B0143 to B0146, were named by no table, so `wmv basic explain B0143` said "unknown code";
+`wmv basic check` was silent about `exit` outside a loop, `$mode explicit`, `$dict` and an assignment to a `$define` name, and the
+same program was refused only by `wmv basic run`; new: a code has one meaning, `explain` answers every code and every retired code,
+and `check` reports what `run` refuses where the checker can know it. What changed, code by code:
+
+- **B0146** is "EXIT, CONTINUE, WHILE or UNTIL outside every loop" (it was the compiler's code for a plain `exit`, unexplained). `while`
+  and `until` outside a loop were B0147 and are B0146 now; B0147 keeps only "a statement is missing a part". `wmv basic check` reports
+  all four. A named `exit for` / `continue loop` whose loop is not open is B0172, as before at `check`, and now at the compiler too.
+- **B0145** is "$MODE (other than UV.LOCATE) and $DICT are not supported" (unexplained before; `$mode uv.locate` stays B0103);
+  `wmv basic check` reports it, and `$dict`, which `check` used to accept and the compiler refused, is refused at both.
+- **B0144** is "a built-in function given the wrong number of arguments, or a named argument it does not take" (`x = len()`); it is
+  registered and explained, and reported by the compiler (`wmv basic run`, a deployment, a test), not by `check`.
+- **B0149** is new: "the compiler met a form the checker should have refused". It stands where the compiler's own guards were
+  filed under B0140 or B0143 (a label expected, a matrix without a subscript, a value that cannot be used as one, a collection form
+  outside the functions that take it, an @-variable called). No program reaches it: one that shows it is a defect in WebMV - report it.
+- **B0153** is new: "this cannot be assigned to" (`x(1) = 5`; it was B0142). **B0158** is new: "no function, DEFFUN or routine of this
+  name to call" (`y = nosuch(1)`; it was B0140); the checker still only warns B0117 for the same name, because it cannot always know.
+- **B0170** is "a constant the program declares is assigned (CONST, enum member, EQUATE, $define name)": an assignment to a
+  `$define` name was B0142 at `run` and silent at `check`; the language's own constants (`fm`, `true`, ...) stay B0206.
+- **B0143** (a local subroutine or a label that does not exist) is retired to **B0113**, the registered "label referenced but not
+  defined"; **B0151** ("final END statement is missing") is retired with no successor, since a program no longer needs a final `end`;
+  `wmv basic explain` says so for each. The compiler's guard sites that called a call of a dotted function, a count / select shape or a
+  quantifier B0140 now give B0223, B0230 and B0237, their own registered codes.
+- B0280 and B0281 (the browser's refusals) are marked as reported by the compiler, not by `wmv basic check`.
+- `wmv basic explain CODE` prints a `Reported by` line after its title (`wmv basic check`, or the compiler); `wmv basic describe
+  --format json` gives each code a `stage` (`checker` or `compile`). B0275's explanation says its severity depends on where it stands.
+
+**Changed (a tightening):** a program that was refused before is refused after, with another code (`while` outside a loop: B0147 -> B0146; `x = len()`, `y = nosuch(1)`: the same refusals with B0144 and B0158 explained). Upgrade:
+
+- A plain `exit` inside an inactive `$ifdef` region is now refused with B0146 (the checker reads every region, as it always did for its other rules, and so also refuses a `$mode` / `$dict` or an assignment to a `$define` name that stands only there): `x = 1` / `$ifdef OLD` / `exit` / `$endif` / `print x` ran before - move the statement inside a loop or remove it.
+- An include fragment that holds a plain `exit` meant for the loop of the program that includes it is refused when the fragment is checked as its own file.
+
 ## Saved select lists are bounded (DF-29, 8 Dec 2026)
 
 **Fixed:** old: `SELECT ... TO name` made a list of any size, any number of names, kept for 24 hours and counted against nothing; a

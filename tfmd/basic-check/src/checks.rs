@@ -197,6 +197,8 @@ pub fn check_all(info: &SourceInfo, parsed: &Parsed, a: &Analysis, opts: &Option
             "mode" if args.to_ascii_lowercase().split(|c: char| c == ',' || c.is_whitespace()).any(|w| w == "uv.locate") => {
                 out.push(mk(file, s.span, "B0103", Severity::Error, "$MODE UV.LOCATE is removed: LOCATE has one grammar in WebMV"))
             }
+            // DF-31 (R9): any other $MODE and $DICT never compiled; the checker says so too, not only `run`
+            "mode" | "dict" => out.push(mk(file, s.span, "B0145", Severity::Error, format!("${} is not supported in WebMV BASIC", name.to_uppercase()))),
             "debug" => out.push(mk(file, s.span, "B0107", Severity::Error, "$DEBUG: the debugging objects are removed; use `wmv basic test` and the structured run-time errors")),
             "internal" | "flags" | "recursive" | "explist" => {
                 out.push(mk(file, s.span, "B0108", Severity::Error, format!("${} is for system programs only", name.to_uppercase())))

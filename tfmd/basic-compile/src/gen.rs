@@ -575,7 +575,7 @@ pub(crate) fn generate(file: &str, program: &ast::Program, copts: &basic_check::
             None => {
                 let span = ast::Span { line, col: 1, ..Default::default() };
                 let shown = label.rsplit(':').next().unwrap_or(&label).to_uppercase();
-                g.errs.push(mk(&g.file, span, "B0143", Severity::Error, format!("label {} not found", shown)));
+                g.errs.push(mk(&g.file, span, "B0113", Severity::Error, format!("label {} not found", shown)));
             }
         }
     }
@@ -1783,7 +1783,7 @@ impl Gen {
                 let until = verb == "until";
                 // DF-27 (FD27-17): outside every loop the exit jump would never be patched (the program restarted): an error
                 if self.loops.is_empty() {
-                    self.err(s.span, "B0147", format!("{} is only allowed inside a loop", verb.to_ascii_uppercase()));
+                    self.err(s.span, "B0146", format!("{} is only allowed inside a loop", verb.to_ascii_uppercase()));
                     return;
                 }
                 if let Some(Item::Stmt(st)) = items.first() {
@@ -1845,7 +1845,8 @@ impl Gen {
                 }
                 let j = self.emit(Instr::Jump(0));
                 if idx.is_none() {
-                    self.err(s.span, "B0146", format!("{} is outside a LOOP or FOR", verb.to_uppercase()));
+                    // a named form whose loop is not open is the checker's B0172; the plain form is B0146
+                    self.err(s.span, if named.is_some() { "B0172" } else { "B0146" }, format!("{} is outside a LOOP or FOR", verb.to_uppercase()));
                 }
                 if let Some(i) = idx {
                     let l = &mut self.loops[i];
@@ -1881,10 +1882,10 @@ impl Gen {
                     }
                     Expr::Call(n, args, _) if verb == "gosub" => {
                         if !self.call_local_sub(n, args) {
-                            self.err(s.span, "B0143", format!("local subroutine {} not found", n.to_uppercase()));
+                            self.err(s.span, "B0113", format!("local subroutine {} not found", n.to_uppercase()));
                         }
                     }
-                    _ => self.err(s.span, "B0143", "a label was expected"),
+                    _ => self.err(s.span, "B0149", "a label was expected"),
                 }
             }
             "return" => {
@@ -2613,7 +2614,9 @@ impl Gen {
         match target {
             Expr::Name(n, sp) => {
                 if self.equates.contains_key(n) {
-                    self.err(*sp, "B0142", format!("{} is an EQUATE and cannot be assigned", n.to_uppercase()));
+                    // the language's own constants are the checker's B0206; one the program declares (CONST, enum member, $define) is B0170
+                    let code = if matches!(n.as_str(), "fm" | "vm" | "sm" | "tm" | "true" | "false") { "B0206" } else { "B0170" };
+                    self.err(*sp, code, format!("{} is an EQUATE and cannot be assigned", n.to_uppercase()));
                     self.emit(Instr::Pop);
                     return;
                 }
@@ -2659,7 +2662,7 @@ impl Gen {
             }
             Expr::Call(n, args, sp) => {
                 let Some(&m) = self.mats.get(n) else {
-                    self.err(*sp, "B0142", format!("{} is not a matrix", n.to_uppercase()));
+                    self.err(*sp, "B0153", format!("{} is not a matrix", n.to_uppercase()));
                     self.emit(Instr::Pop);
                     return;
                 };
@@ -2719,7 +2722,7 @@ impl Gen {
                 self.store_top(base);
             }
             other => {
-                self.err(other.span(), "B0142", "this cannot be assigned to (collections, objects and catalog fields are not yet available as targets)");
+                self.err(other.span(), "B0153", "this cannot be assigned to (collections, objects and catalog fields are not yet available as targets)");
                 self.emit(Instr::Pop);
             }
         }
@@ -2750,7 +2753,7 @@ impl Gen {
                     return;
                 }
                 if self.mats.contains_key(n) && !self.vars.contains_key(n) {
-                    self.err(*sp, "B0140", format!("{} is a matrix and needs a subscript", n.to_uppercase()));
+                    self.err(*sp, "B0149", format!("{} is a matrix and needs a subscript", n.to_uppercase()));
                     self.emit(Instr::Unassigned);
                     return;
                 }
@@ -2824,7 +2827,7 @@ impl Gen {
                 self.emit(Instr::Bin(*op));
             }
             Expr::Over { span, .. } => {
-                self.err(*span, "B0140", "`NAME in COLLECTION where ...` and `EXPR for NAME in COLLECTION` are the argument of count, select, sum, any, every and no");
+                self.err(*span, "B0149", "`NAME in COLLECTION where ...` and `EXPR for NAME in COLLECTION` are the argument of count, select, sum, any, every and no");
                 self.emit(Instr::Unassigned);
             }
             Expr::Quant { word, cmp, span } => self.quant_expr(word, cmp, *span),
@@ -2923,7 +2926,7 @@ impl Gen {
                 self.emit(Instr::NotAvail(c));
             }
             Expr::Star(sp) | Expr::Mat(_, sp) | Expr::Error(sp) => {
-                self.err(*sp, "B0140", "this cannot be used as a value here");
+                self.err(*sp, "B0149", "this cannot be used as a value here");
                 self.emit(Instr::Unassigned);
             }
             // names stage 5: `catalog{fname}` is the file `fname` names (a value), `form{name}` a control of the form
@@ -2960,7 +2963,7 @@ impl Gen {
             // `x.name`: the data the value holds (a record's field, a ref followed, a group's column, a collection's key)
             Expr::Dot(b, name, args, sp) => {
                 if args.is_some() {
-                    self.err(*sp, "B0140", format!("`.{}(...)` is not a call: a function of a value is written `..{}`", name, name));
+                    self.err(*sp, "B0223", format!("`.{}(...)` is not a call: a function of a value is written `..{}`", name, name));
                     self.emit(Instr::Unassigned);
                     return;
                 }
@@ -3112,7 +3115,7 @@ impl Gen {
     fn call_expr(&mut self, n: &str, args: &[Expr], sp: ast::Span) {
         if let Some(var) = n.strip_prefix('@') {
             let _ = var;
-            self.err(sp, "B0140", "an @-variable cannot be called");
+            self.err(sp, "B0149", "an @-variable cannot be called");
             self.emit(Instr::Unassigned);
             return;
         }
@@ -3271,7 +3274,7 @@ impl Gen {
             self.emit(Instr::Func(name, args.len() as u8));
             return;
         }
-        self.err(sp, "B0140", format!("{} is not a function, a DEFFUN or a DIMensioned matrix", n.to_uppercase()));
+        self.err(sp, "B0158", format!("{} is not a function, a DEFFUN or a DIMensioned matrix", n.to_uppercase()));
         self.emit(Instr::Unassigned);
     }
 }

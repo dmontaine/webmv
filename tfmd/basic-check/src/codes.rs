@@ -5,7 +5,7 @@
 //! Every diagnostic and lint code the checker knows, each with an example that produces it and one
 //! that does not.  An empty example means the code needs files on disk (tested separately).
 
-use basic_syntax::codes::{CodeInfo, Severity, SYNTAX_CODES};
+use basic_syntax::codes::{CodeInfo, Severity, Stage, SYNTAX_CODES};
 
 /// The command that carries `check`, `lint`, `fmt`, `explain` and `describe`.  Every message and explanation
 /// that tells a person to run one writes `{CLI}` (or uses this constant); when the commands move under
@@ -19,24 +19,30 @@ pub fn with_cli(s: &str) -> String {
 
 macro_rules! e {
     ($code:expr, $title:expr, $expl:expr, $bad:expr, $good:expr) => {
-        CodeInfo { code: $code, severity: Severity::Error, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: false }
+        CodeInfo { code: $code, severity: Severity::Error, stage: Stage::Checker, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: false }
+    };
+}
+/// An error that only the compiler (the generator) reports: `wmv basic check` is silent about it (DF-31).
+macro_rules! k {
+    ($code:expr, $title:expr, $expl:expr, $bad:expr, $good:expr) => {
+        CodeInfo { code: $code, severity: Severity::Error, stage: Stage::Compile, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: false }
     };
 }
 macro_rules! w {
     ($code:expr, $title:expr, $expl:expr, $bad:expr, $good:expr) => {
-        CodeInfo { code: $code, severity: Severity::Warning, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: false }
+        CodeInfo { code: $code, severity: Severity::Warning, stage: Stage::Checker, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: false }
     };
 }
 macro_rules! l {
     ($code:expr, $fix:expr, $title:expr, $expl:expr, $bad:expr, $good:expr) => {
-        CodeInfo { code: $code, severity: Severity::Lint, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: $fix }
+        CodeInfo { code: $code, severity: Severity::Lint, stage: Stage::Checker, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: $fix }
     };
 }
 
 pub const CHECK_CODES: &[CodeInfo] = &[
     e!("B0101", "$EXECUTE is removed", "Compile-time commands are gone.  Run the command before compiling, or use EXECUTE at run time.", "$execute 'ls'\nx = 1\n", "x = 1\n"),
     e!("B0102", "$NOCASE.STRINGS is removed", "Case-blind comparison for a whole program is gone.  Use the ~= operator, or UPCASE() / DOWNCASE() where the comparison is made.", "$nocase.strings\nx = 1\n", "x = 1\n"),
-    e!("B0103", "$MODE UV.LOCATE is removed", "LOCATE has one grammar in WebMV; the other order codes are gone.", "$mode uv.locate\nx = 1\n", "$mode explicit\nx = 1\n"),
+    e!("B0103", "$MODE UV.LOCATE is removed", "LOCATE has one grammar in WebMV; the other order codes are gone.  Any other $MODE is B0145.", "$mode uv.locate\nx = 1\n", "x = 1\n"),
     e!("B0104", "TTYGET / TTYSET are removed", "WebMV has no terminal, so there are no terminal modes to save, set or restore; a program does not ask for them (see B0276).", "x = ttyget()\n", "x = 1\n"),
     e!("B0105", "printer pass-through is removed", "@(-23) and @(-24) sent raw bytes to a printer.  Produce a document (PDF or text) instead: a report, or `print` for the run's output.", "print @(-23)\n", "print 1\n"),
     e!("B0106", "system(n) magic keys are removed", "Named functions replace the numbered keys: @userno for system(18), now() and today() for the clock, and so on.", "x = system(18)\n", "x = @userno\n"),
@@ -48,7 +54,7 @@ pub const CHECK_CODES: &[CodeInfo] = &[
     e!("B0112", "duplicate label", "A label may be defined once per program (a local routine has its own labels).", "a:\n   null\na:\n   null\n", "a:\n   null\nb:\n   null\n"),
     e!("B0113", "label referenced but not defined", "GOTO, GOSUB, ON and RETURN TO name a label that does not exist; reported at the reference, not at the end of the program.", "goto nowhere\n", "goto done\ndone:\n   null\n"),
     w!("B0116", "include record not found", "The $INCLUDE record is not in the project; names it would define are unknown, so read-never-assigned errors are suppressed.", "$include nofile.h\nx = 1\n", "$define a 1\nx = 1\n"),
-    w!("B0117", "unknown function or undimensioned matrix", "A name followed by ( that is not a built-in function, a DEFFUN, a local function or a dimensioned matrix.  SD called this a matrix error at the end of the program.", "x = nosuchfn(1)\n", "x = len('a')\n"),
+    w!("B0117", "unknown function or undimensioned matrix", "A name followed by ( that is not a built-in function, a DEFFUN, a local function or a dimensioned matrix.  SD called this a matrix error at the end of the program.  A warning, because the checker cannot always know the name is unknown; when the program is compiled the same name is the error B0158.","x = nosuchfn(1)\n", "x = len('a')\n"),
     e!("B0118", "illegal use of an @ variable as an assignment target", "Only @id, @record, @ans, @date, @time, @selected, @user.return.code, @trigger.return.code, @user0-4 and @pstat may be assigned.", "@fm = 1\n", "@id = 1\n"),
     e!("B0119", "$INCLUDE nested too deeply or circular", "Include records nest ten levels at most, and a record may not include itself.", "", ""),
     e!("B0120", "AND and OR mixed without parentheses", "SD gives AND and OR equal precedence and groups left to right, unlike most languages.  A mixed expression is an error; `{CLI} lint --fix` adds the parentheses that keep SD's meaning.", "x = a and b or c\n", "x = (a and b) or c\n"),
@@ -60,6 +66,13 @@ pub const CHECK_CODES: &[CodeInfo] = &[
     e!("B0141", "EXECUTE of built text in an API-reachable program", "API subroutines, triggers, computed fields and jobs may not EXECUTE text built from data.  Write the sentence in place, execute 'sentence', and pass values with USING params.", "subroutine s(a as text) api\nexecute 'list ' : a\nreturn\nend\n", "subroutine s(a as text) api\nexecute 'list orders' using a\nreturn\nend\n"),
     e!("B0147", "a statement is missing a part it needs (or has one too many)", "A statement that lacks a part it needs (`oswrite x` with no TO and path, `for i = 1` with no TO, `delete orders` with no id), has one item too many (`closeseq f, g`, `delete f, g, id`) or takes a clause it never runs (`select f then ...`, `closeseq f on error ...`) used to compile to nothing, or to something else than it said.  It is refused: the message names the part.  `{CLI} describe --format json` lists the shapes of each statement under `shapes`.  A deployed program that has one stops compiling after an upgrade: run `{CLI} check` over the deployment before upgrading.", "x = 1\noswrite x\n", "x = 1\noswrite x to 'out.txt'\n"),
     e!("B0148", "TO, not ON, in an OS or sequential write", "`oswrite`, `writeseq`, `writeseqf` and `writeblk` take TO, not ON: `oswrite value to path`.  ON used to compile and write nothing; it is refused, not read as TO, so a program that has run for months writing nothing does not start writing files the day WebMV is upgraded.  `{CLI} convert` writes TO; the program's digest changes with its source, so an administrator trusts it again.", "x = 1\noswrite x on 'out.txt'\n", "x = 1\noswrite x to 'out.txt'\n"),
+    // DF-31: the codes only the compiler's generator reports (stage compile), and the two the checker now reports as well as it
+    k!("B0144", "a built-in function given the wrong number of arguments, or a named argument it does not take", "A built-in function takes a fixed number of arguments (`len` takes one) and `parse` takes only `locale =` and `currency =` as named arguments.  The count is checked when the program is compiled (`{CLI} run`, a deployment, a test), not by `{CLI} check`.  For a routine of the project or a local routine the code is B0167.", "x = len()\nprint x\n", "x = len('ab')\nprint x\n"),
+    e!("B0145", "$MODE (other than UV.LOCATE) and $DICT are not supported", "`$mode` with any argument but UV.LOCATE (which is B0103) and `$dict` are not part of WebMV BASIC: there is no mode to set, and `$dict` never compiled.  The checker and the compiler both refuse them.", "$mode explicit\nprint 1\n", "print 1\n"),
+    e!("B0146", "EXIT, CONTINUE, WHILE or UNTIL outside every loop", "A plain `exit` or `continue` leaves or continues the innermost loop, and `while` / `until` test the loop they stand in: written outside every LOOP, FOR and FOR EACH there is nothing to leave.  A named form (`exit for`, `continue loop`) whose loop is not open is B0172.", "exit\n", "for i = 1 to 2\n   exit\nnext i\n"),
+    k!("B0149", "the compiler met a form the checker should have refused", "A guard: the checker refuses every program that reaches it, so a program that shows this code is a defect in WebMV - report it with the program.  The message names the form (a label expected, a matrix without a subscript, a value that cannot be used as one, a collection form outside the functions that take it, an @-variable called).", "", ""),
+    k!("B0153", "this cannot be assigned to", "The left side of an assignment is not something WebMV can assign to: a subscript on a name that is no matrix (`x(1) = 5`), or a collection, object or catalog field used as a target where that is not yet available.  `{CLI} check` shows only a warning (B0150) for the first; the compiler refuses it.", "x(1) = 5\nprint x\n", "x = 5\nprint x\n"),
+    k!("B0158", "no function, DEFFUN or routine of this name to call", "The compiler found nothing of this name to call: it is not a built-in function, a DEFFUN, a function of the program or a matrix.  `{CLI} check` can only warn (B0117), because it cannot always know - an include that did not resolve, a routine in a module's header - but the compiler is certain.  `{CLI} run` shows only B0158: the checker's warnings are dropped when the compile fails.", "y = nosuch(1)\nprint y\n", "y = len('a')\nprint y\n"),
     w!("B0150", "variable assigned but never read", "The variable is assigned in this file and read nowhere (in it or its includes).", "x = 1\n", "x = 1\nprint x\n"),
     w!("B0152", "expression passed to a parameter the subroutine assigns", "Arguments are by reference only for plain variables and matrix elements.  An expression, a field reference or (x) is a copy, so the subroutine's assignment is lost.  Checked when the called program is in the project.", "", ""),
     e!("B0161", "API parameter without a type", "Every parameter of an API subroutine is typed: (id AS TEXT, total AS NUMBER OUT).", "subroutine s(a) api\nreturn\nend\n", "subroutine s(a as text) api\nreturn\nend\n"),
@@ -70,7 +83,7 @@ pub const CHECK_CODES: &[CodeInfo] = &[
     e!("B0167", "wrong arguments for a known routine", "Where the called routine is known (a LOCAL routine of the file, or a program of the project) and it has defaults or the call names arguments: the count must fit (parameters without a default are required), a name must be a parameter (the message suggests the closest), a positional argument may not follow a named one, and a parameter may not be given twice.", "gosub f(1, 2, 3)\nend\nlocal subroutine f(a, b = 0)\nend\n", "gosub f(1, 2)\nend\nlocal subroutine f(a, b = 0)\nend\n"),
     e!("B0168", "bad type for a LOCAL variable or parameter", "The types are TEXT, NUMBER, NUMBER(n), INTEGER, DATE, TIME, DATETIME, BOOLEAN and JSON; NUMBER(n) keeps n places (1 to 18) and the others take none.", "local x as blob\nx = 1\nprint x\nend\n", "local x as integer\nx = 1\nprint x\nend\n"),
     e!("B0169", "BYVAL / BYREF used wrongly", "BYREF cannot have a default; BYVAL / BYREF cannot contradict IN / OUT / INOUT; an API subroutine says IN / OUT / INOUT instead.", "subroutine s(byref a = 1)\na = 2\nreturn\nend\n", "subroutine s(byref a)\na = 2\nreturn\nend\n"),
-    e!("B0170", "CONST or enum member assigned", "A CONST and an enum member are constants: assigning one is an error.", "const k = 1\nk = 2\nend\n", "const k = 1\nprint k\nend\n"),
+    e!("B0170", "a constant the program declares is assigned (CONST, enum member, EQUATE, $define name)", "A CONST, an enum member, an EQUATE and a `$define` name are constants the program declares: assigning one with `=` is an error.  The language's own constants (fm, vm, sm, tm, true, false and the session values) are B0206.", "$define k 1\nk = 2\nprint k\n", "$define k 1\nprint k\n"),
     e!("B0171", "jump out of TRY ... FINALLY", "GOTO, ON ... GOTO and RETURN TO may not leave a TRY block that has a FINALLY, because FINALLY could not run first.  RETURN, EXIT and CONTINUE do run it.", "try\n   goto done\nfinally\n   print 1\nend try\ndone:\nend\n", "try\n   print 2\nfinally\n   print 1\nend try\nend\n"),
     e!("B0172", "EXIT / CONTINUE names a loop that is not open", "EXIT FOR, EXIT LOOP, CONTINUE FOR and CONTINUE LOOP leave or continue the nearest loop of that kind; with a variable (EXIT FOR i) the FOR loop whose control variable it is.", "exit for\nend\n", "for i = 1 to 3\n   exit for\nnext i\nend\n"),
     e!("B0173", "FOR EACH or ADD used wrongly", "FOR EACH takes one variable, or two names for a collection (FOR EACH key, value IN c); ADD takes a variable and a value (ADD list, x).", "x = 'a'\nfor each a, b, c in x\nnext a\nend\n", "x = 'a'\nfor each a, b in x\n   print a\nnext a\nend\n"),
@@ -161,9 +174,9 @@ pub const CHECK_CODES: &[CodeInfo] = &[
     e!("B0273", "a formulas file that is not well formed", "`formulas/FILE.bas` is named for the file its formulas belong to; it holds `use MODULE` lines and blocks `formula NAME as TYPE` ... `end formula` (a row formula is `formula GROUP.NAME as TYPE`), and nothing else.", "formula x as integer\n   return 1\n", "formula x as integer\n   return 1\nend formula\n"),
     e!("B0274", "a safe function that is not safe", "A function marked `safe` can be called from a formula, so it must have no side effects: it reads nothing but its arguments, and calls only built-in functions that touch nothing and other `safe` functions.", "safe function fee(n)\n   o = read(orders, 'A')\n   return 1\nend function\n", "safe function fee(n)\n   if n > 10 then return 0\n   return 2.5\nend function\n"),
     e!("B0276", "terminal input and screens are not part of WebMV", "WebMV has no terminal: people use it through the web and programs through the API, so a program never reads a line from a keyboard and never draws on a screen.  INPUT (every form), INPUTIF, INPUTFIELD, INPUTNULL, INPUTTRAP, INPUTERR, CLEARINPUT, DATA, CLEARDATA, PROMPT, KEYEDIT, KEYEXIT, KEYTRAP, BINDKEY, SCREEN, SAVE.SCREEN, RESTORE.SCREEN, ECHO, BREAK, SET.BREAK.HANDLER and REMOVE.BREAK.HANDLER, the functions KEYIN, KEYINC, KEYINR, KEYREADY, KEYCODE and TERMINFO, the screen position `@(x, y)` and the variables @CRTWIDE, @CRTHIGH, @TERM.TYPE, @TTY, @DATA.PENDING and @SYS.BELL are all refused with this code.  The fix is a parameter for a value the program needs (`subroutine order_total(order_id)`; `wmv basic run FILE --arg VALUE`, a job's args and an API call fill it) and a form for a person's answer (a form built in the studio, whose values the program is given).  `print` stays: it is the run's output.  `{CLI} convert` never drops such a line: it lists each one for a person.", "input name\nprint name\n", "subroutine greet(name)\n   print name\nend subroutine\n"),
-    e!("B0280", "a statement the browser does not have", "A browser program (an event of a form that runs in the page) works with the form's values and says what changes on the screen: it has no files, no records, no transactions, no operating system, no `execute` and no `sleep`.  A page must never wait or reach the data on its own.  What it needs from the server it asks for with `form_server('event', args)`, a server event that has all of those and answers back; the server checks everything again on save.  The browser check is `basic_compile::browser::check` (the flag `{CLI} check --browser FILE` once the trial is adopted); the program is the same language, so the same program runs on the server as a test with a scripted form.", "", ""),
-    e!("B0281", "a program the browser cannot call", "A browser program calls only its own local routines and the form's calls: form_get(name), form_set(name, value), form_message(text), form_focus(name), form_show(name, flag), form_enable(name, flag) and form_server(event, args...).  Other programs live on the server and are reached through a server event.", "", ""),
-    CodeInfo { code: "B0257", severity: Severity::Info, title: "names checked when the program runs", explanation: "A written name (`order.amount`, `read(orders, id)`) is checked when the program compiles.  A computed one - `order{f}`, `catalog{fname}`, `form{'qty_' : i}`, a `{...}` in `execute $'LIST {fname}'` - only when it runs: a wrong spelling stops the run with name.invalid, file.unknown or field.unknown, with the nearest name.  `{CLI} check` counts these places per program (`N places checked when the program runs`) and the language server marks each with a hint.", bad: "", good: "", fixable: false },
+    k!("B0280","a statement the browser does not have", "A browser program (an event of a form that runs in the page) works with the form's values and says what changes on the screen: it has no files, no records, no transactions, no operating system, no `execute` and no `sleep`.  A page must never wait or reach the data on its own.  What it needs from the server it asks for with `form_server('event', args)`, a server event that has all of those and answers back; the server checks everything again on save.  The browser check is `basic_compile::browser::check` (the flag `{CLI} check --browser FILE` once the trial is adopted); the program is the same language, so the same program runs on the server as a test with a scripted form.", "", ""),
+    k!("B0281","a program the browser cannot call", "A browser program calls only its own local routines and the form's calls: form_get(name), form_set(name, value), form_message(text), form_focus(name), form_show(name, flag), form_enable(name, flag) and form_server(event, args...).  Other programs live on the server and are reached through a server event.", "", ""),
+    CodeInfo { code: "B0257", severity: Severity::Info, stage: Stage::Checker, title: "names checked when the program runs", explanation: "A written name (`order.amount`, `read(orders, id)`) is checked when the program compiles.  A computed one - `order{f}`, `catalog{fname}`, `form{'qty_' : i}`, a `{...}` in `execute $'LIST {fname}'` - only when it runs: a wrong spelling stops the run with name.invalid, file.unknown or field.unknown, with the nearest name.  `{CLI} check` counts these places per program (`N places checked when the program runs`) and the language server marks each with a hint.", bad: "", good: "", fixable: false },
     w!("B0211", "pattern.am: a date pattern holds am", "`am` is a token of a date or time pattern now: it writes the locale's AM or PM marker, and an hour written hh or h beside it is a 12-hour clock.  Before, `a` was literal text and `m` the month, so a pattern such as 'dd am yyyy' meant something else.  A pattern that holds the letters am as text writes them inside double quotes: 'dd \"am\" mmmm'.  This warning goes until 1 June 2027.", "x = format(today(), 'dd am yyyy')\nprint x\n", "x = format(today(), 'dd \"am\" yyyy')\nprint x\n"),
     w!("B0197", "the FOR variable is assigned inside its loop", "Assigning the control variable of a FOR inside its loop changes the sequence of the loop.", "for i = 1 to 3\n   i = 5\nnext i\n", "for i = 1 to 3\n   print i\nnext i\n"),
 ];
@@ -217,21 +230,31 @@ pub fn all_codes() -> Vec<CodeInfo> {
     v
 }
 
-/// The codes that were retired, each with the code that replaced it: `explain` of one says so.
-pub const RETIRED_CODES: &[(&str, &str)] = &[("B2010", "B0276"), ("B2019", "B0276")];
+/// A code that was retired: its number is never emitted again (the registry test fails on one that is).
+#[derive(Clone, Copy, Debug)]
+pub struct Retired {
+    pub code: &'static str,
+    /// The code that took its cases, when one did (a program no longer needs a final END: none).
+    pub successor: Option<&'static str>,
+    /// Why it is gone, in the words `explain` prints after "CODE is retired: ".
+    pub reason: &'static str,
+}
 
-/// `explain CODE` for a retired code: which code took its cases.
+/// The codes that were retired, each with its own reason and, where there is one, the code that replaced it: `explain` of one says so.
+pub const RETIRED_CODES: &[Retired] = &[
+    Retired { code: "B2010", successor: Some("B0276"), reason: "WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now." },
+    Retired { code: "B2019", successor: Some("B0276"), reason: "WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error B0276 now." },
+    Retired { code: "B0143", successor: Some("B0113"), reason: "a local subroutine or a label that does not exist is one meaning, a label referenced but not defined: B0113 reports it now." },
+    Retired { code: "B0151", successor: None, reason: "a program no longer needs a final END, so there is nothing for it to report." },
+];
+
+/// `explain CODE` for a retired code: why it is gone and which code took its cases.
 pub fn explain_retired(code: &str) -> Option<String> {
-    let (old, new) = RETIRED_CODES.iter().find(|(o, _)| o.eq_ignore_ascii_case(code))?;
+    let r = RETIRED_CODES.iter().find(|r| r.code.eq_ignore_ascii_case(code))?;
+    let head = format!("{} is retired: {}\n", r.code, r.reason);
+    let Some(new) = r.successor else { return Some(head) };
     let info = lookup(new)?;
-    Some(format!(
-        "{} is retired: WebMV has no terminal, and what it counted (terminal input, DATA, screens and the codes of a screen) is the compile error {} now.\n\n{}: {}\n\n{}\n",
-        old,
-        new,
-        new,
-        info.title,
-        with_cli(info.explanation)
-    ))
+    Some(format!("{}\n{}: {}\n\n{}\n", head, new, info.title, with_cli(info.explanation)))
 }
 
 pub fn lookup(code: &str) -> Option<CodeInfo> {

@@ -28,11 +28,30 @@ impl Severity {
     }
 }
 
+/// Where a code is first reported: by the checker (`wmv basic check` shows it) or only when the program is
+/// compiled (`wmv basic run`, deploy, test - the generator, after the checker found no error).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Checker,
+    Compile,
+}
+
+impl Stage {
+    pub fn text(self) -> &'static str {
+        match self {
+            Stage::Checker => "checker",
+            Stage::Compile => "compile",
+        }
+    }
+}
+
 /// One documented diagnostic code.
 #[derive(Clone, Copy, Debug)]
 pub struct CodeInfo {
     pub code: &'static str,
     pub severity: Severity,
+    /// Where the code is first reported.
+    pub stage: Stage,
     pub title: &'static str,
     pub explanation: &'static str,
     /// Source that produces the code.
@@ -45,7 +64,7 @@ pub struct CodeInfo {
 
 macro_rules! c {
     ($code:expr, $title:expr, $expl:expr, $bad:expr, $good:expr) => {
-        CodeInfo { code: $code, severity: Severity::Error, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: false }
+        CodeInfo { code: $code, severity: Severity::Error, stage: Stage::Checker, title: $title, explanation: $expl, bad: $bad, good: $good, fixable: false }
     };
 }
 
@@ -109,8 +128,9 @@ pub const SYNTAX_CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "B0275",
         severity: Severity::Warning,
+        stage: Stage::Checker,
         title: "an `else` on its own line after a one-line statement is easy to misread",
-        explanation: "An `else` that starts a line continues the one-line statement just before it (`if c then stmt`, `write`, `read ... then stmt`, ...): it never belongs to a block around that statement, whose ELSE is written `else` after the block's body or `end else`.  That is how MultiValue reads it, but it is easy to misread, so it is a warning: write the statement as a block (`if ... then`, the statements, `end if`) and the `else` is plain.  `wmv basic fmt` writes the block form, and `wmv basic convert` rewrites a one-line `if` written this way as a block.  Inside the THEN part of a block `if`, right after a one-line `if`, the same `else` could be the inner `if`'s or the block's, so there it is an ERROR (B0275): write the inner `if` as a block.",
+        explanation: "An `else` that starts a line continues the one-line statement just before it (`if c then stmt`, `write`, `read ... then stmt`, ...): it never belongs to a block around that statement, whose ELSE is written `else` after the block's body or `end else`.  That is how MultiValue reads it, but it is easy to misread, so it is a warning: write the statement as a block (`if ... then`, the statements, `end if`) and the `else` is plain.  `wmv basic fmt` writes the block form, and `wmv basic convert` rewrites a one-line `if` written this way as a block.  Inside the THEN part of a block `if`, right after a one-line `if`, the same `else` could be the inner `if`'s or the block's, so there it is an ERROR (B0275): write the inner `if` as a block.  So the severity of B0275 depends on where it stands: a warning after a one-line statement, an error inside a block-IF's THEN.",
         bad: "x = 1\nif x > 0 then crt 'pos'\nelse crt 'neg'\n",
         good: "x = 1\nif x > 0 then\n   crt 'pos'\nelse\n   crt 'neg'\nend if\n",
         fixable: false,

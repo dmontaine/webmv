@@ -32,14 +32,18 @@ fn only(body: &str) -> Diagnostic {
 }
 
 fn refused(body: &str, words: &str) {
+    refused_as("B0147", body, words)
+}
+
+fn refused_as(code: &str, body: &str, words: &str) {
     let d = only(body);
-    assert_eq!(d.code, "B0147", "{:?}: {} {}", body, d.code, d.message);
+    assert_eq!(d.code, code, "{:?}: {} {}", body, d.code, d.message);
     assert_eq!(d.message, words, "{:?}", body);
     assert!(d.line > PRE, "{:?} at line {}", body, d.line);
 }
 
 fn accepted(body: &str) {
-    let e: Vec<String> = body_errs(body).into_iter().filter(|d| d.code == "B0147" || d.code == "B0148").map(|d| format!("{} {}", d.code, d.message)).collect();
+    let e: Vec<String> = body_errs(body).into_iter().filter(|d| d.code == "B0147" || d.code == "B0148" || d.code == "B0146").map(|d| format!("{} {}", d.code, d.message)).collect();
     assert!(e.is_empty(), "{:?} refused: {:?}", body, e);
 }
 
@@ -227,8 +231,8 @@ fn t7_if_alone_is_b0005() {
 
 #[test]
 fn t11_while_and_until_outside_every_loop_are_refused() {
-    refused("while x < 3", "WHILE is only allowed inside a loop");
-    refused("until x < 3", "UNTIL is only allowed inside a loop");
+    refused_as("B0146", "while x < 3", "WHILE is only allowed inside a loop");
+    refused_as("B0146", "until x < 3", "UNTIL is only allowed inside a loop");
     accepted("for i = 1 to 5\n   while i < 3\nnext i");
     accepted("for i = 1 to 5\n   until i > 2\nnext i");
     accepted("for each y in rec\n   while x = 1\nnext y");

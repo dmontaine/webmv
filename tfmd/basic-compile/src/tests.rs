@@ -143,12 +143,79 @@ fn t4_the_read_guard_pushes_nothing_before_it_refuses() {
 fn t4_while_and_until_outside_every_loop_are_an_error_not_an_unpatched_jump() {
     for body in ["while x < 3", "until x > 3"] {
         let r = without_shapes(|| generate_only(body));
-        assert!(codes(&r).contains(&"B0147"), "{:?}: {:?}", body, codes(&r));
+        assert!(codes(&r).contains(&"B0146"), "{:?}: {:?}", body, codes(&r));
         let r = generate_only(body);
-        assert!(codes(&r).contains(&"B0147"), "{:?}: {:?}", body, codes(&r));
+        assert!(codes(&r).contains(&"B0146"), "{:?}: {:?}", body, codes(&r));
     }
     // inside a loop it compiles
     assert!(generate_only("for i = 1 to 3\n   while x < 3\nnext i").is_ok());
+}
+
+/// DF-31 (R6): the generator's second guards, each driven with the checker bypassed, emit their own code.
+#[test]
+fn df31_each_guard_site_driven_without_the_checker_emits_its_code() {
+    // B0149: the compiler met a form the checker should have refused (D1)
+    let b0149: &[(&str, &str)] = &[
+        ("a label was expected", "goto 1 + 2"),
+        ("a matrix used without a subscript", "dim mm(5)\nx = mm"),
+        ("this cannot be used as a value", "x = "),
+        ("an @-variable called", "x = @foo(1)"),
+    ];
+    for (what, body) in b0149 {
+        let r = without_shapes(|| generate_only(body));
+        assert!(codes(&r).contains(&"B0149"), "{} ({:?}): {:?}", what, body, codes(&r));
+    }
+    // a collection form outside the functions that take it: the parser reads the form only inside sum, any, every, no, count and
+    // select, so the program is parsed there and the call renamed, as nothing the parser makes reaches the site
+    {
+        let src = "x = sum(a for a in [1, 2])\nprint x\n";
+        let mut parsed = basic_syntax::parse(src);
+        let mut renamed = false;
+        for s in parsed.program.body.iter_mut() {
+            if let basic_syntax::StmtKind::Assign { value: basic_syntax::Expr::Call(n, _, _), .. } = &mut s.kind {
+                *n = "len".to_string();
+                renamed = true;
+            }
+        }
+        assert!(renamed);
+        let r = gen::generate("t.bas", &parsed.program, &basic_check::Options::default());
+        assert!(codes(&r).contains(&"B0149"), "a collection form outside the functions that take it: {:?}", codes(&r));
+    }
+    // the checker's own codes, as the generator's second guard
+    let others: &[(&str, &str)] = &[
+        ("B0113", "goto nowhere"),
+        ("B0113", "gosub nosuch(1)"),
+        ("B0146", "exit"),
+        ("B0146", "continue"),
+        ("B0172", "exit for"),
+        ("B0172", "continue loop"),
+        ("B0170", "$define k 1\nk = 2"),
+        ("B0170", "$define k 1\nk += 2"),
+        ("B0206", "fm = 1"),
+        ("B0153", "q(1) = 5"),
+        ("B0223", "x = y.f(1)"),
+        ("B0158", "z = nosuch(1)"),
+        ("B0144", "z = len()"),
+        ("B0145", "$mode foo"),
+        ("B0230", "z = sum(a in [1, 2] where a > 1)"),
+        ("B0237", "if any x then print 1"),
+    ];
+    for (code, body) in others {
+        let r = without_shapes(|| generate_only(body));
+        assert!(codes(&r).contains(code), "{:?}: wanted {}, got {:?}", body, code, codes(&r));
+    }
+}
+
+/// DF-31 (R8): the loops the generator opens are the loops the checker reads - every form takes EXIT, CONTINUE, WHILE and UNTIL.
+#[test]
+fn df31_every_loop_form_the_generator_opens_takes_exit_continue_while_and_until() {
+    for (open, close) in [("loop", "repeat"), ("for i = 1 to 3", "next i"), ("for each y in [1, 2]", "next y"), ("for each k, v in c", "next k"), ("for each o in orders", "next o")] {
+        for stmt in ["exit", "continue", "while x < 3", "until x > 3"] {
+            let body = format!("c = {{ a: 1 }}\n{}\n   {}\n{}", open, stmt, close);
+            let r = generate_only(&body);
+            assert!(!codes(&r).contains(&"B0146"), "{:?}: {:?}", body, codes(&r));
+        }
+    }
 }
 
 #[test]

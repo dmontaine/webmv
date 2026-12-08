@@ -131,6 +131,7 @@ pub fn describe_json() -> J {
             J::obj(vec![
                 ("code", J::s(c.code)),
                 ("severity", J::s(c.severity.text())),
+                ("stage", J::s(c.stage.text())),
                 ("title", J::s(c.title)),
                 ("explanation", J::s(&crate::codes::with_cli(c.explanation))),
                 ("example", J::s(c.bad)),
@@ -176,7 +177,11 @@ pub fn describe_json() -> J {
 /// `explain CODE`.
 pub fn explain(code: &str) -> Option<String> {
     let Some(c) = crate::codes::lookup(code) else { return crate::codes::explain_retired(code) };
-    let mut s = format!("{} ({}): {}\n\n{}\n", c.code, c.severity.text(), c.title, crate::codes::with_cli(c.explanation));
+    let reported = match c.stage {
+        basic_syntax::codes::Stage::Checker => format!("{} check", crate::codes::CLI),
+        basic_syntax::codes::Stage::Compile => format!("the compiler ({} run, deploy, test) - not by {} check", crate::codes::CLI, crate::codes::CLI),
+    };
+    let mut s = format!("{} ({}): {}\n\nReported by: {}\n\n{}\n", c.code, c.severity.text(), c.title, reported, crate::codes::with_cli(c.explanation));
     if !c.bad.is_empty() {
         s.push_str("\nExample that produces it:\n");
         for l in c.bad.lines() {

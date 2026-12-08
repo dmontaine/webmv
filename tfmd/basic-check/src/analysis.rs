@@ -61,6 +61,8 @@ pub struct Analysis {
     pub sig_cache: BTreeMap<String, Option<Sig>>,
     /// Names declared by `CONST` and `ENUM` (`enum.member`), which cannot be assigned.
     pub consts: BTreeSet<String>,
+    /// Names declared by `$define` (here or in an include): constants the program declares, which cannot be assigned (B0170).
+    pub defines: BTreeSet<String>,
     /// Names given a whole value (a plain name assigned), as against a member set (`order.status = x`, which assigns the dotted word).
     pub whole_assigned: BTreeSet<String>,
     /// Names bound inside brackets by `count(line in ...)` / `sum(x for line in ...)`: they live only there.
@@ -448,6 +450,7 @@ impl<'a> Walker<'a> {
                 "define" => {
                     if let Some(w) = args.split_whitespace().next() {
                         self.a.equates.insert(w.to_ascii_lowercase(), None);
+                        self.a.defines.insert(w.to_ascii_lowercase());
                     }
                 }
                 "dict" => self.a.has_dict = true,

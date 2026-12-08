@@ -993,8 +993,8 @@ errors, not the warnings, and exits 1). The loud changes:
 do nothing (a printer that is not there). WebMV does not let a program look as if they worked. `HUSH`,
 `HEADING`, `FOOTING`, `PAGE`, `CLEARCOMMON` and task `LOCK` / `UNLOCK` are implemented; the others (`PRINTER`,
 `COMO`, print units, NLS and time-zone statements, and a number of clauses) raise
-`sys.feature.not_yet_available` naming the construct and the line, as above. `$MODE` and `$DICT` and a `CONTINUE` or `EXIT` outside a
-loop are compile errors.
+`sys.feature.not_yet_available` naming the construct and the line, as above. `$MODE` (B0145; `$mode uv.locate` is B0103) and `$DICT` (B0145) and a `CONTINUE` or `EXIT` outside a
+loop (B0146) are compile errors, and `wmv basic check` reports them too.
 
 `wmv basic explain CODE` explains any code, with an example that produces it and the corrected version:
 
@@ -1004,6 +1004,8 @@ wmv basic explain B0120
 
 ```
 B0120 (error): AND and OR mixed without parentheses
+
+Reported by: wmv basic check
 
 SD gives AND and OR equal precedence and groups left to right, unlike most languages.  A mixed expression is an error; `wmv basic lint --fix` adds the parentheses that keep SD's meaning.
 
@@ -1226,7 +1228,7 @@ of what kind, and whether the statement's THEN / ELSE / ON ERROR bodies run).
 branch take no THEN or ELSE, and no ON ERROR - write a `try` ... `catch` for an error (`CLOSESEQ takes no ON ERROR: use try ... catch`).
 `if` takes THEN and ELSE (at least one), not ON ERROR; the statements that do branch (the `os...` and `...seq` ones, `read` of a
 list, `readnext`, `savelist`, `execute` ...) run their bodies. `while` and `until` are written inside a `loop`, `for` or `for each`
-(`WHILE is only allowed inside a loop`); a statement used as a loop's condition (`loop while readseq line from f do`) must be one that
+(`WHILE is only allowed inside a loop`, B0146 - the code of a plain `exit` or `continue` outside every loop too, which `wmv basic check` shows; a named `exit for` whose loop is not open is B0172); a statement used as a loop's condition (`loop while readseq line from f do`) must be one that
 branches. `execute query` and `execute command` are not built yet and are refused (`EXECUTE QUERY is not built yet: execute
 'sentence'`).
 

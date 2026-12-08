@@ -141,6 +141,9 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, opts: &Options,
             } else if let Some(n) = root_name(target) {
                 if a.consts.contains(n) {
                     err(&mut out, file, target.span(), "B0170", format!("{} is a CONST or an enum member and cannot be assigned", n.to_uppercase()));
+                } else if a.defines.contains(n) {
+                    // DF-31 (R10): a `$define` name is a constant the program declares; only assignment statements are checked
+                    err(&mut out, file, target.span(), "B0170", format!("{} is a $define constant and cannot be assigned", n.to_uppercase()));
                 }
             }
         }
@@ -241,6 +244,10 @@ fn scan(stmts: &[Stmt], loops: &mut Vec<(&'static str, Option<String>)>, in_fina
                             Some(Item::Kw(k)) if k == "for" || k == "loop" => Some(k.as_str()),
                             _ => None,
                         };
+                        // DF-31 (R8): a plain EXIT / CONTINUE has nothing to leave outside every loop (the same loops the generator opens)
+                        if word.is_none() && loops.is_empty() {
+                            err(out, file, s.span, "B0146", format!("{} is outside every LOOP or FOR", verb.to_uppercase()));
+                        }
                         if let Some(k) = word {
                             let var = items.iter().find_map(|i| if let Item::Expr(Expr::Name(n, _)) = i { Some(n.clone()) } else { None });
                             let ok = loops.iter().any(|(lk, lv)| *lk == k && (var.is_none() || lv == &var));
