@@ -746,10 +746,11 @@ impl Vm {
         if let Some(r) = f.ret {
             for i in 0..r.argc.min(64) {
                 if r.out_mask & (1 << i) != 0 {
-                    // a BYVAL parameter hands back what the caller passed: its variable is left as it was
+                    // a by-value parameter (and a position past the declared ones) hands back the KEEP marker: the caller's store skips it,
+                    // so its variable is left as it was, even when the same variable is also in a `byref` position (DF-53)
                     let v = match f.byval.iter().find(|(k, _)| *k == i) {
-                        Some((_, orig)) => orig.clone(),
-                        None => f.prog.params.get(i).map(|p| f.vars[p.slot as usize].clone()).unwrap_or(Value::Unassigned),
+                        Some(_) => Value::keep(),
+                        None => f.prog.params.get(i).map(|p| f.vars[p.slot as usize].clone()).unwrap_or_else(Value::keep),
                     };
                     self.push(v);
                 }
@@ -792,8 +793,9 @@ impl Vm {
         let Some(prog) = self.deployment.get(name) else {
             return Err(Raise::new("sys.program.not_found", format!("Unable to load '{}' object code: the subroutine is not in the deployment", name)));
         };
+        // `call f(p)` of a function runs it, hands back its `byref` parameters and drops the result (DF-49 C3)
         let wanted = if func { Kind::Function } else { Kind::Subroutine };
-        if prog.kind != wanted {
+        if prog.kind != wanted && !(prog.kind == Kind::Function && !func) {
             return Err(Raise::new("sys.program.not_found", format!("{} is not a {}", name.to_uppercase(), if func { "function" } else { "subroutine" })));
         }
         let np = prog.params.len();
@@ -804,7 +806,7 @@ impl Vm {
             }
         }
         let argc = args.len();
-        // BYREF: the parameter is an alias of the caller's variable, so the caller must have passed one
+        // BYREF: the parameter's value is handed back to the caller's variable when the routine returns, so the caller must have passed one
         for (i, p) in prog.params.iter().enumerate() {
             if p.by.as_deref() == Some("byref") && i < argc && i < 64 && out_mask & (1 << i) == 0 && omit_mask & (1 << i) == 0 {
                 return Err(Raise::new(
@@ -863,7 +865,7 @@ impl Vm {
                     let who = r.pnames.get(i).map(|n| n.to_uppercase()).unwrap_or_default();
                     return Err(Raise::new("sys.program.byref", format!("Parameter {} of {} is BYREF: the caller passed an expression, not a variable", who, r.name.to_uppercase())));
                 }
-                // by value is the rule; object code compiled before DF-45 may carry `None`, which is read as by value too
+                // by value is the rule (a `byval` mark or none)
                 Some("byref") => {}
                 _ => byval.push((i, args[i].clone())),
             }
@@ -890,19 +892,19 @@ impl Vm {
         }
         if let Some(l) = f.locals.pop() {
             f.pc = l.ret_pc;
+            // the hand-backs first, then (for a function) the value on top of them: the caller parks the value, stores them, reloads it
+            for i in 0..l.argc.min(64) {
+                if l.out_mask & (1 << i) != 0 {
+                    // the mask holds the `byref` positions of this routine; a by-value one (never in it) would hand back KEEP
+                    let v = match l.byval.iter().find(|(k, _)| *k == i) {
+                        Some(_) => Value::keep(),
+                        None => l.vals.get(i).cloned().unwrap_or(Value::Unassigned),
+                    };
+                    f.stack.push(v);
+                }
+            }
             if l.func {
                 f.stack.push(value.unwrap_or_else(|| Value::s("")));
-            } else {
-                for i in 0..l.argc.min(64) {
-                    if l.out_mask & (1 << i) != 0 {
-                        // a BYVAL parameter hands back what the caller passed
-                        let v = match l.byval.iter().find(|(k, _)| *k == i) {
-                            Some((_, orig)) => orig.clone(),
-                            None => l.vals.get(i).cloned().unwrap_or(Value::Unassigned),
-                        };
-                        f.stack.push(v);
-                    }
-                }
             }
             return Ok(Flow::Next);
         }
@@ -1530,6 +1532,12 @@ impl Vm {
                     d.session.rollback();
                 }
                 self.txn_aborted = true;
+            }
+            Instr::JumpIfKeep(t) => {
+                if self.fr().stack.last().is_some_and(|v| v.is_keep()) {
+                    self.fr().stack.pop();
+                    self.jump(*t as usize, pc)?;
+                }
             }
             Instr::JumpIfAborted(t) => {
                 if self.txn_aborted {

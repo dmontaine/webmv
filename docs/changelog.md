@@ -6,6 +6,29 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A function may take `byref`, `byval` is a word again, only `byref` positions hand back (DF-49, DF-53, 8 Dec 2026)
+
+**Changed (DF-49):** old: a `function` could not take `byref` (B0165 on an in-file function; B0254 on a whole-file function said to
+return the value or make a subroutine, and `convert` only listed it), and a function called as a statement stopped the run
+(`sys.program.not_found`) - new: a plain `function` takes `byref` exactly as a subroutine does, in the file, as a whole-file function
+a program `use`s, and as a program of the project reached by `call`. A call `v = getnext(p)` leaves the answer in `v` and what the
+function set the parameter to in `p`, stored as the call returns, before the answer is used (`y = x + f(x)` uses the old `x`,
+`y = f(x) + x` the new one); a function that throws or is stopped hands nothing back; a variable that has no value yet may be given
+to a `byref` parameter of a function (`ok = parse_line(line, out)`) with no "read but never assigned" finding. `call f(p)` runs the
+function, hands back its `byref` parameters and drops the answer. B0254 on a whole-file function now carries the same fix as on a
+subroutine - `wmv basic convert --write` writes `byref` before the parameters it assigns, which brings back what the old by-reference
+rule handed to the caller. A `safe function` may not take `byref`: **B0277** (new). Words: a `byref` parameter is "handed back when the
+routine returns" (copy in, copy out), no longer called an alias.
+**Changed (DF-49):** `byval` is a word again: written before a parameter of any subroutine or function (not an `api` routine, B0169)
+it means what an unmarked parameter means, for the reader, and a written mark always decides that parameter. **B0243** no longer
+fires on `byval` (it still does for `in`, `out` and `inout` outside `api`); `convert` never removes a written `byval`, and `byval byref`
+on one parameter is **B0279** (new). **B0278** (new, a warning): the same variable in two argument positions of one call with at least
+one `byref` - the first `byref` parameter's value is kept.
+**Corrected (DF-53):** a call that hands every variable back (a program of the project, a module's routine, `call @name`) gave a
+by-value position's ORIGINAL value back, so `call t(a, a)` with `t(p, byref q)` left `a` unchanged; now only a `byref` position hands
+a value back, on every kind of call. The corpus programs `getlistv`, `matwritecsv`, `osread`, `readcsvrow`, `readjsonrow` and
+`valid_os_path` get their outputs back once converted.
+
 ## Arguments go by value everywhere, a `use`d whole-file routine too (DF-45, DF-42, DF-44, 8 Dec 2026)
 
 **Changed (DF-45) - a behaviour change:** old: a whole-file `subroutine name(...)` or `function name(...)` file that a program `use`d

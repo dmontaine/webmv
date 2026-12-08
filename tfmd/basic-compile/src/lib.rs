@@ -161,6 +161,9 @@ pub enum Instr {
     TxnUndo,
     /// Jump when a `rollback` undid the transaction (after a joined block, to leave the one it joined).
     JumpIfAborted(u32),
+    /// A callee that hands every passed variable back (a program, a module's routine, `call @name`) gives a KEEP marker for a
+    /// parameter that goes by value: when the top of the stack is that marker, drop it and jump (the variable keeps its value).
+    JumpIfKeep(u32),
     /// `[command, using...]` pushes captured (if `capturing`), returning (if `returning`).
     /// `named`: bit i set means the i-th `using` argument is a pair (`limit = lim`: its name, then its value) - names stage 5.
     Execute { nusing: u8, named: u32, capturing: bool, returning: bool, silent: bool },
@@ -273,8 +276,7 @@ pub struct Routine {
     pub nparams: usize,
     pub nlocals: usize,
     pub is_function: bool,
-    /// The parameter names, and how each is passed: `byval` unless the parameter says `byref`.  Object code made before DF-45 may
-    /// carry None, which the VM reads as by value.
+    /// The parameter names, and how each is passed: `byval` unless the parameter says `byref`.
     pub pnames: Vec<String>,
     pub by: Vec<Option<String>>,
 }

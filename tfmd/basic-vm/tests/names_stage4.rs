@@ -145,10 +145,9 @@ fn the_old_routine_forms_are_refused_naming_the_new_one() {
     // a routine closed by a bare end or by return
     let e = refused("call h()\nsubroutine h()\n   print 1\n   return\nend\n");
     assert!(e.iter().any(|m| m.contains("end subroutine")), "{:?}", e);
-    // trailing pure, local, byval, in
+    // trailing pure, local, in (`byval` is a word again: DF-49)
     assert!(refused("print f(1)\nfunction f(a) as number pure\n   return a\nend function\n").iter().any(|m| m.starts_with("B0242") && m.contains("safe")));
     assert!(refused("call h()\nlocal subroutine h()\n   print 1\nend\n").iter().any(|m| m.starts_with("B0241") && m.contains("local")));
-    assert!(refused("subroutine h(byval n)\n   print n\nend subroutine\ncall h(1)\n").iter().any(|m| m.starts_with("B0243") && m.contains("byref")));
     assert!(refused("subroutine h(n in)\n   print n\nend subroutine\ncall h(1)\n").iter().any(|m| m.starts_with("B0243") && m.contains("byref")));
     // a name of the program read in a routine without shared
     assert!(refused("total = 0\ncall h()\nsubroutine h()\n   print total\nend subroutine\n").iter().any(|m| m.starts_with("B0244") && m.contains("shared")));

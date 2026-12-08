@@ -98,12 +98,12 @@ fn convert(src: &str) -> String {
 }
 
 #[test]
-fn a_whole_file_function_never_gets_byref_it_is_listed_for_a_person() {
-    // DF-45 U7 / C3: a function cannot take `byref` (it returns one value): B0254 is listed, never rewritten
+fn a_whole_file_function_gets_byref_like_a_subroutine() {
+    // DF-49 R10 (reverses DF-45 U7 / C3): a function takes `byref`, so B0254 is rewritten for it, and a written `byval` stays
     let r = convert_source("t.bas", "function f(a, b)\n   b = a + 1\n   return a\nend\n", &Options::default(), None);
-    assert!(r.text.starts_with("function f(a, b)\n"), "{}", r.text);
-    assert!(!r.text.contains("byref"), "{}", r.text);
-    assert!(r.reports.iter().any(|x| format!("{:?}", x).contains("B0254")), "{:?}", r.reports);
+    assert!(r.text.starts_with("function f(a, byref b)\n"), "{}", r.text);
+    let r = convert_source("t.bas", "function f(byval a, byval b)\n   b = a + 1\n   return a\nend\n", &Options::default(), None);
+    assert!(r.text.starts_with("function f(byval a, byval b)\n"), "{}", r.text);
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn a_rewrite_refused_in_one_pass_is_made_in_a_later_pass_once_others_have_landed
 fn the_header_form_with_dotted_parameter_names_gets_byref_and_the_underscore_names() {
     let t = convert("subroutine !getlistv(name, list.var, count)\n   list.var = ''\n   count = 0\n   return\nend\n");
     assert!(t.contains("(name, byref list_var, byref count)"), "{}", t);
-    // (a function of the same header gets the underscore names and no `byref`: DF-45 U7)
+    // (a function of the same header gets the underscore names and `byref` too: DF-49 R10)
     let t = convert("function !getlistv(name, list.var, count)\n   list.var = ''\n   count = 0\n   return name\nend\n");
-    assert!(t.contains("(name, list_var, count)") && !t.contains("byref"), "{}", t);
+    assert!(t.contains("(name, byref list_var, byref count)"), "{}", t);
 }

@@ -771,7 +771,7 @@ impl Gen {
     }
     fn patch(&mut self, at: usize, ti: Option<usize>, t: u32) {
         match &mut self.code[at] {
-            Instr::Jump(x) | Instr::JumpIf(x) | Instr::JumpIfNot(x) | Instr::Gosub(x) | Instr::ReturnTo(x) | Instr::JumpIfAborted(x) => *x = t,
+            Instr::Jump(x) | Instr::JumpIf(x) | Instr::JumpIfNot(x) | Instr::Gosub(x) | Instr::ReturnTo(x) | Instr::JumpIfAborted(x) | Instr::JumpIfKeep(x) => *x = t,
             Instr::ForEachNext { end, .. } | Instr::ForEachPairNext { end, .. } | Instr::EachRec { end, .. } => *end = t,
             Instr::OnJump { targets, .. } => {
                 if let Some(i) = ti {
@@ -1621,10 +1621,57 @@ impl Gen {
         mask
     }
 
+    /// The arguments of a call of a routine of this file, laid against its parameters (DF-49): the out mask holds only the `byref`
+    /// positions, so a by-value position hands nothing back.  `raw_all`: every variable is loaded raw (a `call` statement keeps its old
+    /// way); otherwise only a `byref` position is, and a by-value one is read like any expression.
+    fn arg_values_by(&mut self, args: &[&Expr], params: &[ast::Param], raw_all: bool) -> u64 {
+        let mut mask = 0u64;
+        for (i, a) in args.iter().enumerate() {
+            let byref = params.get(i).is_some_and(|p| p.by.as_deref() == Some("byref"));
+            if self.is_lvalue(a) && i < 64 && (byref || raw_all) {
+                match a {
+                    Expr::Name(n, _) => {
+                        let l = self.loc(n);
+                        self.emit(Instr::LoadRaw(l));
+                    }
+                    other => self.expr(other),
+                }
+                if byref {
+                    mask |= 1 << i;
+                }
+            } else {
+                self.expr(a);
+            }
+        }
+        mask
+    }
+
     fn store_outs(&mut self, args: &[&Expr], mask: u64) {
         for i in (0..args.len()).rev() {
             if mask & (1 << i) != 0 {
                 self.store_top(args[i]);
+            }
+        }
+    }
+
+    /// After a function call that handed values back: park the result, store each hand-back, bring the result back.
+    fn park_and_store(&mut self, refs: &[&Expr], mask: u64) {
+        if mask != 0 {
+            let t = self.tmp_loc();
+            self.emit(Instr::Store(t));
+            self.store_outs(refs, mask);
+            self.emit(Instr::Load(t));
+        }
+    }
+
+    /// `store_outs` for a callee that is not known when this is compiled (a program, a module's routine, `call @name`): the mask names
+    /// every variable passed, and a by-value position hands back a KEEP marker that is dropped instead of stored (DF-53).
+    fn store_outs_keep(&mut self, args: &[&Expr], mask: u64) {
+        for i in (0..args.len()).rev() {
+            if mask & (1 << i) != 0 {
+                let at = self.emit(Instr::JumpIfKeep(0));
+                self.store_top(args[i]);
+                self.patch_here(at);
             }
         }
     }
@@ -2021,6 +2068,12 @@ impl Gen {
                         self.call_local_sub(n, args);
                         return;
                     }
+                    // `call f(p)` of a function (DF-49 C3): it runs, hands back its `byref` parameters, and the result is dropped
+                    Some(Expr::Call(n, args, sp)) if !n.starts_with('@') && self.routine_ix.contains_key(n) => {
+                        self.call_expr(n, args, *sp);
+                        self.emit(Instr::Pop);
+                        return;
+                    }
                     _ => {}
                 }
                 if let Some(Expr::Name(n, _)) = first(&g) {
@@ -2035,7 +2088,7 @@ impl Gen {
                     self.emit(Instr::Load(l));
                     let mask = self.arg_values(&refs);
                     self.emit(Instr::CallSub { name: 0, argc: args.len() as u8, dynamic: true, out_mask: mask });
-                    self.store_outs(&refs, mask);
+                    self.store_outs_keep(&refs, mask);
                 } else {
                     // named arguments and defaults, when the called program is known
                     let plan = match self.ext_sig(n) {
@@ -2050,13 +2103,13 @@ impl Gen {
                             self.emit(Instr::OmitMask(omit));
                         }
                         self.emit(Instr::CallSub { name, argc: flat.len() as u8, dynamic: false, out_mask: mask });
-                        self.store_outs(&refs2, mask);
+                        self.store_outs_keep(&refs2, mask);
                         return;
                     }
                     let mask = self.arg_values(&refs);
                     let name = self.konst(n);
                     self.emit(Instr::CallSub { name, argc: args.len() as u8, dynamic: false, out_mask: mask });
-                    self.store_outs(&refs, mask);
+                    self.store_outs_keep(&refs, mask);
                 }
             }
             "throw" => {
@@ -3088,9 +3141,11 @@ impl Gen {
             Some(sig) => self.plan_args(n, &sig, args),
             None => None,
         };
+        // a routine of this file hands back only the parameters that say `byref` (DF-49, DF-53)
+        let params: Vec<ast::Param> = self.routine_decl[r as usize].1.clone();
         if let Some((flat, omit)) = plan {
             let refs: Vec<&Expr> = flat.iter().collect();
-            let mask = self.arg_values(&refs);
+            let mask = self.arg_values_by(&refs, &params, true);
             if omit != 0 {
                 self.emit(Instr::OmitMask(omit));
             }
@@ -3099,7 +3154,7 @@ impl Gen {
             return true;
         }
         let refs: Vec<&Expr> = args.iter().collect();
-        let mask = self.arg_values(&refs);
+        let mask = self.arg_values_by(&refs, &params, true);
         self.emit(Instr::CallLocal { routine: r, argc: args.len() as u8, func: false, out_mask: mask });
         self.store_outs(&refs, mask);
         true
@@ -3210,20 +3265,23 @@ impl Gen {
                     Some(sig) => self.plan_args(n, &sig, args),
                     None => None,
                 };
+                // DF-49: a `byref` argument is loaded raw and handed back as the call returns - the result is parked while the
+                // variables are stored, then brought back (as an external function's is, below)
+                let params: Vec<ast::Param> = self.routine_decl[r as usize].1.clone();
                 if let Some((flat, omit)) = plan {
-                    for a in &flat {
-                        self.expr(a);
-                    }
+                    let refs: Vec<&Expr> = flat.iter().collect();
+                    let mask = self.arg_values_by(&refs, &params, false);
                     if omit != 0 {
                         self.emit(Instr::OmitMask(omit));
                     }
-                    self.emit(Instr::CallLocal { routine: r, argc: flat.len() as u8, func: true, out_mask: 0 });
+                    self.emit(Instr::CallLocal { routine: r, argc: flat.len() as u8, func: true, out_mask: mask });
+                    self.park_and_store(&refs, mask);
                     return;
                 }
-                for a in args {
-                    self.expr(a);
-                }
-                self.emit(Instr::CallLocal { routine: r, argc: args.len() as u8, func: true, out_mask: 0 });
+                let refs: Vec<&Expr> = args.iter().collect();
+                let mask = self.arg_values_by(&refs, &params, false);
+                self.emit(Instr::CallLocal { routine: r, argc: args.len() as u8, func: true, out_mask: mask });
+                self.park_and_store(&refs, mask);
                 return;
             }
         }
@@ -3253,7 +3311,7 @@ impl Gen {
                 // the callee's by-reference arguments are below the result: park the result, store them, bring it back
                 let t = self.tmp_loc();
                 self.emit(Instr::Store(t));
-                self.store_outs(&refs, mask);
+                self.store_outs_keep(&refs, mask);
                 self.emit(Instr::Load(t));
             }
             return;

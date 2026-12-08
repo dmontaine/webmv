@@ -7,7 +7,7 @@ binaries, paid closed source). A GPL or LGPL component is never allowed. Checked
 |---|---|---|---|---|
 | Rust standard library (statically linked) | every Rust program (sdtic since 23 Nov 2026) | MIT OR Apache-2.0 | yes; its notice ships with the binaries | 23 Nov 2026 |
 | SQLCipher Community Edition 4.14.0 (distribution package `libsqlcipher2`, dynamically linked) | the store (E1) | SQLite core: public domain; Zetetic's encryption code (`src/crypto_*.c`, `sqlcipher.c/.h`): **BSD-3-Clause** - the binary distribution must reproduce Zetetic's copyright notice and the licence in its documentation | yes | 23 Nov 2026, `/usr/share/doc/libsqlcipher-dev/copyright` |
-| OpenSSL libcrypto 4 (linked by SQLCipher) | SQLCipher's AES / HMAC | Apache-2.0 | yes | 23 Nov 2026 (ldd) |
+| OpenSSL libcrypto 3 (linked by SQLCipher; 3.5.10 on dsk, Debian 13) | SQLCipher's AES / HMAC | Apache-2.0 | yes | 8 Dec 2026 (ldd: libcrypto.so.3; corrected from "4") |
 | zlib, zstd (linked by SQLCipher) | compression in SQLite tools | zlib licence; zstd dual BSD-3-Clause / GPLv2 - used under BSD | yes | 23 Nov 2026 (ldd) |
 
 | libsodium 1.0.22 (distribution package, dynamically linked) | field encryption, blind indexes, journal hashing (E1) | ISC (Frank Denis); parts BSD-2-Clause (scrypt) | yes | 23 Nov 2026, `/usr/share/doc/libsodium-dev/copyright` |

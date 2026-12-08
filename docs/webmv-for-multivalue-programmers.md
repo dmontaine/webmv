@@ -788,8 +788,9 @@ numbers by value (`'10' < '9'` is false), dates as dates, text by the Unicode co
 `DEFFUN` declares a user function.
 
 **In WebMV.** A routine is written the one way, anywhere in a program or a module: `subroutine name(a, b = 5)` ... `end subroutine`, and
-`function name(x) as number` ... `return x` ... `end function`. **Arguments go by value**; `byref` on a parameter makes it the
-caller's variable. A routine's assigned names are its **own**; `shared name` at the top reaches the program's variables. A
+`function name(x) as number` ... `return x` ... `end function`. **Arguments go by value**; `byref` on a parameter (of a
+subroutine or a function, never a `safe function`) hands its value back to the caller's variable when the routine returns, and
+`byval` may be written to say the opposite for the reader. A routine's assigned names are its **own**; `shared name` at the top reaches the program's variables. A
 parameter can have a default (`speed = 'STANDARD'`) and a call can name its arguments. `as TYPE` types a parameter or a result. A
 program in the project is called by its file name.
 

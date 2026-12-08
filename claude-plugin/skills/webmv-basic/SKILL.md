@@ -66,10 +66,10 @@ next i
   `TRY ... CATCH name ... END`, `THROW`, `STOP`, `RETURN`, `subroutine name(...) ... end subroutine` called with `CALL name(args)` (there is no GOTO, GOSUB or label; an argument goes by value unless the parameter says `byref`), `BEGIN TRANSACTION ... COMMIT / ROLLBACK ... END TRANSACTION`.
   The additions below (all optional, none changes old code) make newer-style programs shorter and clearer.
 - **Additions you may use in new code** (the compiler's own list is in [reference.md](reference.md); each refusal has a code, `wmv basic explain CODE`):
-  - Parameters: `subroutine s(a, byref b, c = 'dflt', d as integer)`. An argument goes by value: the routine works on a copy, unless the parameter says `byref`, an alias, so the
-    caller must pass a variable (an expression is B0165); a default is a constant expression (B0166); a call may name arguments after the positional ones,
+  - Parameters: `subroutine s(a, byref b, c = 'dflt', d as integer)`. An argument goes by value: the routine works on a copy, unless the parameter says `byref`, which hands its value back to the caller's variable when the routine returns (a plain `function` may take it too,
+    a `safe function` never: B0277), so the caller must pass a variable (an expression is B0165); a default is a constant expression (B0166); a call may name arguments after the positional ones,
     `call ship('A1', insured = true)`, when the callee is a routine of the file or a program of the project (B0167 for an unknown name, with a did-you-mean).
-    Use `byref` (not `IN` / `OUT`) outside API subroutines; `byval` is gone (B0243).
+    Use `byref` (not `IN` / `OUT`) outside API subroutines (B0243); `byval` is a word again, optional and by value, and `byval byref` on one parameter is B0279.
   - `begin case n` with `case 1 to 4, 7`, `case is > 100`, `case 'A', 'B'`, `case else` (the bare `begin case` with conditions is unchanged).
   - `$'Order {id} total {format(total, decimals = 2, width = 8)}'` interpolates (`{{` `}}` are literal braces); never build text with `:` chains when this reads better.
   - `try ... catch [name] ... finally ... end try`: FINALLY runs on every way out, including `return`, `exit` and `continue`; `catch` with no name takes every error.
@@ -120,7 +120,7 @@ end
 - **`EXECUTE` of text built from data is an error in API-reachable code** (B0141). Write the sentence in place, `EXECUTE 'literal' USING params` (`EXECUTE QUERY` and `EXECUTE COMMAND` are removed: B0159, B0160); to run another program write `CALL name(args)`.
   Never splice values into query text; pass them as parameters.
 - Arguments go by value everywhere (a `use`d whole-file routine too): a routine's assignment to a parameter changes only its copy. Write `byref` before a
-  parameter where the caller's variable should change (the caller must then pass a variable: an expression is B0165; a function cannot take `byref`). B0254 says so on an old whole-file subroutine.
+  parameter where the caller's variable should change (the caller must then pass a variable: an expression is B0165; a function may take `byref` too, a `safe function` may not). B0254 says so on an old whole-file subroutine or function.
 - **What an agent cannot do with a program**: a program with definer rights (`RUNS AS`) or operating-system (`os`) access needs an administrator's trust by source
   digest (`wmv trust`); an agent never asks for those. `call_subroutine` runs only subroutines that run with the caller's rights, as the approving person.
 

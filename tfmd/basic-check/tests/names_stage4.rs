@@ -100,7 +100,8 @@ fn rows_149_to_151_locals_by_default_and_shared() {
 
 #[test]
 fn rows_153_to_157_the_marks_and_the_named_arguments() {
-    says("subroutine h(byval n)\n   print n\nend subroutine\ncall h(1)\n", "B0243", &["byref"]);
+    // DF-49: `byval` is a word again (optional, by value); `in` / `out` / `inout` stay gone
+    clean("subroutine h(byval n)\n   print n\nend subroutine\ncall h(1)\n");
     says("subroutine h(n out)\n   print n\nend subroutine\ncall h(1)\n", "B0243", &["byref"]);
     clean("subroutine h(byref n)\n   n = 1\nend subroutine\nx = 0\ncall h(x)\nprint x\n");
     let e = errs("safe function f(byref a) as number\n   return a\nend function\nx = 1\nprint f(x)\n");
@@ -194,9 +195,9 @@ fn the_converter_writes_catch_and_exception_the_new_way() {
 }
 
 #[test]
-fn the_converter_drops_byval_and_writes_safe_for_pure() {
+fn the_converter_keeps_a_written_byval_and_writes_safe_for_pure() {
     let t = convert("call h(1)\nend\nlocal subroutine h(byval n)\n   n += 1\n   print n\n   return\nend\n");
-    assert!(!t.contains("byval") && !t.contains("local"), "{}", t);
+    assert!(t.contains("byval n") && !t.contains("local"), "{}", t);
     let t = convert("print f(2)\nend\nlocal function f(a) as number pure\n   return a\nend\n");
     assert!(t.contains("safe") && !t.contains("pure"), "{}", t);
 }

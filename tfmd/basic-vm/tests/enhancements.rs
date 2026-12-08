@@ -82,10 +82,10 @@ const BUMP_BYREF: &str = "subroutine bump(byref n)\nn = n + 1\nreturn\nend\n";
 
 #[test]
 fn byval_callee_assigns_its_own_copy_and_the_callers_variable_is_untouched() {
-    // names stage 4: `byval` is gone (B0243, naming `byref`); an argument goes by value unless the parameter says `byref`, so the
-    // callee assigns its own copy and the caller's variable is untouched - with no mark at all
-    let e = compile_err(BUMP_BYVAL);
-    assert!(e.iter().any(|m| m.starts_with("B0243") && m.contains("byref")), "{:?}", e);
+    // DF-49: `byval` is a word again (optional); an argument goes by value unless the parameter says `byref`, so the callee assigns
+    // its own copy and the caller's variable is untouched - with the mark and with no mark at all
+    let marked = out(&format!("x = 5\ncall bump(x)\nprint 'after ':x\n{}", BUMP_BYVAL.replace("return\nend\n", "end subroutine\n")));
+    assert_eq!(marked, "inside 6\nafter 5\n");
     let out = out("x = 5\ncall bump(x)\nprint 'after ':x\nsubroutine bump(n)\n   n = n + 1\n   print 'inside ':n\nend subroutine\n");
     assert_eq!(out, "inside 6\nafter 5\n");
 }
@@ -145,7 +145,10 @@ fn byref_expression_to_a_program_the_compiler_cannot_see_is_refused_at_run_time(
 #[test]
 fn byref_cannot_have_a_default_and_cannot_be_on_a_local_function_or_an_api_signature() {
     assert!(has_code("subroutine s(byref a = 1)\na = 2\nreturn\nend\n", "B0169"));
-    assert!(has_code("x = f(y)\ny = 1\nend\nlocal function f(byref a)\n   return a\nend\n", "B0165"));
+    // DF-49: a function may take `byref` now (an expression given to it is still B0165); a safe function may not (B0277)
+    assert!(!has_code("y = 1\nx = f(y)\nend\nlocal function f(byref a)\n   return a\nend\n", "B0165"));
+    assert!(has_code("x = f(1)\nend\nlocal function f(byref a)\n   return a\nend\n", "B0165"));
+    assert!(has_code("y = 1\nx = f(y)\nend\nsafe function f(byref a) as number\n   return a\nend function\n", "B0277"));
     assert!(has_code("subroutine s(byval a as text) api\nreturn\nend\n", "B0169"));
     assert!(has_code("subroutine s(byval a out)\nreturn\nend\n", "B0169"));
 }

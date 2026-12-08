@@ -22,7 +22,7 @@ pub struct Sig {
     pub var_args: bool,
     /// A LOCAL routine of the same file (a call of it is GOSUB or a function call).
     pub local: bool,
-    /// A FUNCTION (a LOCAL FUNCTION cannot take BYREF: it returns one value).
+    /// A FUNCTION (a plain one may take BYREF, a `safe` one may not: DF-49).
     pub is_function: bool,
 }
 

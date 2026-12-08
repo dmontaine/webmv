@@ -45,6 +45,21 @@ fn byval_and_byref_parameters_round_trip() {
 }
 
 #[test]
+fn both_marks_on_one_parameter_are_kept_as_written_for_the_checker() {
+    // DF-49 R8: `byval byref n` is one parameter `n` (the checker refuses it, B0279), never a parameter named byref followed by junk
+    for (src, by) in [("subroutine s(byval byref n)\nreturn\nend\n", "byval byref"), ("subroutine s(byref byval n, m)\nreturn\nend\n", "byref byval")] {
+        let p = ok(src);
+        let StmtKind::Header { params, .. } = &p.body[0].kind else { panic!("header") };
+        assert_eq!(params[0].name, "n");
+        assert_eq!(params[0].by.as_deref(), Some(by));
+    }
+    // a parameter called byref after a mark still is one
+    let q = ok("subroutine s(byval byref)\nreturn\nend\n");
+    let StmtKind::Header { params, .. } = &q.body[0].kind else { panic!("header") };
+    assert_eq!((params[0].name.as_str(), params[0].by.as_deref()), ("byref", Some("byval")));
+}
+
+#[test]
 fn defaults_types_and_decimal_scale_on_parameters() {
     let p = ok("subroutine s(a, b = -1, c = 'x', d = 1 + 2, e as integer, f as decimal(2) = 0, g = @true)\nreturn\nend\n");
     let StmtKind::Header { params, .. } = &p.body[0].kind else { panic!("header") };

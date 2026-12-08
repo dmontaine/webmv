@@ -149,6 +149,15 @@ pub struct RecMeta {
 }
 
 impl Value {
+    /// The KEEP marker (DF-53): what a call hands back for a parameter that goes by value, so the caller's store drops it and the
+    /// variable keeps its value.  A sequential-file handle no helper can have (both numbers at their largest) stands for it; it is
+    /// never a value a program holds.
+    pub fn keep() -> Value {
+        Value::Seq(u32::MAX, u32::MAX)
+    }
+    pub fn is_keep(&self) -> bool {
+        matches!(self, Value::Seq(u32::MAX, u32::MAX))
+    }
     pub fn s(x: impl Into<String>) -> Value {
         Value::Str(x.into())
     }

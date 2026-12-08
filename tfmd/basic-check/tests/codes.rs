@@ -231,13 +231,141 @@ fn b0254_counts_pass_on_for_control_and_field_and_never_writes_byref_for_a_funct
     let b: Vec<_> = ds.iter().filter(|d| d.code == "B0254").collect();
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].fix.as_ref().map(|f| f.edits.len()), Some(2));
-    // U7 / C3: a whole-file function says it returns one value and carries no fix edit
+    // DF-49 R10 (reverses U7 / C3): a whole-file function takes `byref` like a subroutine - the same words, the same fix edit
     let func = "function twice(n)\n   n = n * 2\n   return n\nend\n";
     let ds = check_source("twice.bas", func, &opts);
     let b: Vec<_> = ds.iter().filter(|d| d.code == "B0254").collect();
     assert_eq!(b.len(), 1);
-    assert!(b[0].fix.is_none());
-    assert!(b[0].message.contains("returns one value") && !b[0].message.contains("write `byref`"), "{}", b[0].message);
+    assert_eq!(b[0].fix.as_ref().map(|f| f.edits.len()), Some(1));
+    assert!(b[0].message.contains("write `byref`") && !b[0].message.contains("returns one value") && !b[0].message.contains("subroutine with"), "{}", b[0].message);
+    // C10: a parameter written `byval` is never offered `byref` (the written mark decides)
+    let marked = "function twice(byval n)\n   n = n * 2\n   return n\nend\n";
+    assert!(!check_source("twice.bas", marked, &opts).iter().any(|d| d.code == "B0254"));
+}
+
+fn all(src: &str) -> Vec<Diagnostic> {
+    check_source("t.bas", src, &Options::default())
+}
+
+fn codes_in(src: &str) -> Vec<&'static str> {
+    all(src).iter().map(|d| d.code).collect()
+}
+
+const GETNEXT: &str = "function getnext(byref pos)\n   pos = pos + 1\n   return pos * 10\nend function\n";
+
+#[test]
+fn df49_a_function_may_take_byref_and_a_safe_function_may_not() {
+    // R1 / R2 / worked examples 1 and 3
+    let ok = format!("p = 1\nv = getnext(p)\nprint p\n\n{}", GETNEXT);
+    assert!(!all(&ok).iter().any(|d| d.severity == Severity::Error || d.code == "B0165"), "{:?}", codes_in(&ok));
+    let safe = "safe function s(byref n) as number\n   return n\nend function\nx = 1\ny = s(x)\n";
+    let d = all(safe);
+    let b: Vec<_> = d.iter().filter(|d| d.code == "B0277").collect();
+    assert_eq!(b.len(), 1, "{:?}", d.iter().map(|d| (d.code, d.message.clone())).collect::<Vec<_>>());
+    assert!(b[0].message.to_lowercase().contains("safe") && b[0].message.to_lowercase().contains("byref"));
+    assert!(!d.iter().any(|d| d.code == "B0165"), "no 'a function cannot' refusal any more");
+    // a plain function is not refused
+    assert!(!codes_in("function f(byref n)\n   return n\nend function\nx = 1\ny = f(x)\nprint y\n").contains(&"B0277"));
+}
+
+#[test]
+fn df49_the_caller_passes_a_variable_to_a_byref_function_parameter() {
+    // R1: an expression or a literal is B0165, for a function as for a subroutine; a field and a list element are refused too (C1)
+    for arg in ["p + 1", "5", "(p)", "rec<2>", "l[2]"] {
+        let src = format!("p = 1\nrec = 'a'\nl = [1, 2]\nv = getnext({})\nprint v\n\n{}", arg, GETNEXT);
+        assert!(codes_in(&src).contains(&"B0165"), "{}: {:?}", arg, codes_in(&src));
+    }
+    let src = format!("p = 1\nv = getnext(pos = p)\nprint v\n\n{}", GETNEXT);
+    assert!(!codes_in(&src).contains(&"B0165"), "a named argument that is a variable: {:?}", codes_in(&src));
+    // a function called as a statement (C3): `call f(p)` checks clean
+    let src = format!("p = 1\ncall getnext(p)\nprint p\n\n{}", GETNEXT);
+    assert!(!all(&src).iter().any(|d| d.severity == Severity::Error), "{:?}", codes_in(&src));
+}
+
+#[test]
+fn df49_an_unassigned_variable_given_to_a_byref_function_parameter_is_not_read_before_assigned() {
+    // R14: `ok = parse_line(line, out)` - the main shape of the corpus
+    let src = "line = 'a'\nok = parse_line(line, out)\nprint ok:' ':out\n\nfunction parse_line(text, byref result)\n   result = text : '!'\n   return 1\nend function\n";
+    assert!(!codes_in(src).contains(&"B0111"), "{:?}", all(src).iter().map(|d| d.message.clone()).collect::<Vec<_>>());
+    // a value that is only read stays a finding
+    let bad = "line = 'a'\nok = parse_line(line, nothere)\nprint ok:' ':out\n\nfunction parse_line(text, result)\n   return 1\nend function\n";
+    assert!(codes_in(bad).contains(&"B0111"));
+}
+
+#[test]
+fn df49_byval_is_a_word_again_and_both_words_are_refused() {
+    // R8 / worked examples 4 and 5; C9
+    let ok = "subroutine show(byval n)\n   print n\nend subroutine\ncall show(3)\n";
+    assert!(!codes_in(ok).contains(&"B0243"), "{:?}", codes_in(ok));
+    assert!(all(ok).iter().all(|d| d.severity != Severity::Error));
+    // on a function and a safe function, a whole-file routine too
+    assert!(all("function f(byval n)\n   return n\nend function\nx = f(1)\n").iter().all(|d| d.code != "B0243"));
+    assert!(all("safe function f(byval n)\n   return n\nend function\nx = f(1)\n").iter().all(|d| d.severity != Severity::Error), "C11");
+    assert!(all("subroutine s(byval n)\n   print n\nend subroutine\n").iter().all(|d| d.code != "B0243"));
+    // in / out / inout stay gone outside api
+    assert!(codes_in("subroutine s(n in)\n   print n\nend subroutine\ncall s(1)\n").contains(&"B0243"));
+    // worked example 5
+    for bad in ["subroutine t(byval byref n)\n   n = 1\nend subroutine\n", "subroutine t(byref byval n)\n   n = 1\nend subroutine\n"] {
+        let d: Vec<_> = all(bad).into_iter().filter(|d| d.code == "B0279").collect();
+        assert_eq!(d.len(), 1, "{}: {:?}", bad, codes_in(bad));
+        let m = d[0].message.to_lowercase();
+        assert!(m.contains("byval") && m.contains("byref"));
+    }
+    // C9: in an api routine byval or byref is B0169 and nothing else
+    for w in ["byval", "byref"] {
+        let api = format!("subroutine s({} a as text) api\nreturn\nend\n", w);
+        let errs: Vec<_> = all(&api).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.code).collect();
+        assert_eq!(errs, vec!["B0169"], "{}", api);
+    }
+}
+
+#[test]
+fn df49_the_same_variable_twice_with_a_byref_position_warns_on_the_call_line() {
+    // R7 / C6 / worked example 6
+    let src = "a = 0\ncall two(a, a)\nprint a\n\nsubroutine two(byref p, byref q)\n   p = 1\n   q = 2\nend subroutine\n";
+    let d: Vec<_> = all(src).into_iter().filter(|d| d.code == "B0278").collect();
+    assert_eq!(d.len(), 1, "{:?}", codes_in(src));
+    assert_eq!(d[0].severity, Severity::Warning);
+    assert!(d[0].message.contains("A ") && d[0].message.to_lowercase().contains("byref"));
+    assert_eq!(d[0].line, 2);
+    // once byref and once by value is also a finding; two by-value positions are not
+    let mixed = "a = 0\ncall t(a, a)\nprint a\n\nsubroutine t(p, byref q)\n   q = 2\nend subroutine\n";
+    assert!(codes_in(mixed).contains(&"B0278"));
+    let plain = "a = 0\ncall t(a, a)\nprint a\n\nsubroutine t(p, q)\n   print p\nend subroutine\n";
+    assert!(!codes_in(plain).contains(&"B0278"));
+    // a function call too
+    let f = "a = 0\nv = g(a, a)\nprint v\n\nfunction g(byref p, q)\n   p = 1\n   return q\nend function\n";
+    assert!(codes_in(f).contains(&"B0278"));
+}
+
+#[test]
+fn df49_every_new_code_is_explained_with_examples_that_check_to_it() {
+    for (code, words) in [("B0277", &["safe", "byref"][..]), ("B0278", &["byref"][..]), ("B0279", &["byval", "byref"][..])] {
+        let info = basic_check::codes::lookup(code).unwrap();
+        let text = format!("{} {}", info.title, info.explanation).to_lowercase();
+        for w in words {
+            assert!(text.contains(w), "{}: {}", code, text);
+        }
+        assert!(codes_in(info.bad).contains(&code), "{} bad example: {:?}", code, codes_in(info.bad));
+        assert!(!codes_in(info.good).contains(&code), "{} good example", code);
+        assert!(basic_check::describe::explain(code).is_some());
+    }
+    // B0165 and B0254 no longer say alias or "make it a subroutine"
+    for code in ["B0165", "B0254"] {
+        let info = basic_check::codes::lookup(code).unwrap();
+        let t = format!("{} {}", info.explanation, info.title).to_lowercase();
+        assert!(!t.contains("alias") && !t.contains("make it a subroutine") && !t.contains("returns one value"), "{}: {}", code, t);
+    }
+    assert!(basic_check::codes::lookup("B0165").unwrap().explanation.contains("handed back"));
+}
+
+#[test]
+fn df49_a_whole_file_function_with_a_pass_on_gets_the_byref_fix() {
+    // F7: a function passing its parameter on to another byref routine carries the change up each level
+    let src = "function outer(n)\n   v = inner(n)\n   return v\nend\n\nfunction inner(byref q)\n   q = q + 1\n   return q\nend function\n";
+    let b: Vec<_> = all(src).into_iter().filter(|d| d.code == "B0254").collect();
+    assert_eq!(b.len(), 1, "{:?}", codes_in(src));
+    assert_eq!(b[0].fix.as_ref().map(|f| f.edits.len()), Some(1));
 }
 
 #[test]

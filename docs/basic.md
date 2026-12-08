@@ -369,15 +369,24 @@ end function
 - **A function returns on every path** (`return value`); a path that reaches `end function` without one is B0195. `as TYPE` after the
   parameters says what it returns. A subroutine closes with `end subroutine`, never with `return` or a bare `end` (B0240); `local
   subroutine`, `local function` (B0241) and a trailing `pure` (B0242: write `safe function`) are gone.
-- **Arguments go by value.** `byref` on a parameter makes it the caller's variable (the caller must pass a variable: an expression
-  or a literal is B0165); it has no default (B0169), and a `function` or a `safe function` cannot take one (it returns one value).
-  `byval`, `in`, `out` and `inout` are gone (B0243): by value is what every parameter does unless it says `byref`.
+- **Arguments go by value.** With `byref` on a parameter, the value the routine leaves in it is handed back to the caller's variable
+  when the routine returns (copy in, copy out: the routine works on its own copy, and the variable is given it as the routine ends; a
+  routine that throws or is stopped hands nothing back). The caller must pass a variable: an expression, a literal, `(x)`, a field
+  of a record (`rec<2>`, `order.qty`) or a list element is B0165. It has no default (B0169). A `function` may take `byref` just
+  as a subroutine does - `v = getnext(p)` leaves the function's answer in `v` and what it set `pos` to in `p`, stored as the call
+  returns: `y = x + f(x)` uses the old `x`, `y = f(x) + x` the new, and `x = f(x)` leaves the answer in `x`; `call f(p)` runs the
+  function, hands back its `byref` parameters and drops its answer. A `safe function` may not take `byref` (B0277): it changes
+  nothing but the value it returns. `byval` is a word you may write before any parameter of a routine (not of an `api` one, B0169)
+  to make the passing plain to the reader: it means what an unmarked parameter means, and a written mark always decides that
+  parameter; `byval byref` on one parameter is B0279. `in`, `out` and `inout` stay gone outside an `api` routine (B0243). The same
+  variable passed twice in one call, with at least one of the positions `byref`, is the warning B0278: the first `byref`
+  parameter's value is the one kept, and a position that goes by value never changes the variable.
   A routine of a `use`d module that is written as a whole-file `subroutine name(...)` or `function name(...)` follows the same rule
   (by value, `byref` per parameter, locals by default): it is closed to its caller both ways - a name it assigns is its own, a name
   it only reads that is not a parameter is not the caller's, and what the module's other routines reach with `shared` is one
-  variable of the module, not the caller's. A parameter handed on to a `byref` parameter in the same file, used as a `for` control
-  variable or set through a field (`k<2> = ...`) counts as assigned for B0254, which asks for `byref`; for a whole-file `function`
-  it says to return the value or make it a subroutine instead (a function cannot take `byref`).
+  variable of the module, not the caller's. A parameter handed on to a `byref` parameter in the same file (of a subroutine or a
+  function), used as a `for` control variable or set through a field (`k<2> = ...`) counts as assigned for B0254, which asks for
+  `byref` - for a whole-file function as for a subroutine, never for a parameter written `byval`.
 - **A routine may not take the name of a built-in function** (B0247) or the name of an enum, a constant or a variable (B0248).
 - **A `safe function`** that is given a record must type it (`safe function vat(o as orders) as number`: B0249).
 

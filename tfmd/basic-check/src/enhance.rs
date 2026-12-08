@@ -73,9 +73,9 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, opts: &Options,
 
     // signatures: parameters, defaults, types, BYVAL / BYREF
     walk_stmts(&program.body, &mut |s| {
-        let (params, flags, local_fn) = match &s.kind {
+        let (params, flags, safe_fn) = match &s.kind {
             StmtKind::Header { params, flags, .. } => (params, flags, false),
-            StmtKind::Routine { params, flags, kind, .. } => (params, flags, kind == "function"),
+            StmtKind::Routine { params, flags, kind, prefix, .. } => (params, flags, kind == "function" && prefix.iter().any(|p| p == "safe")),
             _ => return,
         };
         let api = flags.iter().any(|f| f == "api");
@@ -89,18 +89,22 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, opts: &Options,
             if let Some(by) = &p.by {
                 let word = by.to_uppercase();
                 if api {
+                    // one error only (DF-49 C9): an API signature has its own words
                     err(&mut out, file, s.span, "B0169", format!("{} on parameter {} of an API subroutine: an API signature uses IN, OUT and INOUT", word, who));
-                }
-                if by == "byref" && p.default.is_some() {
-                    err(&mut out, file, s.span, "B0169", format!("parameter {} is BYREF and cannot have a default value: the caller must pass a variable", who));
-                }
-                if let Some(dir) = &p.dir {
-                    if (by == "byval" && dir != "in") || (by == "byref" && dir == "in") {
-                        err(&mut out, file, s.span, "B0169", format!("parameter {} is {} and {}: they contradict each other", who, word, dir.to_uppercase()));
+                } else if by == "byval byref" || by == "byref byval" {
+                    err(&mut out, file, s.span, "B0279", format!("parameter {} says both BYVAL and BYREF: write one of them (BYREF to hand the value back to the caller's variable, BYVAL or nothing for a copy)", who));
+                } else {
+                    if by == "byref" && p.default.is_some() {
+                        err(&mut out, file, s.span, "B0169", format!("parameter {} is BYREF and cannot have a default value: the caller must pass a variable", who));
                     }
-                }
-                if by == "byref" && local_fn {
-                    err(&mut out, file, s.span, "B0165", format!("BYREF parameter {} of a LOCAL FUNCTION: a function returns one value; use a SUBROUTINE for results through arguments", who));
+                    if let Some(dir) = &p.dir {
+                        if (by == "byval" && dir != "in") || (by == "byref" && dir == "in") {
+                            err(&mut out, file, s.span, "B0169", format!("parameter {} is {} and {}: they contradict each other", who, word, dir.to_uppercase()));
+                        }
+                    }
+                    if by == "byref" && safe_fn {
+                        err(&mut out, file, s.span, "B0277", format!("BYREF parameter {} of a SAFE FUNCTION: a safe function changes nothing but the value it returns; make it a plain FUNCTION or a SUBROUTINE to hand a value back", who));
+                    }
                 }
             }
             if let Some(t) = &p.ty {
@@ -190,6 +194,7 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, opts: &Options,
     });
     let is_matrix = |n: &str| a.matrices.contains(n) || a.declared.contains(n);
     let is_const = |n: &str| a.consts.contains(n) || a.equates.contains_key(n);
+    let mut warned: BTreeSet<(usize, String)> = BTreeSet::new();
     for site in &sites {
         let bound = bind_args(&site.sig, site.args, site.name, &|n| !unbound_matters || is_bound(a, n));
         for (sp, msg) in &bound.errors {
@@ -211,7 +216,23 @@ pub fn check(info: &SourceInfo, program: &Program, a: &Analysis, opts: &Options,
                 }
             }
         }
-        let _ = site.span;
+        // DF-49 (R7): one variable in two argument positions of a call, at least one of them `byref`: the first `byref` parameter's value is kept
+        let mut seen: Vec<(&str, bool)> = Vec::new();
+        for (i, p) in site.sig.params.iter().enumerate() {
+            if let Some(Expr::Name(n, _)) = bound.slots.get(i).copied().flatten() {
+                let by_ref = p.by.as_deref() == Some("byref");
+                if let Some(e) = seen.iter_mut().find(|(s, _)| *s == n.as_str()) {
+                    if e.1 || by_ref {
+                        if warned.insert((site.span.start, n.clone())) {
+                            out.push(mk(file, site.span, "B0278", Severity::Warning, format!("{} is passed twice in this call and one of the parameters is BYREF: the variable ends with the value of the first BYREF parameter - pass a different variable for each", n.to_uppercase())));
+                        }
+                    }
+                    e.1 = e.1 || by_ref;
+                } else {
+                    seen.push((n.as_str(), by_ref));
+                }
+            }
+        }
     }
 
     // EXIT FOR / EXIT LOOP / CONTINUE FOR / CONTINUE LOOP, FOR EACH key, value, ADD, GOTO out of TRY ... FINALLY

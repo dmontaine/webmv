@@ -223,6 +223,41 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        // DF-49 (R14): a plain variable handed to a `byref` parameter of a function is given its value by the call, as `call` does for a
+        // subroutine: it is assigned there, not "read but never assigned" (`ok = parse_line(line, out)`)
+        let mut fn_calls: Vec<(String, Vec<Expr>)> = Vec::new();
+        walk_expr(e, &mut |x| {
+            if let Expr::Call(n, args, _) = x {
+                if !n.starts_with('@') && !args.is_empty() {
+                    fn_calls.push((n.clone(), args.clone()));
+                }
+            }
+        });
+        let mut handed: Vec<Expr> = Vec::new();
+        for (n, args) in &fn_calls {
+            // a built-in function (and a matrix) takes no `byref`: no search of the project for it
+            if !self.a.routines.contains_key(n) && (FUNCTIONS.contains(&n.as_str()) || COLLECTION_FUNCTIONS.contains(&n.as_str()) || self.a.matrices.contains(n) || self.a.declared.contains(n)) {
+                continue;
+            }
+            let Some(sig) = self.any_sig(n) else { continue };
+            if !sig.is_function {
+                continue;
+            }
+            for (i, a) in args.iter().enumerate() {
+                let (p, val) = match named_arg(a, &sig.params) {
+                    Some((label, _, val)) => (sig.params.iter().find(|p| p.name == label), val),
+                    None => (sig.params.get(i), a),
+                };
+                if let (Some(p), Expr::Name(..)) = (p, val) {
+                    if p.by.as_deref() == Some("byref") {
+                        handed.push(val.clone());
+                    }
+                }
+            }
+        }
+        for h in &handed {
+            self.target(h);
+        }
         let mut names: Vec<(String, Span)> = Vec::new();
         let mut fns: Vec<(String, Span)> = Vec::new();
         // `status.paid`: a member of an enum is one constant, not a read of `status`

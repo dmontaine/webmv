@@ -1549,6 +1549,14 @@ impl<'a> Parser<'a> {
                     by = Some(w.clone());
                 }
                 self.bump();
+                // both words on one parameter (`byval byref n`) are kept as written, as `by`'s one text: the checker refuses them (DF-49)
+                if (self.name_is("byval") || self.name_is("byref")) && matches!(self.peek(1), Some(Token { tok: Tok::Name(_), .. })) {
+                    if let (Some(first), Some(Token { tok: Tok::Name(w), .. })) = (by.as_mut(), self.tok()) {
+                        first.push(' ');
+                        first.push_str(w);
+                    }
+                    self.bump();
+                }
             }
             if self.name_is("mat") && matches!(self.peek(1), Some(Token { tok: Tok::Name(_), .. })) {
                 self.bump();

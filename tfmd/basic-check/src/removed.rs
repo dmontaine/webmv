@@ -25,7 +25,7 @@ pub const BATCH_CODES: &[&str] = &[
     "B0198", "B0199", "B0201", "B0202", "B0203", "B0204", "B0205", "B0207",
     // names stage 3: the old pattern test `x matches '3A'` is the function `matches(x, '3A')`
     "B0233",
-    // names stage 4: `local subroutine` -> `subroutine ... end subroutine` with its `shared` line, `pure` -> `safe`, `byval` dropped, `catch name` -> `catch 'name' as err`
+    // names stage 4: `local subroutine` -> `subroutine ... end subroutine` with its `shared` line, `pure` -> `safe`, `catch name` -> `catch 'name' as err`
     "B0240", "B0241", "B0242", "B0243", "B0246", "B0252", "B0254",
     // convert-safety: an `else` on its own line after a one-line `if` is written as a block
     "B0275",
