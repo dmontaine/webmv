@@ -285,14 +285,53 @@ fn more_than_4096_distinct_text_currencies_each_row_formats_with_its_own() {
     assert_eq!(go(&d, src).unwrap(), "4200\n1.00 pts4199\n1.00 pts0\n");
 }
 
+/// CPU seconds this thread has run (`/proc/thread-self/schedstat`, first field, nanoseconds): a load on the machine does not count; where
+/// the file is missing, the wall clock since the first call.
+fn cpu_secs() -> f64 {
+    match std::fs::read_to_string("/proc/thread-self/schedstat").ok().and_then(|s| s.split_whitespace().next().and_then(|n| n.parse::<u64>().ok())) {
+        Some(ns) => ns as f64 / 1e9,
+        None => {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+        }
+    }
+}
+
 #[test]
 fn a_pass_over_a_group_by_index_does_not_rebuild_the_group_each_time() {
     let d = db();
     let src = "o = read(inv, 'TXT')\nn = 0\nfor i = 1 to 4200\n   l = o.lines[i]\n   if format(l.amt) = '1.00 ' : l.lcur then n += 1\nnext i\nprint n\nprint format(o.lines[4200].amt)\n";
-    let t = std::time::Instant::now();
+    // the answers, one untimed pass: 4200 reads of one row each
     assert_eq!(go(&d, src).unwrap(), "4200\n1.00 pts4199\n");
-    // 4200 reads of one row each: it took about 22 s when each read rebuilt and parsed the whole group (limit of a run: 30 s)
-    assert!(t.elapsed().as_secs_f64() < 5.0, "{:?}", t.elapsed());
+    // (DF-66) the speed is a RATIO, never a wall-clock budget: the same 40 rows (every 105th) read two ways on the same record, each way doing
+    // the same work per row.  SLOW rebuilds and parses the whole group for every row (`c = {rows: o.lines}` then `l = c.rows[i]`; the plain `g = o.lines; g[i]` is refused at compile time, B0191: what the indexed read used to
+    // do - about 22 s for 4,200 rows); FAST is `o.lines[i]`, one row's read.  Interleaved, the minimum of three each, in thread CPU time.
+    let pass = |slow: bool| {
+        let get = if slow { "c = {rows: o.lines}\n   l = c.rows[i]" } else { "l = o.lines[i]" };
+        format!("o = read(inv, 'TXT')\nn = 0\nfor i = 1 to 4200 step 105\n   {get}\n   if format(l.amt) = '1.00 ' : l.lcur then n += 1\nnext i\nprint n\n")
+    };
+    let (slow_src, fast_src) = (pass(true), pass(false));
+    let (mut slow, mut fast) = (f64::MAX, f64::MAX);
+    for _ in 0..3 {
+        for is_slow in [true, false] {
+            let t0 = cpu_secs();
+            // (the slow pass's count is not pinned: the same work per row is what matters)
+            let got = go(&d, if is_slow { &slow_src } else { &fast_src }).unwrap();
+            assert!(if is_slow { got == "0\n" || got == "40\n" } else { got == "40\n" }, "{got:?}");
+            let t = cpu_secs() - t0;
+            let m = if is_slow { &mut slow } else { &mut fast };
+            *m = m.min(t);
+        }
+    }
+    // the bound: half the smallest ratio measured over three runs alone (DF-66 H3)
+    // (measured 17.6 to 17.8 on 8 Dec 2026, 40 rows; the regression gives about 3 to 4, since the fast form then costs a rebuild too; R sits between,
+    // so a fixed cost a later round adds to both passes does not fail the test)
+    const R: f64 = 6.0;
+    assert!(
+        slow >= R * fast,
+        "the indexed read of a group row is not cheaper than rebuilding the group: slow (c = {{rows: o.lines}}; l = c.rows[i]; the plain g = o.lines; g[i] is refused at compile time, B0191) {slow:.3} s, fast (o.lines[i]) {fast:.3} s, ratio {:.2}, needed {R}.  A regression rebuilds the group per index (ratio ~1); a ratio that fell because the whole-group read got faster (a cache) means this baseline must change, not the product",
+        slow / fast
+    );
     // the same answers as the whole-group read, an out of range position, and a row through a ref or a loop variable
     assert_eq!(go(&d, "o = read(inv, 'I1')\nprint o.lines[2].lcur : ' ' : format(o.lines[1].amt)\n").unwrap(), "USD \u{20ac}10.00\n");
     let e = go(&d, "o = read(inv, 'I1')\nprint o.lines[3].amt\n").unwrap_err();
