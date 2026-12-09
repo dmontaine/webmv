@@ -451,6 +451,8 @@ the forms, fields, capabilities and handlers (with `RUNS AS` and what they CALL)
 use something is refused, with the list. An app the caller may not see answers `404 app.not_found`, never "not for you". The app
 narrows and never widens the caller's grants; every app read and write is audited naming the app and the form; the ETags of the
 app routes are keyed (an HMAC with a key of the database's own) so they reveal nothing of a field the form does not show.
+So is the bulk update's digest (`selection_digest`, both forms of a plan): a keyed value over each record as the caller sees it, never a hash of the stored
+bytes - it does not move when a field the caller may not read changes, and a guess at such a field can not be tested against it.
 `apps_paused` withdraws every app (503) for a maintenance window; `apps_enabled` off closes them (`403 permission.denied`, `reason: "gate"`).
 
 **A catalog change never widens what a program may touch, and by default it stops what it breaks.** After a field is dropped or renamed,

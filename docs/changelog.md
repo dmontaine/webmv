@@ -6,6 +6,17 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Bulk plans: the digest as you see it, and a run that leaves an encrypted field alone (df72, 9 Dec 2026)
+
+**Fixed (DF-73, data integrity):** a bulk run over a file with an encrypted field sealed the field a second time for a caller who may decrypt it (read back, it
+showed the first ciphertext as its text), and wrote nothing for a caller who may not (every record `rejected`, `permission.denied`). A run and an undo now leave
+every encrypted field as it is stored, whoever acts. A field sealed twice by an earlier build is repaired by that run's own undo, as before.
+**Fixed (DF-72, security):** `selection_digest` (both forms of a plan, and the digest inside the plan token) was a hash of each record's stored bytes - it moved when a
+field you may not read changed, and could be worked out offline. It is now a keyed value over each record as you see it. **Changed:** a change to a field you may not read between the plan and
+the run is no longer a conflict (it is kept); an undo puts back only the fields the run set, onto the record as it is now, and lists a record as a conflict when a set
+field changed since the run (a change to another field alone no longer blocks it). **Old plan tokens are refused** (`409 bulk.selection_changed`; a rows plan `409 bulk.plan_gone`):
+plan again. An undo record made by an earlier build is undone as before until it expires.
+
 ## The administrator of one database, the deployer, and a second-factor code for a wide give (authz-b2, 9 Dec 2026)
 
 **Added:** `db_admin` on a person in `GET /system/session`, whoami and `GET /system/users/{name}/db-admin` (always present, an empty list when none);

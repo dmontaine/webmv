@@ -7,10 +7,10 @@
 //! * `plan` selects the records (a condition over one file), checks the constant values to set,
 //!   and answers counts, a masked before / after sample and a PLAN TOKEN: MAC'd with the
 //!   database's key and bound to the caller, the database, the file, `where`, `set`, the digest of
-//!   the selection (every id with its ETag) and a 15-minute expiry.
+//!   the selection (every id with its keyed view tag: the record as the caller sees it) and a 15-minute expiry.
 //! * `run` verifies the token, selects again, refuses a changed selection, and writes each record
-//!   under its lock with the ETag it was planned with (a record that changed meanwhile is a
-//!   conflict, listed); triggers and `checked` rules fire as for any write (a record they refuse
+//!   under its lock with the view tag it was planned with (a record that changed meanwhile, as the
+//!   caller sees it, is a conflict, listed; a change to a field they may not read is kept); triggers and `checked` rules fire as for any write (a record they refuse
 //!   is listed).  The before-images are kept ENCRYPTED in the database as undo record `{id}`.
 //! * `undo`, by the runner or an elevated admin only, restores the records whose version is still
 //!   the run's, lists the rest, and fires triggers.
@@ -75,7 +75,8 @@ fn open_token(ctx: &Ctx, token: &str) -> ApiResult<Json> {
 struct Selected {
     info: FileInfo,
     ids: Vec<Vec<u8>>,
-    etags: Vec<String>,
+    /// Each record's view tag as the caller sees it (`recshape::view_tag`), in the order of `ids`.
+    tags: Vec<String>,
     digest: String,
 }
 
@@ -120,17 +121,19 @@ fn select(ctx: &Ctx, file: &str, where_: &Json) -> ApiResult<Selected> {
     if ids.len() > max {
         return Err(ApiError::new(422, "bulk.too_many", "More records were selected than one bulk update may change. Narrow the selection.").with("count", jx::n(ids.len() as u64)).with("limit", jx::n(max as u64)));
     }
-    let mut etags = Vec::new();
+    // the digest binds the selection AS THE CALLER SEES IT: each record's keyed view tag, never a hash of the stored bytes
+    let mut tags = Vec::new();
     let mut digest = Vec::new();
     for id in &ids {
-        let e = dbh.db.store().get(info.ks, id)?.map(|s| etag(&s)).unwrap_or_default();
+        let stored = dbh.db.store().get(info.ks, id)?;
+        let t = recshape::view_tag(dbh, p, &info, id, stored.as_deref());
         digest.extend_from_slice(id);
         digest.push(0);
-        digest.extend_from_slice(e.as_bytes());
+        digest.extend_from_slice(t.as_bytes());
         digest.push(b'\n');
-        etags.push(e);
+        tags.push(t);
     }
-    Ok(Selected { info, ids, etags, digest: crypto::to_hex(&crypto::hash(&digest)) })
+    Ok(Selected { info, ids, tags, digest: crypto::to_hex(&crypto::hash(&digest)) })
 }
 
 /// The ids of the records of `file` that satisfy the condition `where_` (its words), in id order, read in one snapshot as the caller
@@ -203,27 +206,69 @@ fn with_values(stored: &[u8], set: &[(usize, String, String)]) -> Vec<u8> {
     cols.join(&record::FIELD_MARK)
 }
 
+/// The whole bytes of field `pos` (values and subvalues as stored); empty when the record has no such field.
+fn field_bytes(stored: &[u8], pos: usize) -> Vec<u8> {
+    stored.split(|&b| b == record::FIELD_MARK).nth(pos - 1).unwrap_or(&[]).to_vec()
+}
+
+/// `stored` with the whole bytes of each position replaced.
+fn put_fields(stored: &[u8], set: &[(usize, Vec<u8>)]) -> Vec<u8> {
+    let mut cols: Vec<Vec<u8>> = stored.split(|&b| b == record::FIELD_MARK).map(|x| x.to_vec()).collect();
+    for (pos, v) in set {
+        if cols.len() < *pos {
+            cols.resize(*pos, Vec::new());
+        }
+        cols[*pos - 1] = v.clone();
+    }
+    cols.join(&record::FIELD_MARK)
+}
+
+/// The record `prepare` is given: a VIEW, never the stored bytes (DF-73).  Every encrypted position carries the mask, so `prepare`
+/// keeps what is stored there whoever acts: a caller who may decrypt does not seal the ciphertext again, and one who may not is not
+/// refused for a field the run never sets (`parse_set` never sets an encrypted position).
+fn as_view(file: &FileInfo, mut data: Vec<u8>) -> Vec<u8> {
+    for &f in &file.encrypted {
+        if let Ok(d) = record::enc::mask_field(f as usize, &data, crate::dbs::MASK) {
+            data = d;
+        }
+    }
+    data
+}
+
+/// A record's canonical form: trailing empty fields trimmed, as a normal write leaves it.
+fn trim_empty_tail(data: Vec<u8>) -> Vec<u8> {
+    let mut cols: Vec<&[u8]> = data.split(|&b| b == record::FIELD_MARK).collect();
+    while cols.len() > 1 && cols.last().is_some_and(|c| c.is_empty()) {
+        cols.pop();
+    }
+    cols.join(&record::FIELD_MARK)
+}
+
 fn col(stored: &[u8], pos: usize) -> String {
     String::from_utf8_lossy(stored.split(|&b| b == record::FIELD_MARK).nth(pos - 1).unwrap_or(&[]).split(|&b| b == record::VALUE_MARK).next().unwrap_or(&[])).into_owned()
 }
 
+/// One position a run set: (position, the whole field's stored bytes before, after).
+type Moved = (usize, Vec<u8>, Vec<u8>);
+
 /// At most this many rows in one `rows` plan (a paste).
 const ROWS_MAX: usize = limits::BULK_ROWS_PER_REQUEST;
 
-/// One row of a `rows` plan: the record, the version it was planned against, what to set.
+/// One row of a `rows` plan: the record, the caller's view tag of it when planned, what to set.
 struct RowPlan {
     id: String,
-    etag: String,
+    tag: String,
     set: Vec<(usize, String, String)>,
 }
 
-/// The digest the plan token binds: every row's id, version and values, in order.
-fn rows_digest(rows: &[RowPlan]) -> String {
+/// The digest the plan token binds: every row's id, view tag and values, in order, KEYED with the database's name-bound key and the
+/// plan's random rows id - so it can not be reproduced offline, and two plans of the same rows differ.
+fn rows_digest(ctx: &Ctx, rows_id: &str, rows: &[RowPlan]) -> ApiResult<String> {
     let mut d = Vec::new();
     for r in rows {
         d.extend_from_slice(r.id.as_bytes());
         d.push(0);
-        d.extend_from_slice(r.etag.as_bytes());
+        d.extend_from_slice(r.tag.as_bytes());
         d.push(0);
         for (pos, v, _) in &r.set {
             d.extend_from_slice(format!("{}=", pos).as_bytes());
@@ -232,11 +277,14 @@ fn rows_digest(rows: &[RowPlan]) -> String {
         }
         d.push(b'\n');
     }
-    crypto::to_hex(&crypto::hash(&d))
+    let key = app_key(ctx.dbh()?)?;
+    let mut data = format!("tfmd bulk rows digest v1\0{}\0", rows_id).into_bytes();
+    data.extend_from_slice(&d);
+    Ok(crypto::to_hex(&crypto::keyed_hash(&key, &data)))
 }
 
 fn rows_json(rows: &[RowPlan]) -> Json {
-    Json::Arr(rows.iter().map(|r| jx::obj(vec![("id", jx::s(&r.id)), ("etag", jx::s(&r.etag)), ("set", Json::Arr(r.set.iter().map(|(p, v, n)| Json::Arr(vec![jx::n(*p as u64), jx::s(v), jx::s(n)])).collect()))])).collect())
+    Json::Arr(rows.iter().map(|r| jx::obj(vec![("id", jx::s(&r.id)), ("tag", jx::s(&r.tag)), ("set", Json::Arr(r.set.iter().map(|(p, v, n)| Json::Arr(vec![jx::n(*p as u64), jx::s(v), jx::s(n)])).collect()))])).collect())
 }
 
 fn rows_of_json(j: &Json) -> Option<Vec<RowPlan>> {
@@ -249,7 +297,7 @@ fn rows_of_json(j: &Json) -> Option<Vec<RowPlan>> {
             let (Some(Json::Num(p)), Some(Json::Str(v)), Some(Json::Str(n))) = (x.first(), x.get(1), x.get(2)) else { return None };
             set.push((p.parse().ok()?, v.clone(), n.clone()));
         }
-        out.push(RowPlan { id: r.str("id")?.to_string(), etag: r.str("etag")?.to_string(), set });
+        out.push(RowPlan { id: r.str("id")?.to_string(), tag: r.str("tag")?.to_string(), set });
     }
     Some(out)
 }
@@ -296,13 +344,14 @@ fn plan_rows(ctx: &mut Ctx, b: &Json) -> ApiResult<Response> {
             conflicts.push(jx::obj(vec![("id", jx::s(&id)), ("reason", jx::s("missing"))]));
             continue;
         };
-        // the caller's if_match is the keyed ETag of the record as the caller sees it; the plan keeps its own tag of the stored bytes
+        // the caller's if_match is the keyed ETag of the record as the caller sees it; the plan keeps its own keyed view tag of it
         let shown = lens.etag_of(id.as_bytes(), &stored)?;
         if want.as_deref().is_some_and(|w| w != shown && w != "*") {
             conflicts.push(jx::obj(vec![("id", jx::s(&id)), ("reason", jx::s("changed"))]));
             continue;
         }
-        ok.push(RowPlan { id, etag: etag(&stored), set });
+        let tag = recshape::view_tag(&dbh, &p, &info, id.as_bytes(), Some(&stored));
+        ok.push(RowPlan { id, tag, set });
     }
     let mut sample = Vec::new();
     for r in ok.iter().take(5) {
@@ -318,8 +367,8 @@ fn plan_rows(ctx: &mut Ctx, b: &Json) -> ApiResult<Response> {
     #[cfg(not(any(test, feature = "test-hooks")))]
     let life = crate::BULK_PLAN_MS;
     let exp = audit::now_ms() + life;
-    let digest = rows_digest(&ok);
     let rid = hexs(&crypto::random_bytes(12));
+    let digest = rows_digest(ctx, &rid, &ok)?;
     // historical identifier (the project was "tfmd"); kept: changing it would make existing data unreadable
     let sealed = crypto::seal(&undo_seal(ctx)?, format!("tfmd bulk rows {}", rid).as_bytes(), rows_json(&ok).to_text().as_bytes());
     let mut batch = store::Batch::new();
@@ -432,7 +481,7 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
     check_plan_unused(ctx)?;
     let file = plan.str("file").unwrap_or("").to_string();
     // what to write: the records, the version each was planned against, and the values for each
-    let (info, ids, etags, sets): (FileInfo, Vec<Vec<u8>>, Vec<String>, Vec<Vec<(usize, String, String)>>) = if plan.str("mode") == Some("rows") {
+    let (info, ids, tags, sets): (FileInfo, Vec<Vec<u8>>, Vec<String>, Vec<Vec<(usize, String, String)>>) = if plan.str("mode") == Some("rows") {
         let rid = plan.str("rows_id").unwrap_or("").to_string();
         let gone = || ApiError::new(409, "bulk.plan_gone", "The rows of this plan are no longer kept. Plan again.");
         if rid.is_empty() || !rid.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -443,14 +492,14 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
         let plain = crypto::open(&undo_seal(ctx)?, format!("tfmd bulk rows {}", rid).as_bytes(), &sealed).map_err(|_| ApiError::new(422, "bulk.bad_plan", "The plan token is not valid: it was changed, or it is not from this server. Plan again."))?;
         let rows = json::parse(&String::from_utf8_lossy(&plain)).ok().and_then(|j| rows_of_json(&j)).ok_or_else(gone)?;
         // the rows kept are the rows the token was made for
-        if plan.str("selection") != Some(&rows_digest(&rows)) {
+        if plan.str("selection") != Some(&rows_digest(ctx, &rid, &rows)?) {
             return Err(ApiError::new(422, "bulk.bad_plan", "The plan token is not valid: it was changed, or it is not from this server. Plan again."));
         }
         let info = dbh.file(&file)?.ok_or_else(|| file_missing(&file))?;
         if ask(ctx.door(), &p, Privilege::FileUpdate, &Object::db(&dbh.name).file(&file)).is_err() {
             return Err(no_update_right(&file));
         }
-        (info, rows.iter().map(|r| r.id.clone().into_bytes()).collect(), rows.iter().map(|r| r.etag.clone()).collect(), rows.into_iter().map(|r| r.set).collect())
+        (info, rows.iter().map(|r| r.id.clone().into_bytes()).collect(), rows.iter().map(|r| r.tag.clone()).collect(), rows.into_iter().map(|r| r.set).collect())
     } else {
         let set = parse_set(ctx, &file, plan.get("set").unwrap_or(&Json::Null))?;
         let sel = select(ctx, &file, plan.get("where").unwrap_or(&Json::Null))?;
@@ -458,7 +507,7 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
             return Err(ApiError::new(409, "bulk.selection_changed", "The records selected are not the ones that were planned: one was added, removed or changed. Plan again."));
         }
         let n = sel.ids.len();
-        (sel.info, sel.ids, sel.etags, vec![set; n])
+        (sel.info, sel.ids, sel.tags, vec![set; n])
     };
     prune_undo(&dbh)?;
     // a plan runs once: its id is kept (with its expiry) in the database, and a second run is refused
@@ -478,7 +527,8 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
         h("bulk.before_write");
     }
     let wait = Duration::from_millis(ctx.api.cfg.lock_wait_default_ms);
-    let (mut changed, mut conflicts, mut rejected) = (Vec::<(Vec<u8>, Vec<u8>, String)>::new(), Vec::<Json>::new(), Vec::<Json>::new());
+    // what each written record changed: its id and, per position the run set, the whole field's stored bytes before and after
+    let (mut changed, mut conflicts, mut rejected) = (Vec::<(Vec<u8>, Vec<Moved>)>::new(), Vec::<Json>::new(), Vec::<Json>::new());
     // as an operation: progress counts the records, and a cancel stops the run before the next record (what was written stays, and is undoable)
     ctx.op_total(ids.len() as u64);
     let mut stopped = false;
@@ -487,21 +537,22 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
             stopped = true;
             break;
         }
-        let r: ApiResult<Option<(Vec<u8>, String)>> = with_txn(ctx, |s, lm| {
+        let r: ApiResult<Option<Vec<Moved>>> = with_txn(ctx, |s, lm| {
             locked(s, lm, info.ks, id, wait, |s| {
                 let Some(cur) = s.read(info.ks, id)? else { return Ok(None) };
-                if etag(&cur) != etags[i] {
+                // the lock compare is over the record as the caller sees it: a change to a field they may not read is no conflict, and is kept
+                if recshape::view_tag(&dbh, &p, &info, id, Some(&cur)) != tags[i] {
                     return Ok(None);
                 }
-                let incoming = with_values(&cur, &sets[i]);
+                let incoming = as_view(&info, with_values(&cur, &sets[i]));
                 let stored = dbh.prepare(&p, &info, id, &incoming, Some(&cur))?;
                 s.write(info.ks, id, &stored)?;
-                Ok(Some((cur, etag(&stored))))
+                Ok(Some(sets[i].iter().map(|(pos, _, _)| (*pos, field_bytes(&cur, *pos), field_bytes(&stored, *pos))).collect()))
             })
         });
         let idt = String::from_utf8_lossy(id).into_owned();
         match r {
-            Ok(Some((before, after))) => changed.push((id.clone(), before, after)),
+            Ok(Some(moved)) => changed.push((id.clone(), moved)),
             Ok(None) => conflicts.push(Json::Str(idt)),
             Err(e) => rejected.push(jx::obj(vec![("id", Json::Str(idt)), ("code", jx::s(&e.code)), ("detail", jx::s(&e.detail))])),
         }
@@ -510,7 +561,15 @@ pub fn run(ctx: &mut Ctx) -> ApiResult<Response> {
     let undo_id = hexs(&crypto::random_bytes(8));
     let now = audit::now_ms();
     let expires = now + ctx.api.sys.bulk_undo_days() * 86_400_000;
-    let recs = Json::Arr(changed.iter().map(|(id, before, after)| jx::obj(vec![("id", Json::Str(String::from_utf8_lossy(id).into_owned())), ("before", jx::s(&hexs(before))), ("after", jx::s(after))])).collect());
+    let recs = Json::Arr(
+        changed
+            .iter()
+            .map(|(id, moved)| {
+                let set = Json::Arr(moved.iter().map(|(pos, before, after)| Json::Arr(vec![jx::n(*pos as u64), jx::s(&hexs(before)), jx::s(&hexs(after))])).collect());
+                jx::obj(vec![("id", Json::Str(String::from_utf8_lossy(id).into_owned())), ("set", set)])
+            })
+            .collect(),
+    );
     let secret = jx::obj(vec![("file", jx::s(&file)), ("records", recs)]).to_text();
     // historical identifier (the project was "tfmd"); kept: changing it would make existing data unreadable
     let sealed = crypto::seal(&undo_seal(ctx)?, format!("tfmd bulk undo {}", undo_id).as_bytes(), secret.as_bytes());
@@ -607,15 +666,42 @@ pub fn undo(ctx: &mut Ctx) -> ApiResult<Response> {
     let (mut restored, mut conflicts, mut rejected) = (0u64, Vec::<Json>::new(), Vec::<Json>::new());
     for r in rec.arr("records").map(|v| v.as_slice()).unwrap_or(&[]) {
         let rid = r.str("id").unwrap_or("").as_bytes().to_vec();
+        // an undo record of the new form keeps the positions the run set (their whole fields before and after); one made by an earlier
+        // build keeps the whole record before and a hash of it after, and is undone as it always was until it expires
+        let positions: Option<Vec<Moved>> = r.arr("set").map(|items| {
+            items
+                .iter()
+                .filter_map(|t| {
+                    let Json::Arr(x) = t else { return None };
+                    let (Some(Json::Num(p)), Some(Json::Str(b)), Some(Json::Str(a))) = (x.first(), x.get(1), x.get(2)) else { return None };
+                    Some((p.parse().ok()?, hex_decode(b)?, hex_decode(a)?))
+                })
+                .collect()
+        });
         let before = hex_decode(r.str("before").unwrap_or("")).unwrap_or_default();
         let after = r.str("after").unwrap_or("").to_string();
         let res: ApiResult<bool> = with_txn(ctx, |s, lm| {
-            locked(s, lm, info.ks, &rid, wait, |s| match s.read(info.ks, &rid)? {
-                Some(cur) if etag(&cur) == after => {
-                    s.write(info.ks, &rid, &before)?;
-                    Ok(true)
+            locked(s, lm, info.ks, &rid, wait, |s| {
+                let Some(cur) = s.read(info.ks, &rid)? else { return Ok(false) };
+                match &positions {
+                    Some(moved) => {
+                        // every position the run set still holds what the run left there: put the run's values back onto the CURRENT
+                        // record (every other field as it is now), through `prepare` with the view's mask
+                        if moved.iter().any(|(pos, _, after)| field_bytes(&cur, *pos) != *after) {
+                            return Ok(false);
+                        }
+                        let back: Vec<(usize, Vec<u8>)> = moved.iter().map(|(pos, before, _)| (*pos, before.clone())).collect();
+                        let incoming = as_view(&info, put_fields(&cur, &back));
+                        let stored = trim_empty_tail(dbh.prepare(&p, &info, &rid, &incoming, Some(&cur))?);
+                        s.write(info.ks, &rid, &stored)?;
+                        Ok(true)
+                    }
+                    None if etag(&cur) == after => {
+                        s.write(info.ks, &rid, &before)?;
+                        Ok(true)
+                    }
+                    None => Ok(false),
                 }
-                _ => Ok(false),
             })
         });
         let idt = String::from_utf8_lossy(&rid).into_owned();

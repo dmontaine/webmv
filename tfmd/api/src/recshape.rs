@@ -38,6 +38,27 @@ pub(crate) fn record_etag(dbh: &DbHandle, scope: &str, id: &[u8], shown: &str) -
     format!("\"{}\"", crypto::to_hex(&crypto::keyed_hash(&key, &data)[..16]))
 }
 
+/// A keyed tag of a stored record as `present` shows it to `p` (encrypted fields in clear for one who may decrypt them, masked for
+/// the rest), over its STORED fields only: a virtual computed field is not evaluated.  Same key and file scope as the record ETag,
+/// a distinct label.  Only bulk compares it (a plan, its run and its undo); it moves when what the caller can see moves.  A record
+/// that is not there has the empty tag.  A value of a retired key generation is not noted (the read that ends a request as
+/// `key.generation_retired` is the record GET's, not a bulk run's).
+pub(crate) fn view_tag(dbh: &DbHandle, p: &Principal, file: &FileInfo, id: &[u8], stored: Option<&[u8]>) -> String {
+    let Some(stored) = stored else { return String::new() };
+    let earlier = record::enc::take_retired();
+    let (shown, _, _) = dbh.present(p, file, id, stored);
+    let _ = record::enc::take_retired();
+    if let Some(g) = earlier {
+        record::enc::note_retired(g);
+    }
+    let key = dbh.db.crypt().bound_key("apps-etag");
+    let mut data = format!("tfmd bulk view v1\0{}\0{}\0", dbh.name, file.name).into_bytes();
+    data.extend_from_slice(id);
+    data.push(0);
+    data.extend_from_slice(&shown);
+    format!("\"{}\"", crypto::to_hex(&crypto::keyed_hash(&key, &data)[..16]))
+}
+
 // ---- names and positions -------------------------------------------------------------------------
 
 /// The names of the encrypted fields of a file: the catalog's name where the position is described, else the positional

@@ -219,15 +219,16 @@ fn a_run_lists_the_conflicts_and_undo_is_for_the_runner_or_an_elevated_admin_and
     assert_eq!((r.status, r.code().as_str()), (403, "permission.denied"), "{}", r.text());
     assert_eq!(r.json().str("reason"), Some("role"));
     assert_eq!(env.token_client("user1", Level::User).post(&format!("{}/bulk/{}/undo", DB, undo), "{}").status, 403);
-    // a record changed after the run keeps its newer version: the undo lists it
+    // a record whose set field changed after the run keeps its newer version: the undo lists it (df72: the undo is judged by the
+    // positions the run set - a change to STATUS conflicts, a change to another field alone would not)
     let tag = dev.get(&format!("{}/files/ITEMS/records/I3", DB)).header("etag").unwrap().to_string();
-    assert_eq!(dev.put(&format!("{}/files/ITEMS/records/I3", DB), &[("If-Match", &tag)], &item_body("closed", "33", "t")).status, 200);
+    assert_eq!(dev.put(&format!("{}/files/ITEMS/records/I3", DB), &[("If-Match", &tag)], &item_body("closed2", "33", "t")).status, 200);
     // an admin in admin mode may undo another's run
     let admin = env.elevated("admin2");
     let u = admin.post(&format!("{}/bulk/{}/undo", DB, undo), "{}");
     assert_eq!(u.status, 200, "{}", u.text());
     assert_eq!((u.json().num("restored"), u.json().get("conflicts").map(|c| c.to_text())), (Some(1), Some("[\"I3\"]".to_string())), "{}", u.text());
-    assert!(status_of(&dev, "I1").contains("open") && status_of(&dev, "I3").contains("33") && status_of(&dev, "I3").contains("closed"));
+    assert!(status_of(&dev, "I1").contains("open") && status_of(&dev, "I3").contains("33") && status_of(&dev, "I3").contains("closed2"));
 }
 
 // ---- per-record plans for a paste (the `rows` form) -------------------------------------------------------

@@ -1417,13 +1417,18 @@ in the server's environment points it at another loopback port, as a test with a
 
 For developers and for admins in admin mode, never users; the right and the scope are `update`. `POST /dbs/{db}/bulk/plan` with `{"file","where","set":[{"field","value"}]}`
 (constant values only, in stored, single-valued, unencrypted fields) answers the counts, a masked before / after sample, a **plan token**
-- MAC'd, and bound to the caller, the database, the file, `where`, `set`, the digest of the selection (every id with its ETag) and 15
-minutes - and `expires_at`. `POST /dbs/{db}/bulk/{plan}/run` refuses a changed selection (`409 bulk.selection_changed`) and a token that was changed
+- MAC'd, and bound to the caller, the database, the file, `where`, `set`, the digest of the selection (every id with the ETag as you see it) and 15
+minutes - and `expires_at`. The digest (`selection_digest`) is bound to the selection **as you see it**: it is a keyed value over each record as your
+rights show it, so it does not move when a field you may not read changes (an encrypted field you may not decrypt), it moves when something you can see changes, and
+it can not be worked out from a record's stored bytes. Two people whose views of a record differ get different digests, and a plan run by another person
+who holds the right may meet `409 bulk.selection_changed` when their views differ. `POST /dbs/{db}/bulk/{plan}/run` refuses a changed selection (`409 bulk.selection_changed`) and a token that was changed
 (`422 bulk.bad_plan`), expired (`410 bulk.plan_expired`) or is another caller's (`403 permission.denied`, `reason: "role"`), and a plan that was run
-already (`409 bulk.plan_used`: a plan is single-use, even after its undo); each record is written under its lock with the ETag it was planned with (a record that changed meanwhile is
-a *conflict*, listed), triggers and `checked` rules fire (a record they refuse is listed in `rejected`, each `{id, code, detail}`). The before-images are kept
+already (`409 bulk.plan_used`: a plan is single-use, even after its undo); each record is written under its lock with the ETag as you saw it when planned (a record that changed meanwhile, as you see it, is
+a *conflict*, listed; a change to a field you may not read is no conflict and is kept: the run writes onto the record as it is now). A run never seals an encrypted field
+again and never refuses a record for an encrypted field it does not set, whether or not you may decrypt it. Triggers and `checked` rules fire (a record they refuse is listed in `rejected`, each `{id, code, detail}`). The before-images are kept
 **encrypted in the database** as the undo record `{undo}` for `bulk_undo_days` (system setting, 7; the answer says `undo_expires_at`). `POST /dbs/{db}/bulk/{id}/undo`, by the
-person who ran it or an admin in admin mode only, restores the records whose version is still the run's and lists the rest. At most
+person who ran it or an admin in admin mode only, puts back the fields the run set in each record whose set fields still hold what the run left (every other field
+is left as it is now) and lists the rest as `conflicts`; an undoer who may not read a set field is told only that a record changed since the run. At most
 `bulk_max_records` (100,000) records; every plan, run and undo is audited with its counts.
 
 **A plan of rows (a paste).** Instead of `where` and `set`, `POST /dbs/{db}/bulk/plan` takes
@@ -1433,10 +1438,10 @@ record write, and a refusal names the row with the member `index`). `if_match` i
 besides the counts and the sample, `"mode": "rows"` and `conflicts: [{id, reason}]` for each row it will leave out: `changed` (its
 version is not the `if_match`) or `missing`. It is planned, MAC'd, single-use, run and undone exactly like any plan: the same token
 rules (the caller, the database, 15 minutes, `409 bulk.plan_used`, `422 bulk.bad_plan`, `410 bulk.plan_expired`),
-each record written with the ETag it was planned with (one that changed between the plan and the run is a *conflict* of the run, listed,
+each record written with the ETag as you saw it when planned (one that changed, as you see it, between the plan and the run is a *conflict* of the run, listed,
 and the others are written), triggers and `checked` rules fire, the before-images are kept encrypted, and undo is the same route. The rows
 are kept **sealed in the database** under a random id until the plan expires, so a thousand rows are not carried in the token; the token
-binds that id and the digest of the rows. The studio's sheet makes ONE such plan for a paste, however many different values it holds.
+binds that id and the digest of the rows (a keyed value that includes the random id, so two plans of the same rows have different digests). The studio's sheet makes ONE such plan for a paste, however many different values it holds.
 
 ## An agent's writes: approvals
 
@@ -1906,7 +1911,7 @@ The table below is generated from the routing table that also serves the API and
 | `appTableViewPut` | `PUT /api/v1/dbs/{db}/apps/{app}/forms/{form}/table/views/{view}` | update | role user or higher in the database | Save a view (title, sort, filters, q, columns) under a name of a-z, 0-9, - and _; scope person (default) or app (a developer only: 403 table.view_app_forbidden). The sort and filters are checked as a query is: a hidden, masked or encrypted field is refused. |
 | `appTableViewDelete` | `DELETE /api/v1/dbs/{db}/apps/{app}/forms/{form}/table/views/{view}` | delete | role user or higher in the database | Remove a saved view of the person's (or, with scope=app, of the app: a developer only). |
 | `bulkPlan` | `POST /api/v1/dbs/{db}/bulk/plan` | create | a developer in the database, or the admin role in admin mode (elevated); never a user | Plan a bulk update of one file: where and set (constants only), or rows (up to 1000 of {id, fields, if_match}, for a paste). Counts, a masked before / after sample, rows already changed listed as conflicts, and a MAC'd single-use plan token bound to the caller for 15 minutes. |
-| `bulkRun` | `POST /api/v1/dbs/{db}/bulk/{plan}/run` | create | a developer in the database, or the admin role in admin mode (elevated); never a user | Run a plan: refused when the selection changed (409 bulk.selection_changed), a token that was changed, expired or is another caller's; each record is written with its ETag, triggers and checked rules fire; conflicts and refusals are listed; the before-images are kept encrypted as undo record {undo}. |
+| `bulkRun` | `POST /api/v1/dbs/{db}/bulk/{plan}/run` | create | a developer in the database, or the admin role in admin mode (elevated); never a user | Run a plan: refused when the selection changed (409 bulk.selection_changed) or the token was changed, expired or another caller's; each record is written with its ETag as the caller sees it; triggers and checked rules fire; conflicts and refusals listed; undo record {undo} keeps the before-images. |
 | `bulkUndo` | `POST /api/v1/dbs/{db}/bulk/{id}/undo` | create | a developer in the database, or the admin role in admin mode (elevated); never a user | Undo a run: only the person who ran it or an admin in admin mode; restores the records whose version is still the run's and lists the rest. |
 | `listAgentApprovals` | `GET /api/v1/dbs/{db}/approvals` | read | a signed-in person (a cookie session); never an API token | The caller's own pending and decided approvals of AI agents' acts, newest first. Each carries a server-built text description of exactly what will happen, the agent's token and its client's own words (unverified). |
 | `batchAgentApprovals` | `POST /api/v1/dbs/{db}/approvals/batch` | create | a signed-in person (a cookie session); never an API token | Approve or reject a list of the caller's own approvals ({action, ids}, at most 100); each item is checked and decided on its own and the answer says item by item what came of it. |
