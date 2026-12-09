@@ -36,11 +36,25 @@ pub enum TxnError {
     Encrypted { file: String, pos: u32 },
     /// The record changed (an encryption, a re-seal) since this transaction first read it (DF-8, B2): `record.conflict`.
     Conflict { file: String, id: String },
+    /// The write refers (through a checked ref) to records of a file the writer may not read (DF-74, R3): `permission.denied`, reason
+    /// `reason` (`ref`).  `file` is the ref's target file, `field` the referring field, both catalog names.
+    /// `written` is the file and record id being written (what the refused-write audit entry and a program's refusals log name).
+    Refused { reason: &'static str, file: String, field: String, written: (String, String) },
+}
+
+/// Which files a person (or a run) may read: asked by file name.  A session that holds none reads NOTHING (closed by default); an
+/// internal caller that acts for the operator opts in with `all_readable()` and says so where it does (DF-74, R1).
+pub type Readable = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The operator's predicate: every file is readable.
+pub fn all_readable() -> Readable {
+    Arc::new(|_: &str| true)
 }
 
 impl fmt::Display for TxnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            TxnError::Refused { file, field, .. } => write!(f, "{} refers to records of {}, which you may not read", field, file),
             TxnError::Encrypted { file, pos } => write!(f, "field {} of {} is encrypted and the value written is not sealed: nothing was written", pos, file),
             TxnError::Conflict { file, id } => write!(f, "the record {} of {} changed while this transaction was open: read it again and retry", id, file),
             TxnError::Store(e) => write!(f, "{}", e),
@@ -210,6 +224,8 @@ impl Database {
             in_trigger: false,
             actor: "system".to_string(),
             client: "local".to_string(),
+            readable: None,
+            write_access: None,
         }
     }
 }
@@ -219,12 +235,15 @@ type Pending = BTreeMap<(Keyspace, Vec<u8>), Option<Vec<u8>>>;
 struct Save {
     pending: Pending,
     changes: Vec<Change>,
+    access: Vec<Option<Readable>>,
 }
 
 struct TxnState {
     snapshot: Option<Box<dyn Snapshot>>,
     pending: Pending,
     changes: Vec<Change>,
+    /// DF-74 (S1): for each change (same index), the access in force when it was written - what its ref check at commit is judged by.
+    access: Vec<Option<Readable>>,
     saves: Vec<Save>,
     tokens: Vec<WriteToken>,
     taken: Vec<Target>,
@@ -239,6 +258,11 @@ pub struct Session {
     in_trigger: bool,
     actor: String,
     client: String,
+    /// The files the run's principal may read: what the texts of a refusal may name (DF-74).  None reads nothing.
+    readable: Option<Readable>,
+    /// The files the access in force AT THE WRITE may read (a definer's frame in a program): what a checked ref may point at (DF-74, R3).
+    /// None: the principal's `readable`.
+    write_access: Option<Readable>,
 }
 
 impl Drop for Session {
@@ -310,6 +334,37 @@ impl Session {
         self.client = client.to_string();
     }
 
+    /// Sets the principal's readable-files predicate (None: nothing is readable) and clears the write's own access (DF-74).
+    pub fn set_readable(&mut self, r: Option<Readable>) {
+        self.readable = r;
+        self.write_access = None;
+    }
+
+    /// The principal's predicate, to save before a nested run sets its own.
+    pub fn readable(&self) -> Option<Readable> {
+        self.readable.clone()
+    }
+
+    /// Sets the access in force at the write (a program's frame); None falls back to the principal's predicate.
+    pub fn set_write_access(&mut self, r: Option<Readable>) {
+        self.write_access = r;
+    }
+
+    /// The write's own access, to save and restore.
+    pub fn write_access(&self) -> Option<Readable> {
+        self.write_access.clone()
+    }
+
+    /// True when the principal may read `file` (what a refusal's text may name).  A session with no predicate reads nothing.
+    pub fn may_read(&self, file: &str) -> bool {
+        self.readable.as_ref().is_some_and(|r| r(file))
+    }
+
+    /// True when the access in force at the write may read `file` (R3).  No predicate at all: nothing.
+    pub fn write_may_read(&self, file: &str) -> bool {
+        self.write_access.as_ref().or(self.readable.as_ref()).is_some_and(|r| r(file))
+    }
+
     pub fn in_transaction(&self) -> bool {
         self.txn.is_some()
     }
@@ -332,6 +387,7 @@ impl Session {
                     snapshot: None,
                     pending: Pending::new(),
                     changes: Vec::new(),
+                    access: Vec::new(),
                     saves: Vec::new(),
                     tokens: Vec::new(),
                     taken: Vec::new(),
@@ -339,7 +395,7 @@ impl Session {
                 });
             }
             Some(t) => {
-                let s = Save { pending: t.pending.clone(), changes: t.changes.clone() };
+                let s = Save { pending: t.pending.clone(), changes: t.changes.clone(), access: t.access.clone() };
                 t.saves.push(s);
             }
         }
@@ -387,14 +443,22 @@ impl Session {
             list
         };
         self.in_trigger = true;
+        let kept_access = self.write_access.clone();
         for (i, tr) in triggers {
-            let change = self.txn.as_ref().expect("in transaction").changes[i].clone();
+            let (change, access) = {
+                let t = self.txn.as_ref().expect("in transaction");
+                (t.changes[i].clone(), t.access.get(i).cloned().flatten())
+            };
+            // the trigger judges this change by the access in force when it was WRITTEN (S1), whatever frame commits
+            self.write_access = access;
             if let Err(e) = tr(self, &change) {
                 self.in_trigger = false;
+                self.write_access = kept_access;
                 return Err(e);
             }
         }
         self.in_trigger = false;
+        self.write_access = kept_access;
         let t = self.txn.as_ref().expect("in transaction");
         if t.pending.is_empty() {
             return Ok(());
@@ -454,6 +518,7 @@ impl Session {
             Some(s) => {
                 t.pending = s.pending;
                 t.changes = s.changes;
+                t.access = s.access;
             }
             None => self.finish(),
         }
@@ -715,6 +780,9 @@ impl Session {
         }
         self.put_pending(ks, id.to_vec(), new.map(|n| n.to_vec()));
         let by_trigger = self.in_trigger;
+        // (no predicate at all: nothing readable, captured as such so a predicate set later does not widen it)
+        let access: Option<Readable> = Some(self.write_access.clone().or_else(|| self.readable.clone()).unwrap_or_else(|| Arc::new(|_: &str| false)));
+        self.txn.as_mut().expect("in transaction").access.push(access);
         self.txn.as_mut().expect("in transaction").changes.push(Change {
             ks,
             id: id.to_vec(),

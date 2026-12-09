@@ -1021,6 +1021,8 @@ pub fn reseal_values_with(db: &Database, on_progress: &mut dyn FnMut(&RotState),
     files.sort_by(|a, b| a.row.name.cmp(&b.row.name));
     let mut session = db.txn.session();
     session.set_identity("system", "local");
+    // DF-74 (S4): the re-seal is the operator's own act: every file is readable to it
+    session.set_readable(Some(txn::all_readable()));
     for m in &files {
         // a file before the cursor's file is done already
         if let Some(cf) = &st.cursor_file {

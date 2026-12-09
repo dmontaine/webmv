@@ -139,6 +139,8 @@ pub fn write_database(db: &Database, name: &[u8], imp: &Imported) -> Result<(), 
 pub fn write_file(db: &Database, name: &[u8], imp: &Imported, file_ks: u32) -> Result<(), txn::TxnError> {
     let mut s = db.session();
     s.set_identity("wmv conv", "local");
+    // DF-74 (S4): an import is the operator's own act: every file is readable to it
+    s.set_readable(Some(txn::all_readable()));
     s.begin();
     let r = (|| {
         for (id, data) in &imp.records {

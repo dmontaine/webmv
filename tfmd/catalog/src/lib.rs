@@ -368,6 +368,35 @@ fn judge_encrypted(st: &State, s: &mut Session, meta: &FileMeta, ch: &Change) ->
     Ok(())
 }
 
+/// The field a stored computed field's failure names (`computed field NAME of FILE ...`).
+fn computed_field_of(e: &str) -> Option<&str> {
+    e.strip_prefix("computed field ")?.split_whitespace().next().filter(|n| !n.is_empty())
+}
+
+/// DF-74 (R3): a checked ref value this write adds or changes (the new leaves against the old, by value; a stored computed ref
+/// included, since `data` is the record as it will be stored) whose TARGET file the access in force at the write may not read is
+/// refused, whether or not the id exists - so the answer says nothing about the target.  A ref already stored is never held against the
+/// writer; clearing one is never refused.  No predicate on the session: nothing is readable.
+fn ref_refusal(st: &State, s: &Session, meta: &state::FileMeta, id: &[u8], old: Option<&[u8]>, data: &[u8]) -> txn::Result<()> {
+    let _ = st;
+    let Some(def) = &meta.def else { return Ok(()) };
+    for f in &def.fields {
+        if !f.checked || !f.is_ref() || f.is_virtual() || meta.is_encrypted(f.pos) {
+            continue;
+        }
+        let Some(r) = &f.refspec else { continue };
+        if s.write_may_read(&r.file) {
+            continue;
+        }
+        let was: Vec<String> = old.map(|o| rec::leaves(rec::field_slice(o, f.pos), f.shape).into_iter().map(|(_, _, v)| v).collect()).unwrap_or_default();
+        let changed = rec::leaves(rec::field_slice(data, f.pos), f.shape).into_iter().any(|(_, _, v)| !v.is_empty() && !was.contains(&v));
+        if changed {
+            return Err(TxnError::Refused { reason: "ref", file: r.file.clone(), field: f.name.clone(), written: (meta.row.name.clone(), String::from_utf8_lossy(id).into_owned()) });
+        }
+    }
+    Ok(())
+}
+
 fn run_trigger(st: &State, s: &mut Session, ch: &Change) -> txn::Result<()> {
     let Some(meta) = st.file_by_ks(ch.ks) else { return Ok(()) };
     let mut problems: Vec<String> = Vec::new();
@@ -398,22 +427,50 @@ fn run_trigger(st: &State, s: &mut Session, ch: &Change) -> txn::Result<()> {
                 data = d;
             }
             Ok(None) => {}
-            Err(e) => return Err(TxnError::Trigger(e)),
+            Err(e) => {
+                // rights before rules (S6): a ref the writer may not read is refused even when the formula fails
+                ref_refusal(st, s, meta, &ch.id, ch.old.as_deref(), &data)?;
+                // R7, S9: the inner text (which may name another file's data) goes to the server's log, never to the caller or the audit
+                eprintln!("wmv: {} {}: a stored computed field could not be computed: {}", meta.row.name, String::from_utf8_lossy(&ch.id), e);
+                let field = computed_field_of(&e).map(str::to_string).or_else(|| meta.def.as_ref().and_then(|d| d.fields.iter().find(|f| f.is_stored_computed()).map(|f| f.name.clone()))).unwrap_or_default();
+                return Err(TxnError::Trigger(format!("{} {}: {} could not be computed - `wmv catalog check` shows why", meta.row.name, String::from_utf8_lossy(&ch.id), field)));
+            }
         }
         if !meta.row.encrypted.is_empty() {
             judge_encrypted(st, s, meta, ch)?;
         }
+        // R3: before any lookup, and ahead of the record's own rule violations
+        ref_refusal(st, s, meta, &ch.id, ch.old.as_deref(), &data)?;
+        let may_read_own = s.may_read(&meta.row.name);
         let mut l = rules::SessionLookup(s);
-        problems.extend(rules::check_record(st, meta, &ch.id, &data, &mut l, true).into_iter().map(|v| v.message));
+        problems.extend(rules::check_record_for(st, meta, &ch.id, &data, &mut l, true, may_read_own).into_iter().map(|v| v.message));
     }
     if let Some(old) = &ch.old {
+        let readable = s.readable();
+        let seen = move |f: &str| readable.as_ref().is_some_and(|r| r(f));
         let mut l = rules::SessionLookup(s);
-        let refs = rules::referrers(st, &mut l, meta, &ch.id, old, ch.new.as_deref(), 6);
-        if !refs.is_empty() {
-            let shown: Vec<String> = refs.iter().take(5).map(|(f, i, fld)| format!("{} {} (field {})", f, i, fld)).collect();
-            let more = if refs.len() > 5 { " and more" } else { "" };
+        let refs = rules::referrers(st, &mut l, meta, &ch.id, old, ch.new.as_deref(), 6, &seen);
+        if !refs.named.is_empty() || refs.hidden {
             let what = if ch.new.is_none() { "delete" } else { "change" };
-            problems.push(format!("cannot {} {} {}: referred to by {}{}", what, meta.row.name, String::from_utf8_lossy(&ch.id), shown.join(", "), more));
+            let unseen = "records in files you may not read";
+            let tail = if refs.named.is_empty() {
+                unseen.to_string()
+            } else {
+                let shown: Vec<String> = refs.named.iter().take(5).map(|(f, i, fld)| format!("{} {} (field {})", f, i, fld)).collect();
+                let more = if refs.named.len() > 5 {
+                    if refs.hidden {
+                        " and more, some in files you may not read".to_string()
+                    } else {
+                        " and more".to_string()
+                    }
+                } else if refs.hidden {
+                    format!(" and {}", unseen)
+                } else {
+                    String::new()
+                };
+                format!("{}{}", shown.join(", "), more)
+            };
+            problems.push(format!("cannot {} {} {}: referred to by {}", what, meta.row.name, String::from_utf8_lossy(&ch.id), tail));
         }
     }
     if problems.is_empty() {

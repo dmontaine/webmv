@@ -180,6 +180,19 @@ impl Vm {
         }
     }
 
+    /// DF-74 (S1): tells the session which files the access in force AT THIS WRITE may read (a definer's frame, else the caller's): a
+    /// checked ref the write adds is judged by it.  A run with no access at all (the command line, `wmv basic test`) is unrestricted.
+    pub(crate) fn sync_write_access(&mut self) {
+        let access = self.access_now();
+        if let Some(d) = self.db.as_mut() {
+            let pred: txn::Readable = match access {
+                Some(a) => std::sync::Arc::new(move |file: &str| a.allow(file, crate::Need::Read).is_ok()),
+                None => txn::all_readable(),
+            };
+            d.session.set_write_access(Some(pred));
+        }
+    }
+
     /// The grants in force (a definer's inside its subroutine, else the caller's) must allow this.
     pub(crate) fn need(&self, f: &FileVar, n: crate::Need) -> R<()> {
         self.need_id(f, n, "")
@@ -217,6 +230,16 @@ impl Vm {
         None
     }
 
+    /// DF-74 (R3, S11): the run-time error of a ref refusal, and the programs' refusals log entry - the REFUSED WRITE of the record being
+    /// written (its file and id, `Need::Write`), never the target; the target file stays in the message only.
+    pub(crate) fn ref_refused(&self, e: &TxnError) -> Raise {
+        let TxnError::Refused { file, field, written, .. } = e else { return Raise::fatal("sys.permission.denied", e.to_string()) };
+        if let Some(a) = self.access_now() {
+            a.refused(&written.0, crate::Need::Write, &written.1, "sys.permission.denied");
+        }
+        Raise::fatal("sys.permission.denied", format!("{} refers to records of {}, which you may not read: an administrator may give you that right", field, file))
+    }
+
     /// Turn a storage error into the statement's outcome: a clause, or a run-time error.
     fn failed(&mut self, e: TxnError, cl: Clauses) -> R<()> {
         match e {
@@ -252,6 +275,8 @@ impl Vm {
             // storage refused plain text at an encrypted position, or a record changed under the transaction (DF-8 B1, B2, B8)
             e @ TxnError::Encrypted { .. } => Err(Raise::new("record.encrypted", e.to_string())),
             e @ TxnError::Conflict { .. } => Err(Raise::new("record.conflict", e.to_string())),
+            // DF-74 (R3): a checked ref to records the access in force may not read - as every other refusal of a right (Q3)
+            e @ TxnError::Refused { .. } => Err(self.ref_refused(&e)),
             other => {
                 if cl.error {
                     self.flag = 3;
@@ -551,6 +576,7 @@ impl Vm {
                         return other.map(|_| ());
                     }
                 };
+                self.sync_write_access();
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.write_waiting(f.ks, id.as_bytes(), rec.as_bytes()) {
                     Ok(()) => {
@@ -570,6 +596,7 @@ impl Vm {
                 let fv = self.pop()?;
                 let f = self.file_of(&fv)?;
                 self.need_id(&f, crate::Need::Delete, &id)?;
+                self.sync_write_access();
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.delete_waiting(f.ks, id.as_bytes()) {
                     Ok(()) => {
@@ -585,6 +612,7 @@ impl Vm {
                 let fv = self.pop()?;
                 let f = self.file_of(&fv)?;
                 self.need(&f, crate::Need::Delete)?;
+                self.sync_write_access();
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 let rows = d.session.range(f.ks, None, None, Direction::Forward, None);
                 match rows {
@@ -1020,6 +1048,7 @@ impl Vm {
                         }
                     }
                 }
+                self.sync_write_access();
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.write_waiting(info.keyspace, id.as_bytes(), stored.as_bytes()) {
                     Ok(()) => {
@@ -1042,6 +1071,7 @@ impl Vm {
                 let fname = self.pop_s()?;
                 let (info, fv) = self.file_named(&fname)?;
                 self.need_id(&fv, crate::Need::Delete, &id)?;
+                self.sync_write_access();
                 let d = self.db.as_mut().ok_or_else(no_db)?;
                 match d.session.read(info.keyspace, id.as_bytes()) {
                     Err(e) => return self.failed(e, Clauses::default()),

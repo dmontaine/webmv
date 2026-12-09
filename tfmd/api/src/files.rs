@@ -119,7 +119,7 @@ pub fn create_file(ctx: &mut Ctx) -> ApiResult<Response> {
     let op = jx::obj(vec![("op", jx::s("create_file")), ("file", jx::s(name)), ("sensitive", jx::b(sensitive)), ("encrypted", Json::Arr(Vec::new()))]);
     // DF-55 (H8): the live programs before and after the change, as a catalog change through the catalog route reports them
     let before_live = dbh.catalog_state().ok().and_then(|st| dbh.programs.current_at(&dbh.db, &st).ok());
-    dbh.catalog.apply(&p.actor(), &ctx.client, &op).map_err(catalog_error)?;
+    dbh.catalog.apply_as(&p.actor(), &ctx.client, crate::records::person_readable(ctx)?, &op).map_err(catalog_error)?;
     let info = dbh.file(name)?.ok_or_else(|| ApiError::internal("The file was made but is not in the catalog."))?;
     let mut doc = file_json(&dbh, &info, p.shown_rights_for(name));
     let after = dbh.catalog_state()?;
@@ -158,7 +158,7 @@ pub fn configure_file(ctx: &mut Ctx) -> ApiResult<Response> {
     // The catalog's own change path: each change is one transaction that moves `catalog.version`.
     let before_live = dbh.catalog_state().ok().and_then(|st| dbh.programs.current_at(&dbh.db, &st).ok());
     for op in &ops {
-        dbh.catalog.apply(&p.actor(), &ctx.client, op).map_err(catalog_error)?;
+        dbh.catalog.apply_as(&p.actor(), &ctx.client, crate::records::person_readable(ctx)?, op).map_err(catalog_error)?;
     }
     let info = dbh.file(&file)?.ok_or_else(|| ApiError::internal("The file is no longer in the catalog."))?;
     let mut doc = file_json(&dbh, &info, p.shown_rights_for(&file));

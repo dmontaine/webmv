@@ -503,6 +503,26 @@ referrers:
 integrity.violation: cannot delete CUSTOMERS C1001: referred to by ORDERS O1 (field CUSTOMER), ORDERS O2 (field CUSTOMER)
 ```
 
+**A refusal names only what you may read.** The list above names the referring files you may read, with up to five ids; a referrer in a
+file you may not read is never named - the refusal only says that one exists, with no file, id, field or number:
+
+```
+integrity.violation: cannot delete CUSTOMERS C1001: referred to by ORDERS O1 (field CUSTOMER) and records in files you may not read
+integrity.violation: cannot delete CUSTOMERS C1001: referred to by records in files you may not read
+integrity.violation: cannot delete CUSTOMERS C1001: referred to by ORDERS O1 (field CUSTOMER), ... and more, some in files you may not read
+```
+
+(More than five readable referrers end `and more`; the five are named, never a sixth.) The restrict holds whoever asks - the record is
+not deleted. The unique rule says `'Ann' is already held by another record` (no id) when you may not read the file you write; a stored
+computed field that cannot be computed says `ORDERS O1: TOTAL could not be computed - wmv catalog check shows why` (the reason is
+in the server's log, for the operator, not in the answer).
+
+**A checked ref to a file you may not read is refused when you add or change it.** Writing a value into a checked ref whose target file
+you may not read is `403 permission.denied`, reason `ref` (`params.file` the target, `params.field` the field), whether or not that
+record exists - so the answer tells you nothing about the target. A ref already stored is never held against you (changing the amount
+of an order whose customer was set by someone else is fine), and clearing a ref is never refused. A program that runs with a definer's
+rights is judged by the definer's access at the write; its refusal is `sys.permission.denied`.
+
 ## Changing a definition
 
 **The command line is guarded as the API is.** With the server stopped, `wmv catalog drop`, `retype --apply`, `computed` (redefining a

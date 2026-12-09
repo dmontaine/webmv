@@ -125,11 +125,14 @@ impl MemDb {
         }
         Ok(MemDb { db, catalog: c })
     }
+    /// A session of the operator (DF-74, S4: `wmv basic test`'s own database): every file is readable to it.
     pub fn session(&self) -> txn::Session {
-        self.db.session()
+        let mut s = self.db.session();
+        s.set_readable(Some(txn::all_readable()));
+        s
     }
     pub fn load(&self, fx: &[Fixture]) -> Result<(), String> {
-        let mut s = self.db.session();
+        let mut s = self.session();
         for f in fx {
             let info = self.catalog.file(&f.file).ok_or_else(|| format!("fixture names the file {:?}, which is not declared", f.file))?;
             // a date, time or datetime written in ISO is stored as the digits, as every writer does
@@ -139,7 +142,7 @@ impl MemDb {
         Ok(())
     }
     pub fn context(&self) -> DbContext {
-        DbContext { db: self.db.clone(), session: self.db.session(), catalog: self.catalog.clone() }
+        DbContext { db: self.db.clone(), session: self.session(), catalog: self.catalog.clone() }
     }
 }
 
@@ -695,7 +698,10 @@ pub fn run_basic_cmd(args: &[Vec<u8>]) -> i32 {
     vm.set_output(Box::new(StdoutOutput));
     let _keep;
     if let Some(d) = opened {
-        vm.set_db(DbContext { db: d.txn().clone(), session: d.session(), catalog: d.catalog().clone() });
+        // (DF-74, S4) `wmv basic run` on an opened database is the local operator, as the command line without `--user`
+        let mut session = d.session();
+        session.set_readable(Some(txn::all_readable()));
+        vm.set_db(DbContext { db: d.txn().clone(), session, catalog: d.catalog().clone() });
         _keep = d;
     }
     let outcome = vm.run();

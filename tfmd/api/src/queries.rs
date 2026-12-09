@@ -587,6 +587,11 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
         if !crate::facts::may(ctx.door(), &p, Right::Update, &dbh.name, f) {
             return Err(ApiError::denied("grant", "You may not change this file's description. Ask an administrator for the update right on it.").with("file", jx::s(f)));
         }
+        // DF-74 (Q12): a rename of a record id of a file the person may not read is refused before the record is looked up, so the answer
+        // is the same whether or not the id exists
+        if b.str("op") == Some("rename_id") && !crate::facts::may(ctx.door(), &p, Right::Read, &dbh.name, f) {
+            return Err(ApiError::denied("grant", "You may not read this file, so you cannot rename its records. Ask an administrator for the read right on it.").with("file", jx::s(f)));
+        }
     }
     // a same-key set joins files: the caller may change the description of each (the update right on every member)
     if let Some(Json::Arr(members)) = b.get("members").filter(|_| b.str("op") == Some("define_same_key")) {
@@ -623,7 +628,7 @@ pub fn catalog_change(ctx: &mut Ctx) -> ApiResult<Response> {
             Err(Json::Arr(broken.iter().map(|x| x.to_json()).collect()).to_text())
         }
     };
-    let mut report = dbh.catalog.apply_guarded(&p.actor(), &ctx.client, &b, Some(&guard)).map_err(catalog_error)?;
+    let mut report = dbh.catalog.apply_guarded_as(&p.actor(), &ctx.client, crate::records::person_readable(ctx)?, &b, Some(&guard)).map_err(catalog_error)?;
     dbh.hub.notify();
     // DF-55: what the change did to the live programs (always present, `[]` when nothing), and the catalog version it produced
     let after_state = dbh.catalog_state()?;

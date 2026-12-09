@@ -103,6 +103,12 @@ pub fn ref_target_exists(state: &State, l: &mut dyn Lookup, meta: &FileMeta, f: 
 /// Applies the rules of the file's definition to one record. `only_checked` limits the rules
 /// to fields marked `checked` (the commit); otherwise every rule of every field is tried.
 pub fn check_record(state: &State, meta: &FileMeta, id: &[u8], data: &[u8], l: &mut dyn Lookup, only_checked: bool) -> Vec<Violation> {
+    check_record_for(state, meta, id, data, l, only_checked, true)
+}
+
+/// As `check_record`; `may_read_own` is whether the writer may read this file: when not, the unique rule's text does not name the other
+/// record's id (DF-74, S5).
+pub fn check_record_for(state: &State, meta: &FileMeta, id: &[u8], data: &[u8], l: &mut dyn Lookup, only_checked: bool, may_read_own: bool) -> Vec<Violation> {
     let mut out = Vec::new();
     let Some(def) = &meta.def else { return out };
     let ids = String::from_utf8_lossy(id).into_owned();
@@ -163,11 +169,12 @@ pub fn check_record(state: &State, meta: &FileMeta, id: &[u8], data: &[u8], l: &
                         .collect(),
                 };
                 if let Some(o) = others.iter().find(|o| o.as_slice() != id) {
+                    let holder = if may_read_own { String::from_utf8_lossy(o).into_owned() } else { "another record".to_string() };
                     out.push(Violation {
                         field: f.name.clone(),
                         kind: "unique",
                         value: v.clone(),
-                        message: format!("{} {}: {} '{}' is already held by {}", meta.row.name, ids, f.name, v, String::from_utf8_lossy(o)),
+                        message: format!("{} {}: {} '{}' is already held by {}", meta.row.name, ids, f.name, v, holder),
                     });
                 }
             }
@@ -189,8 +196,18 @@ pub fn referable_values(state: &State, target: &FileMeta, r_key: &[String], id: 
 
 /// Records of other files that refer to `value` of `target` through checked refs. Each is
 /// `(file, id, field)`; at most `limit` are returned.
-pub fn referrers(state: &State, l: &mut dyn Lookup, target: &FileMeta, id: &[u8], data: &[u8], new: Option<&[u8]>, limit: usize) -> Vec<(String, String, String)> {
-    let mut out = Vec::new();
+///
+/// The referrers the person may read are named (`named`, at most `limit`); that some referrer in a file they may not read exists is
+/// only a flag (`hidden`): never its file, id, field or number (DF-74, R2).  Every referrer is still FOUND - the restrict holds.  The
+/// scan skips the remaining unreadable files once `hidden` is set (S7), and past `limit` readable referrers it goes on only to look
+/// for an unreadable one.
+pub struct Referrers {
+    pub named: Vec<(String, String, String)>,
+    pub hidden: bool,
+}
+
+pub fn referrers(state: &State, l: &mut dyn Lookup, target: &FileMeta, id: &[u8], data: &[u8], new: Option<&[u8]>, limit: usize, readable: &dyn Fn(&str) -> bool) -> Referrers {
+    let mut out = Referrers { named: Vec::new(), hidden: false };
     for rev in state.reverse_of(&target.row.name) {
         let Some(src) = state.files.get(&rev.file) else { continue };
         let Some(f) = state.field_of(&rev.file, rev.field_id) else { continue };
@@ -198,6 +215,13 @@ pub fn referrers(state: &State, l: &mut dyn Lookup, target: &FileMeta, id: &[u8]
             continue;
         }
         let Some(r) = &f.refspec else { continue };
+        let visible = readable(&rev.file);
+        if !visible && out.hidden {
+            continue;
+        }
+        if visible && out.named.len() >= limit {
+            continue;
+        }
         let keep: Vec<String> = new.map(|n| referable_values(state, target, &r.key, id, n)).unwrap_or_default();
         let values = referable_values(state, target, &r.key, id, data);
         for v in values {
@@ -206,8 +230,9 @@ pub fn referrers(state: &State, l: &mut dyn Lookup, target: &FileMeta, id: &[u8]
             }
             let key = f.key(&v);
             let Some(k) = key else { continue };
+            let want = if visible { limit + 2 } else { 3 };
             let ids: Vec<Vec<u8>> = match state.ready_index(&rev.file, f.id) {
-                Some(sp) => l.index_ids(sp.ks, &value::valid_entry(&k), limit + 2),
+                Some(sp) => l.index_ids(sp.ks, &value::valid_entry(&k), want),
                 None => l
                     .all(src.row.ks)
                     .into_iter()
@@ -219,10 +244,17 @@ pub fn referrers(state: &State, l: &mut dyn Lookup, target: &FileMeta, id: &[u8]
                 if rev.file == target.row.name && rid.as_slice() == id {
                     continue;
                 }
-                out.push((rev.file.clone(), String::from_utf8_lossy(&rid).into_owned(), f.name.clone()));
-                if out.len() >= limit {
-                    return out;
+                if !visible {
+                    out.hidden = true;
+                    break;
                 }
+                out.named.push((rev.file.clone(), String::from_utf8_lossy(&rid).into_owned(), f.name.clone()));
+                if out.named.len() >= limit {
+                    break;
+                }
+            }
+            if (!visible && out.hidden) || (visible && out.named.len() >= limit) {
+                break;
             }
         }
     }

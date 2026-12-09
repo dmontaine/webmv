@@ -321,6 +321,17 @@ fn a_stored_computed_field_that_fails_refuses_the_write() {
     assert!(s.read(e.ks("ITEMS"), b"zero").unwrap().is_none());
 }
 
+#[test]
+fn df74_r7_a_failing_stored_formula_says_which_field_and_keeps_the_reason_to_itself() {
+    let e = Env::items();
+    e.op(r#"{"op":"define_field","file":"ITEMS","name":"RATIO","pos":4,"type":"number","computed":{"expr":"PRICE / QTY","mode":"stored"}}"#);
+    let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
+    let err = s.write(e.ks("ITEMS"), b"zero", &rec(&["0", "5.00", "z"])).unwrap_err().to_string();
+    assert_eq!(err, "trigger refused: ITEMS zero: RATIO could not be computed - `wmv catalog check` shows why");
+    assert!(s.read(e.ks("ITEMS"), b"zero").unwrap().is_none());
+}
+
 // ---- the blind index ------------------------------------------------------------------------------
 
 /// A host that decrypts for callers it is told may, and masks for the rest.

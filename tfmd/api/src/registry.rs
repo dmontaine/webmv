@@ -30,7 +30,7 @@ pub struct Problem {
 }
 
 /// The values of `reason` on the one 403.
-pub const REASONS: &[&str] = &["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine", "privilege", "step_up", "second_person"];
+pub const REASONS: &[&str] = &["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine", "privilege", "step_up", "second_person", "ref"];
 
 const fn p(code: &'static str, status: u16, message: &'static str, params: &'static [&'static str]) -> Problem {
     Problem { code, status, message, params, reasons: &[] }

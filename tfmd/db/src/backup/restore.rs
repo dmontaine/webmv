@@ -950,6 +950,7 @@ mod tests {
         let src = crate::Database::create(&dir.join("crm"), &m).unwrap();
         {
             let mut s = src.session();
+            s.set_readable(Some(txn::all_readable()));
             s.write(store::ks::FIRST_USER, b"a", b"1").unwrap();
         }
         super::super::make::backup_now(&backups, &src, &m, &super::super::make::Options::default()).unwrap();

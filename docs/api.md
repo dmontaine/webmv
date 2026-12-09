@@ -239,6 +239,7 @@ record as it is now, with a `412`), `gate`, `limit`, `why`. A query's own proble
 | `second_person` | `required` is being loosened to `self` through the web (only the machine's command line may do that) | |
 | `row_scope` | the record is outside the form's row scope | |
 | `field` | an encrypted field the caller may not decrypt (read or change) | `field` |
+| `ref` | a write adds or changes a checked ref whose target file the caller may not read (whether or not the id exists); clearing a ref, or leaving one as stored, is never refused (catalog.md "A refusal names only what you may read") | `params` (`file` the target, `field`) |
 | `gate` | a closed switch: `ai`, `ai_enabled`, `api`, `api_enabled`, `apps_enabled`, `users_read_raw` | `gate` |
 | `sensitive` | the AI helper refuses a question on a sensitive database | |
 

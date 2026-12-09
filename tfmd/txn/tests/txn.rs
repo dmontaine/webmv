@@ -437,3 +437,26 @@ fn the_lock_a_write_takes_in_a_block_is_held_until_the_block_ends() {
     b.rollback();
     a.write(DATA, b"s", b"a|x").unwrap();
 }
+
+#[test]
+fn df74_a_session_reads_nothing_until_it_is_given_a_predicate() {
+    let (db, _) = mem();
+    let mut s = db.session();
+    // R1: closed by default - no predicate, nothing readable, for the texts and for a write's refs
+    assert!(!s.may_read("ORDERS") && !s.write_may_read("ORDERS"));
+    s.set_readable(Some(Arc::new(|f: &str| f == "ORDERS")));
+    assert!(s.may_read("ORDERS") && !s.may_read("CUSTOMERS") && s.write_may_read("ORDERS") && !s.write_may_read("CUSTOMERS"));
+    // the write's own access (a definer's frame) is separate from the principal's texts
+    s.set_write_access(Some(txn::all_readable()));
+    assert!(s.write_may_read("CUSTOMERS") && !s.may_read("CUSTOMERS"));
+    // saving and putting back (a nested run)
+    let (r, w) = (s.readable(), s.write_access());
+    s.set_readable(None);
+    assert!(!s.may_read("ORDERS") && !s.write_may_read("ORDERS") && s.write_access().is_none());
+    s.set_readable(r);
+    s.set_write_access(w);
+    assert!(s.may_read("ORDERS") && s.write_may_read("CUSTOMERS"));
+    // the operator's opt-in reads everything
+    s.set_readable(Some(txn::all_readable()));
+    assert!(s.may_read("ANY") && s.write_may_read("ANY"));
+}

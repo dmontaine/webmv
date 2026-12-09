@@ -485,19 +485,32 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
             );
         }
     }
+    // DF-74: the files the run's principal may read (what a refusal's text may name) - the invoker's, whatever frame writes
+    let principal_access = Arc::new(PrincipalAccess { p: req.principal.clone(), door: req.door, encrypted, refusals });
+    let seen: txn::Readable = {
+        let a = principal_access.clone();
+        Arc::new(move |file: &str| a.allow(file, Need::Read).is_ok())
+    };
     let was_within = within.is_some();
+    // (S2) a form handler's run goes through the form's own session: its predicate is saved here and put back when the run ends
+    let mut saved: Option<(Option<txn::Readable>, Option<txn::Readable>)> = None;
     match within.take() {
-        Some(session) => vm.set_db_within(DbContext { db: req.db.txn().clone(), session, catalog: req.db.catalog().clone() }),
+        Some(mut session) => {
+            saved = Some((session.readable(), session.write_access()));
+            session.set_readable(Some(seen));
+            vm.set_db_within(DbContext { db: req.db.txn().clone(), session, catalog: req.db.catalog().clone() })
+        }
         None => {
             let mut session = req.db.session();
             session.set_identity(&format!("{} (program {}, {})", req.principal.actor(), req.program, req.why), req.client);
+            session.set_readable(Some(seen));
             vm.set_db(DbContext { db: req.db.txn().clone(), session, catalog: req.db.catalog().clone() });
         }
     }
     // The entry program may itself be a definer-rights subroutine (an approved RUNS AS).
     let entry_access: Arc<dyn Access> = match trust.definer(&prog) {
         Some(a) if prog.runs_as.is_some() => a,
-        _ => Arc::new(PrincipalAccess { p: req.principal.clone(), door: req.door, encrypted, refusals }),
+        _ => principal_access,
     };
     vm.set_access(entry_access);
     vm.set_trust(trust);
@@ -509,6 +522,10 @@ fn run_inner(req: RunRequest, within: &mut Option<txn::Session>) -> Result<RunRe
     let ran = vm.run();
     if was_within {
         *within = vm.take_db().map(|d| d.session);
+        if let (Some(s), Some((readable, write))) = (within.as_mut(), saved) {
+            s.set_readable(readable);
+            s.set_write_access(write);
+        }
     }
     match ran {
         Ok(Outcome::Finished) => {}

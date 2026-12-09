@@ -1577,6 +1577,9 @@ impl Vm {
                                 if let txn::TxnError::Encrypted { .. } = &e {
                                     return Err(Raise::new("record.encrypted", e.to_string()));
                                 }
+                                if let txn::TxnError::Refused { .. } = &e {
+                                    return Err(self.ref_refused(&e));
+                                }
                                 return Err(Raise::new("record.conflict", format!("the transaction could not commit and was undone: {}", e)));
                             }
                         }
@@ -1610,6 +1613,7 @@ impl Vm {
                     match &e {
                         txn::TxnError::Encrypted { .. } => return Err(Raise::new("record.encrypted", e.to_string())),
                         txn::TxnError::Conflict { .. } => return Err(Raise::new("record.conflict", e.to_string())),
+                        txn::TxnError::Refused { .. } => return Err(self.ref_refused(&e)),
                         _ => {}
                     }
                     return Err(Raise::fatal("sys.txn.commit_failed", format!("COMMIT failed: {}", e)));

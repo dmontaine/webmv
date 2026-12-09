@@ -46,14 +46,26 @@ fn overrides(s: &mut Session) -> Result<settings::Overrides> {
 
 impl Catalog {
     /// Applies one change as one transaction and reloads the catalog. Returns a report.
+    /// (An internal or operator caller: every file is readable to the change's refusal texts - DF-74, S3.  A person's change goes
+    /// through `apply_as`.)
     pub fn apply(&self, actor: &str, client: &str, op: &Json) -> Result<Json> {
         self.apply_guarded(actor, client, op, None)
+    }
+
+    /// As `apply`, for a person: `readable` is the files they may read, what the texts of a refusal may name (DF-74, S3).
+    pub fn apply_as(&self, actor: &str, client: &str, readable: txn::Readable, op: &Json) -> Result<Json> {
+        self.apply_guarded_as(actor, client, readable, op, None)
     }
 
     /// As `apply`, with a guard that sees the catalog as it is and as the change would leave it:
     /// when it answers `Err(why)` nothing is made and the change is refused with `Error::Refused`
     /// (the studio refuses a change that would break the live deployment).
     pub fn apply_guarded(&self, actor: &str, client: &str, op: &Json, guard: Option<&dyn Fn(&State, &State) -> std::result::Result<(), String>>) -> Result<Json> {
+        self.apply_guarded_as(actor, client, txn::all_readable(), op, guard)
+    }
+
+    /// As `apply_guarded`, for a person (see `apply_as`).
+    pub fn apply_guarded_as(&self, actor: &str, client: &str, readable: txn::Readable, op: &Json, guard: Option<&dyn Fn(&State, &State) -> std::result::Result<(), String>>) -> Result<Json> {
         let _g = self.change_lock.lock().unwrap_or_else(|e| e.into_inner());
         // The change is made on the catalog as the store holds it now (never on a state that a
         // read put back, or that another process has since changed).
@@ -61,6 +73,7 @@ impl Catalog {
         let name = op.str("op").unwrap_or("");
         let mut s = self.db.session();
         s.set_identity(actor, client);
+        s.set_readable(Some(readable));
         s.begin();
         self.backfill.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.sk_breaks.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1671,7 +1684,7 @@ impl Catalog {
         s.write(meta.row.ks, new.as_bytes(), &data)?;
         s.delete(meta.row.ks, old.as_bytes())?;
         let st = self.state();
-        let mut updated = 0u64;
+        let (mut updated, mut hidden) = (0u64, false);
         for rev in st.reverse_of(&meta.row.name) {
             let Some(src) = st.files.get(&rev.file) else { continue };
             let Some(f) = st.field_of(&rev.file, rev.field_id) else { continue };
@@ -1688,11 +1701,26 @@ impl Catalog {
                 let text: Vec<String> = nested.iter().map(|v| v.iter().map(|x| if x == old { new.to_string() } else { x.clone() }).collect::<Vec<_>>().join("\u{1f}")).collect();
                 let joined = if f.shape == Shape::Single { text.concat() } else { text.join("\u{1e}") };
                 let fixed = rec::set_field(&rdata, f.pos, joined.as_bytes());
-                s.write(src.row.ks, &rid, &fixed)?;
-                updated += 1;
+                if let Err(e) = s.write(src.row.ks, &rid, &fixed) {
+                    // DF-74 (Q12): a referrer the caller may not read that cannot be updated is refused without naming its file, id or count
+                    if s.may_read(&rev.file) {
+                        return Err(e.into());
+                    }
+                    return Err(Error::Invalid("a record in a file you may not read refers to this id and could not be updated, so nothing was renamed".to_string()));
+                }
+                // DF-74 (Q12): every referrer is updated, but the answer counts only those in files the caller may read
+                if s.may_read(&rev.file) {
+                    updated += 1;
+                } else {
+                    hidden = true;
+                }
             }
         }
-        Ok((jx::obj(vec![("file", jx::s(&meta.row.name)), ("old", jx::s(old)), ("new", jx::s(new)), ("refs_updated", jx::n(updated))]), true))
+        let mut items = vec![("file", jx::s(&meta.row.name)), ("old", jx::s(old)), ("new", jx::s(new)), ("refs_updated", jx::n(updated))];
+        if hidden {
+            items.push(("also_in_unreadable", jx::b(true)));
+        }
+        Ok((jx::obj(items), true))
     }
 
     /// A reverse name proposed for a ref `field` of `file` pointing at another file.

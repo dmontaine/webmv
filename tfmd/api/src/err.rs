@@ -238,6 +238,11 @@ impl From<txn::TxnError> for ApiError {
             // storage refused plain text at an encrypted position (DF-8 B1), or a record changed under the transaction (B2)
             e @ txn::TxnError::Encrypted { .. } => ApiError::new(422, "record.encrypted", e.to_string()),
             e @ txn::TxnError::Conflict { .. } => ApiError::new(409, "record.conflict", e.to_string()),
+            // DF-74 (R3): a checked ref to records of a file the writer may not read - whether or not the id exists
+            txn::TxnError::Refused { reason, file, field, .. } => {
+                let params = jx::obj(vec![("file", jx::s(&file)), ("field", jx::s(&field))]);
+                ApiError::denied(reason, format!("{} refers to records you may not read; an administrator may give you that right.", field)).with("params", params)
+            }
             other => ApiError::internal(other),
         }
     }

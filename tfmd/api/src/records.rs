@@ -40,7 +40,18 @@ pub(crate) fn with_txn<R>(ctx: &Ctx, f: impl FnOnce(&mut txn::Session, &LockMana
     }
     let s = m.entry(dbh.name.clone()).or_insert_with(|| dbh.db.session());
     s.set_identity(&p.actor(), &ctx.client);
-    f(s, dbh.db.locks())
+    // DF-74: the person's readable files, what a refusal may name and what a checked ref may point at
+    s.set_readable(Some(person_readable(ctx)?));
+    let r = f(s, dbh.db.locks());
+    // (S8) the session persists across requests: a path that forgets to set the predicate is closed, never the last caller's
+    s.set_readable(None);
+    r
+}
+
+/// The files the request's person may read, as the transaction layer asks it (DF-74): decided by `facts::may` at the request's door.
+pub(crate) fn person_readable(ctx: &Ctx) -> ApiResult<txn::Readable> {
+    let (door, p, db) = (ctx.door(), ctx.principal()?.clone(), ctx.dbh()?.name.clone());
+    Ok(std::sync::Arc::new(move |file: &str| crate::facts::may(door, &p, auth::Right::Read, &db, file)))
 }
 
 /// An id named to find, lock or delete a record: lenient, so a record stored before the id rule can still be

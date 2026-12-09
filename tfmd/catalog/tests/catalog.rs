@@ -56,11 +56,14 @@ impl Env {
 
     fn write(&self, file: &str, id: &str, fields: &[&str]) -> Result<(), txn::TxnError> {
         let mut s = self.db.session();
+        // DF-74: a session reads nothing until it says whose it is; these tests write as the operator
+        s.set_readable(Some(txn::all_readable()));
         s.write(self.ks(file), id.as_bytes(), fields.join("\u{1d}").as_bytes())
     }
 
     fn delete(&self, file: &str, id: &str) -> Result<(), txn::TxnError> {
         let mut s = self.db.session();
+        s.set_readable(Some(txn::all_readable()));
         s.delete(self.ks(file), id.as_bytes())
     }
 }
@@ -220,6 +223,7 @@ fn a_file_needs_no_definition() {
     let e = Env::new();
     // A file record as `wmv conv` writes it: a name and a keyspace, no description.
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     s.write(store::ks::FILES, b"plain", &catalog::filerec::bare("plain", 40)).unwrap();
     s.write(40, b"r1", b"x\x1dy").unwrap();
     drop(s);
@@ -235,6 +239,7 @@ fn a_file_needs_no_definition() {
     secret.sensitive = true;
     secret.encrypted = vec![2, 3];
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     s.write(store::ks::FILES, b"secret", catalog::filerec::encode(&secret, None).as_bytes()).unwrap();
     drop(s);
     let st = e.cat.reload().unwrap();
@@ -248,6 +253,7 @@ fn a_file_needs_no_definition() {
     assert!(e.ks("newer") > 41);
     // A record of another kind in the FILES keyspace is refused where it is written.
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     let err = s.write(store::ks::FILES, b"old", b"32\x1d0\x1d0\x1d0\x1d").unwrap_err().to_string();
     assert!(err.contains("one kind of record in each keyspace"), "{}", err);
     assert!(e.cat.reload().unwrap().files.get("old").is_none());
@@ -279,6 +285,7 @@ fn indexes_are_written_in_the_commit_and_stay_exact() {
     assert!(e.cat.verify_indexes("CUSTOMERS").unwrap().is_empty());
     // A transaction that rolls back leaves no entries.
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     s.begin();
     s.write(e.ks("CUSTOMERS"), b"cz", "Z\u{1d}ZZ\u{1d}1\u{1d}20260101".as_bytes()).unwrap();
     s.rollback();
@@ -424,6 +431,7 @@ fn integrity_at_commit_only_when_checked() {
     assert!(e.db.store().get(e.ks("ORDERS"), b"o1").unwrap().is_none());
     // Load order inside one transaction does not matter: the check is at commit.
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     s.begin();
     s.write(e.ks("ORDERS"), b"o1", "c1\u{1d}5.00".as_bytes()).unwrap();
     s.write(e.ks("CUSTOMERS"), b"c1", "A\u{1d}CA\u{1d}1\u{1d}20260101".as_bytes()).unwrap();
@@ -437,6 +445,7 @@ fn integrity_at_commit_only_when_checked() {
     assert!(e.db.store().get(e.ks("ORDERS"), b"o1").unwrap().is_some(), "no cascade");
     // Deleting the referrers in the same transaction makes it legal.
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     s.begin();
     s.delete(e.ks("ORDERS"), b"o1").unwrap();
     s.delete(e.ks("ORDERS"), b"o2").unwrap();
@@ -497,6 +506,7 @@ fn catalog_check_counts_what_does_not_fit() {
     assert!(r.text().contains("5 violation(s)"));
     // A file with no definition has nothing to check; the report says so.
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     s.write(store::ks::FILES, b"plain", &catalog::filerec::bare("plain", 30 + 40)).unwrap();
     drop(s);
     e.cat.reload().unwrap();
@@ -779,6 +789,7 @@ fn defining_a_file_that_already_holds_data_adopts_its_keyspace_and_records() {
     let e = Env::new();
     // A file as the API or `wmv conv` leaves it: a file record and records, no description.
     let mut s = e.db.session();
+    s.set_readable(Some(txn::all_readable()));
     s.write(store::ks::FILES, b"imported", &catalog::filerec::bare("imported", 52)).unwrap();
     s.write(52, b"r1", "Ann\u{1d}40".as_bytes()).unwrap();
     s.write(52, b"r2", "Bob\u{1d}x".as_bytes()).unwrap();

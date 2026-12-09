@@ -562,7 +562,7 @@ fn the_problems_list_is_public_and_holds_only_codes_statuses_and_texts() {
     let denied = items.iter().find(|p| p.str("code") == Some("permission.denied")).unwrap();
     assert_eq!(denied.num("status"), Some(403));
     let reasons: Vec<&str> = denied.arr("reasons").unwrap().iter().filter_map(|r| if let Json::Str(s) = r { Some(s.as_str()) } else { None }).collect();
-    assert_eq!(reasons, ["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine", "privilege", "step_up", "second_person"]);
+    assert_eq!(reasons, ["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine", "privilege", "step_up", "second_person", "ref"]);
     // a code sent with more than one status lists them all: `status` the usual one, `statuses` every one
     let dup = items.iter().find(|p| p.str("code") == Some("record.duplicate")).unwrap();
     assert_eq!(dup.num("status"), Some(409));

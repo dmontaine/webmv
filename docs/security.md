@@ -530,6 +530,30 @@ Each is made in one place, so a new door - a route, a tool, an app event - follo
    entry in the database's audit trail - who, the door, the file and record, the refusal's code - and never the values that were
    refused. An accepted write leaves what it always did. Refused reads are not audited.
 
+### A refusal names only what you may read (DF-74, 9 Dec 2026)
+
+A refused change or delete never names a file, a record id or a value you may not read, whatever the door (the API, a batch, a bulk
+run, an app form, MCP, a program).
+
+- **Referrers.** A delete (or a change of the value others refer to) is refused while a checked ref points at it. The refusal names the
+  referring records in files you may read - up to five - and says only that others exist in files you may not read
+  (`and records in files you may not read`): never their file, id, field or how many. A session that has no idea who is asking reads
+  nothing, so it names nothing.
+- **One bit is left, and is accepted.** "Some record in a file I may not read refers to this" - the delete is refused either way, so
+  the refusal has to say so. It needs the right to delete or change the target, and a bulk run or an undo can ask it per record when
+  the refs go by a key field.
+- **A ref to a file you may not read.** Adding or changing a checked ref whose target file you may not read is
+  `403 permission.denied`, reason `ref`, before the target is looked up: the answer is the same whether or not the id exists, so a
+  write can never be used to ask whether a record is there. A ref already stored is not held against you, and clearing one is never
+  refused. A stored computed ref whose value changes because another field changed is a changed ref (the same rule applies).
+  A program with a definer's rights is judged by the definer's access at the write.
+- **Rights before rules.** For one record the 403 is answered instead of the record's rule violations; across a batch the first failing
+  record's answer stands - neither says anything about data you may not read.
+- **The unique rule** says `already held by another record` (no id) when you may not read the file you write.
+- **A computed field that fails** at a write says only `could not be computed - wmv catalog check shows why`; the reason, which may name
+  data of another file, goes to the server's log.
+- **The audit** records the refusal like any other refused write (code and status, never the values).
+
 ## 5. Signing in
 
 - **Passwords** are hashed with Argon2id (by design, libsodium's moderate setting). A password set by an administrator (or generated

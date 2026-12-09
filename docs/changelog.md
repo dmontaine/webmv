@@ -6,6 +6,15 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## A refused change names only what you may read (df74, 9 Dec 2026)
+
+**Fixed (DF-74, security):** a refused delete or change of a referred-to record named the referring files and up to five of their ids even when you may not read
+those files, and a write of a checked ref told you whether an id exists in a file you may not read. Now the refusal names only the referrers in files you may read
+and says `and records in files you may not read` for the rest (no file, id, field or number); a checked ref you add or change to a file you may not read is
+`403 permission.denied` with the new reason `ref` (`params.file`, `params.field`), whether or not the id exists - clearing a ref, or leaving one as stored, is never
+refused. **Changed:** the unique rule says `already held by another record` when you may not read the file; a stored computed field that cannot be computed
+says `FILE ID: FIELD could not be computed - wmv catalog check shows why` (the reason is in the server's log). In a program the refusal is `sys.permission.denied`.
+
 ## Bulk plans: the digest as you see it, and a run that leaves an encrypted field alone (df72, 9 Dec 2026)
 
 **Fixed (DF-73, data integrity):** a bulk run over a file with an encrypted field sealed the field a second time for a caller who may decrypt it (read back, it
