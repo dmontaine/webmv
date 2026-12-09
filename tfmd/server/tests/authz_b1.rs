@@ -39,6 +39,19 @@ fn put_set(c: &Client, user: &str, names: &str) -> Resp {
     c.put(&path, &[("If-Match", &tag)], &format!("{{\"privileges\":[{}]}}", names))
 }
 
+/// authz-b2 F7: the member that spends the person's next second-factor code (elevation used this step's; the next is the one step-up of the
+/// minute) - a wide give through the API asks for it.
+fn step_up(name: &str) -> String {
+    format!("\"step_up\":{{\"code\":\"{}\"}}", code_at(name, 1))
+}
+
+/// As `put_set`, with the step-up of `by`.
+fn put_set_su(c: &Client, by: &str, user: &str, names: &str) -> Resp {
+    let path = format!("{}/{}/admin-privileges", PRIV, user);
+    let tag = c.get(&path).header("etag").unwrap_or("\"none\"").to_string();
+    c.put(&path, &[("If-Match", &tag)], &format!("{{\"privileges\":[{}],{}}}", names, step_up(by)))
+}
+
 fn names_of(r: &Resp) -> Vec<String> {
     match r.json().get("privileges") {
         Some(Json::Arr(a)) => a.iter().filter_map(|x| if let Json::Str(s) = x { Some(s.clone()) } else { None }).collect(),
@@ -61,7 +74,7 @@ fn a_full_administrator_holds_all_twelve_and_the_lists_say_so() {
     assert!(a.get("/api/v1/system/session/access").text().contains("\"admin_privileges\""), "{}", a.get("/api/v1/system/session/access").text());
     // an ordinary person's set is empty, and the old role forms still answer
     assert_eq!(names_of(&a.get(&format!("{}/user1/admin-privileges", PRIV))).len(), 0);
-    let r = a.patch(&format!("{}/user1", PRIV), &[], r#"{"role":"admin"}"#);
+    let r = a.patch(&format!("{}/user1", PRIV), &[], &format!(r#"{{"role":"admin",{}}}"#, step_up("admin1")));
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(env.sys().user("user1").unwrap().unwrap().admin_privileges, AdminSet::FULL);
     let r = a.patch(&format!("{}/user1", PRIV), &[], r#"{"role":"none"}"#);
@@ -86,7 +99,7 @@ fn an_auditor_reads_the_audit_and_is_refused_by_privilege_everywhere_else() {
     assert_eq!(p.status, 200, "{}", p.text());
     assert!(p.text().contains("\"gained\":[\"audit_read\"]") && p.text().contains("\"preset_after\":\"auditor\""), "{}", p.text());
     assert!(env.sys().user("pat").unwrap().unwrap().admin_privileges.is_empty(), "a preview stores nothing");
-    let r = a.put(&path, &[("If-Match", &tag)], r#"{"privileges":["audit_read"]}"#);
+    let r = a.put(&path, &[("If-Match", &tag)], &format!(r#"{{"privileges":["audit_read"],{}}}"#, step_up("admin1")));
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(r.json().str("preset"), Some("auditor"));
     // a service user never holds one
@@ -129,6 +142,8 @@ fn nobody_gives_themself_a_privilege_but_may_give_one_up() {
     assert_eq!(env.sys().user("pat").unwrap().unwrap().admin_privileges, AdminSet::of(&[P::AdminGrantsAdmin]));
     // pat gives another person what pat does not hold themself: delegation is the privilege's own (not self-widening)
     let r = put_set(&c, "user1", "\"audit_read\"");
+    assert_eq!((r.status, r.reason()), (403, "step_up".to_string()), "a give needs the step-up (authz-b2 F7): {}", r.text());
+    let r = put_set_su(&c, "pat", "user1", "\"audit_read\"");
     assert_eq!(r.status, 200, "{}", r.text());
 }
 
@@ -217,7 +232,8 @@ fn a_grant_that_widens_the_editor_or_carries_decrypt_or_os_needs_admin_grants_ad
     assert_eq!((r.status, r.reason()), (403, "privilege".to_string()), "{}", r.text());
     // a full administrator answers as before
     let a = env.elevated("admin1");
-    assert_eq!(a.put(grant, &[], r#"{"role":"user","files":{},"os":true}"#).status, 200);
+    let body = format!(r#"{{"role":"user","files":{{}},"os":true,{}}}"#, step_up("admin1"));
+    assert_eq!(a.put(grant, &[], &body).status, 200);
 }
 
 #[test]
@@ -297,9 +313,11 @@ fn every_door_that_gives_or_takes_the_role_writes_the_privileges_changed_entry_a
     let entries = |env: &Env| -> Vec<String> { env.sys().journals().audit.entries(0, 100_000).unwrap().iter().filter_map(|(_, e)| e.after.as_ref().map(|b| String::from_utf8_lossy(b).into_owned())).filter(|t| t.contains("admin.privileges_changed")).collect() };
     let before = entries(&env).len();
     // POST with the role, PATCH to admin and to none: one entry each, with the door and what was gained and lost
-    let r = a.post(PRIV, r#"{"name":"newbie","password":"a-long-password-1","role":"admin"}"#);
+    // (authz-b2 F7: giving the admin role through the API spends a second-factor code, one per person per minute: three administrators)
+    let r = a.post(PRIV, &format!(r#"{{"name":"newbie","password":"a-long-password-1","role":"admin",{}}}"#, step_up("admin1")));
     assert_eq!(r.status, 201, "{}", r.text());
-    assert_eq!(a.patch(&format!("{}/user1", PRIV), &[], r#"{"role":"admin"}"#).status, 200);
+    let a2 = env.elevated("admin2");
+    assert_eq!(a2.patch(&format!("{}/user1", PRIV), &[], &format!(r#"{{"role":"admin",{}}}"#, step_up("admin2"))).status, 200);
     assert_eq!(a.patch(&format!("{}/user1", PRIV), &[], r#"{"role":"none"}"#).status, 200);
     let e = entries(&env);
     assert_eq!(e.len() - before, 3, "{:?}", e);
@@ -317,7 +335,7 @@ fn every_door_that_gives_or_takes_the_role_writes_the_privileges_changed_entry_a
     // a notice of a credential act is kept until the person sees it, in the session answer, and told once
     assert_eq!(a.patch(&format!("{}/admin2", PRIV), &[], r#"{"ai":true}"#).status, 200);
     let mut c = env.client();
-    c.sign_in_fully("admin2");
+    c.sign_in_fully_at("admin2", 1);
     let s = c.get("/api/v1/system/session");
     assert!(s.text().contains("\"kind\":\"credential.changed\"") && s.text().contains("\"by\":\"admin1\""), "{}", s.text());
     let s = c.get("/api/v1/system/session");
@@ -412,8 +430,10 @@ fn the_second_review_a_pending_session_loosening_by_direction_a_body_refused_who
     assert_eq!(r.status, 422, "{}", r.text());
     assert!(env.sys().user("admin2").unwrap().unwrap().admin, "nothing was stored");
     // (j, as C27 amends it) the new privileges entry carries the request's client; the existing `user.role` entry keeps "local"
-    assert_eq!(a.patch(&format!("{}/user1", PRIV), &[], r#"{"role":"admin"}"#).status, 200);
-    let clients = |what: &str| -> Vec<String> { env.sys().journals().audit.entries(0, 100_000).unwrap().iter().filter(|(_, e)| e.after.as_ref().is_some_and(|b| String::from_utf8_lossy(b).contains(what))).map(|(_, e)| e.client.clone()).collect() };
+    partial(&env, "a3", &[P::AdminGrantsAdmin, P::UsersAdmin]);
+    let a3 = env.elevated("a3");
+    assert_eq!(a3.patch(&format!("{}/user1", PRIV), &[], &format!(r#"{{"role":"admin",{}}}"#, step_up("a3"))).status, 200);
+    let clients =|what: &str| -> Vec<String> { env.sys().journals().audit.entries(0, 100_000).unwrap().iter().filter(|(_, e)| e.after.as_ref().is_some_and(|b| String::from_utf8_lossy(b).contains(what))).map(|(_, e)| e.client.clone()).collect() };
     let (given, changed) = (clients("admin role given"), clients("\"door\":\"api\""));
     assert!(!given.is_empty() && !changed.is_empty());
     assert_eq!(given.last().map(String::as_str), Some("local"), "the existing role entry answers as today");
@@ -509,7 +529,7 @@ fn the_sentences_give_and_take_privileges_with_a_digest() {
     let digest = p.json().str("digest").unwrap().to_string();
     let r = a.post(say, r#"{"say":"grant admin audit_read, backup_make to user1","apply":true,"digest":"nope"}"#);
     assert_eq!((r.status, r.code()), (409, "rights.preview_stale".to_string()), "{}", r.text());
-    let r = a.post(say, &format!(r#"{{"say":"grant admin audit_read, backup_make to user1","apply":true,"digest":"{}"}}"#, digest));
+    let r = a.post(say, &format!(r#"{{"say":"grant admin audit_read, backup_make to user1","apply":true,"digest":"{}",{}}}"#, digest, step_up("admin1")));
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(env.sys().user("user1").unwrap().unwrap().admin_privileges, AdminSet::of(&[P::AuditRead, P::BackupMake]));
     // a preset by name

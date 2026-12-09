@@ -561,7 +561,48 @@ master key; a backup without the key is unreadable, by design.
 **Try it.** Stop the server, copy the `data` folder, change one byte of the copy's `shop.audit` with a hex editor, and run
 `wmv audit verify --db shop --data-dir COPY`. What does it say, and which exit status?
 
-## 16.9 Delivered closed: the list
+## 16.9 The administrator of one database, and a code for a wide give
+
+Not every administrator needs the whole server. A **database admin** manages one database - its people, roles, settings, audit and
+operations - and nothing else: not the system's trust, the backups, the keys or any other database. At the machine you give it with
+`wmv user db-admin NAME --db DB --give` and take it back with `--take`; both are local administration, and each is an audit entry.
+Rita, a plain user of the shop, becomes the administrator of the shop, is told she is one already when asked again, and is relieved of it:
+
+```wmv-run
+cd ch16
+wmv user db-admin rita --db shop --give --data-dir data
+wmv user db-admin rita --db shop --give --data-dir data
+wmv user db-admin rita --db shop --take --data-dir data
+```
+
+```output
+rita administers shop now
+rita administered shop already
+rita does not administer shop any more
+```
+
+Through the API the same give is `PUT /system/users/rita/db-admin/shop` with `If-Match`, the person's name in `confirm_name` and a fresh
+authenticator code in `step_up`. That code is the rule for every **wide give** - reading an encrypted field in clear, the operating-system
+grant, the deployer's right to put a program live (`promote`), an admin privilege, the admin role, the administration of a database:
+`step_up: {"code": "123456"}`. Each code serves one act, so a second wide give in the same half minute waits for the next code. A code proves
+that someone with the phone is present, not that two people agree. For that there is a system setting, `rights.second_person`, delivered as `self`;
+set to `required`, nobody widens their own rights, and a person an administrator made cannot widen that administrator's rights for a day. The
+studio may tighten it; only the machine loosens it again:
+
+```wmv-run
+cd ch16
+wmv settings set rights.second_person required --data-dir data
+wmv settings show rights.second_person --data-dir data
+wmv settings set rights.second_person self --data-dir data
+```
+
+```output
+rights.second_person: self (delivered) -> required (tighter)
+required (delivered self)
+rights.second_person: required -> self (delivered) (looser)
+```
+
+## 16.10 Delivered closed: the list
 
 Every opening in WebMV is a switch, **off as delivered**, set by an administrator and written to the audit trail. The list is short
 enough to learn:

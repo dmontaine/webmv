@@ -51,6 +51,7 @@ pub fn put(ctx: &mut Ctx) -> ApiResult<Response> {
     let name = ctx.param("name").to_string();
     let target = existing(ctx, &name)?;
     let b = ctx.json_body()?;
+    let (b, step) = crate::stepup::take(b);
     let new = names_of(&b)?;
     let preview = match ctx.req.query_param("preview").as_deref() {
         None | Some("false") => false,
@@ -72,6 +73,9 @@ pub fn put(ctx: &mut Ctx) -> ApiResult<Response> {
     if name == me && !old.gained_by(new).is_empty() {
         return Err(self_widening());
     }
+    if !old.gained_by(new).is_empty() {
+        crate::stepup::puppet(ctx, &name)?;
+    }
     // the guard (B13, W8): asked now, and again under the store's lock when the change is made
     let mut after = target.clone();
     after.admin_privileges = new;
@@ -92,7 +96,15 @@ pub fn put(ctx: &mut Ctx) -> ApiResult<Response> {
         return Ok(Response::new(200).json(jx::obj(m).to_text()));
     }
     refused.map_err(user_fail)?;
+    // D2-15, R2 b: giving an admin privilege through the web needs a fresh second-factor code (a change that only takes away needs none)
+    let gives = !old.gained_by(new).is_empty();
+    if gives {
+        crate::stepup::require(ctx, &step)?;
+    }
     ctx.api.sys.set_admin_privileges(&name, new, &actor, &ctx.client, "api", None).map_err(user_fail)?;
+    if gives {
+        crate::stepup::notify_wide(ctx, &name, "an admin privilege");
+    }
     // W17: told to the person, when another person changed it
     if me != name && (!old.is_empty() || !new.is_empty()) {
         let _ = ctx.api.sys.credential_notice(&name, "admin privileges changed", &me);

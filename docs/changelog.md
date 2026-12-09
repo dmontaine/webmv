@@ -6,6 +6,26 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## The administrator of one database, the deployer, and a second-factor code for a wide give (authz-b2, 9 Dec 2026)
+
+**Added:** `db_admin` on a person in `GET /system/session`, whoami and `GET /system/users/{name}/db-admin` (always present, an empty list when none);
+`GET /system/users/{name}/db-admin`, `PUT` and `DELETE /system/users/{name}/db-admin/{db}` (If-Match; the `PUT` takes `confirm_name` and `step_up`);
+the sentence `grant db_admin of main to pat`; `promote: true` on a developer's grant (the **deployer**) and the `deployer` preset; the member
+`step_up: {"code": "NNNNNN"}` on the routes that can give a wide right; the system setting `rights.second_person` (`self` or `required`, delivered `self`);
+the marks `x-webmv-db-admin` and `x-webmv-wide` in the OpenAPI document; the problems `rights.invalid` (422) and `db_admin.not_held` (404), the
+reasons `step_up` and `second_person` of 403; `wmv user db-admin NAME --db DB --give|--take`, `wmv user grant ... --promote`; jobs made through a token or an
+app remember it (`made_by`, `suspended`) and the run reason `job.token_gone`; `step_up` on the role routes (system and per database);
+who acted on a person in the last 24 hours (the puppet rule) is kept apart from the person's record, so no user record, answer or ETag carries it.
+`GET /system/session/access` does not carry `db_admin` (the session, `whoami` and the user objects do). A skipped job run is recorded every time
+with the code `job.skipped.door_off` and `params.cause` (`person_api`, `db_api`, `oauth_client`); the audit has one entry for each change of cause.
+**Also changed:** `GET /dbs` for a person with `db_admin` and no system privilege lists their databases and those their grants reach, not every
+database; a `db_admin` who does not hold `grants_admin` may only narrow an app's audience; a `db_admin` has no data arm (bulk plans and runs
+follow their own grant) and sees another person's operation as state and counts only.
+**A deliberate change:** a grant that names files no longer refuses rights on files made later (`default_files` beside named files was 422 `rights.wide`;
+it is allowed). Giving `decrypt`, `os`, `promote`, the admin role, an admin privilege or db_admin through the API now also takes a fresh
+second-factor code in `step_up` (one code, one act: a second wide give within the same 30 seconds needs the next code), and a wide give needs
+`admin_grants_admin`. Nothing is stored for a person who has none of the new members.
+
 ## The admin role split into twelve admin privileges (authz-b1, 8 Dec 2026)
 
 **Added:** `admin_privileges` (a list of the twelve names) on a person in `GET /system/users`, `GET /system/session`, whoami (sessions only) and

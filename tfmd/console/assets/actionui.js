@@ -245,20 +245,25 @@ export function openFinder() {
  * button; `typed` is a name the person must type before the confirming button works.  Resolves true
  * only when the confirming button was pressed.
  */
-export function confirmBox({ title, lines, expert, confirmLabel, typed }) {
+export function confirmBox({ title, lines, expert, confirmLabel, typed, stepUp }) {
   return new Promise((resolve) => {
     const ok = h('button', { type: 'button', class: 'danger', id: 'confirm-ok', onclick: () => d.close('ok') }, confirmLabel || t('confirm.confirm'));
     const cancel = h('button', { type: 'button', id: 'confirm-cancel', class: 'primary', autofocus: true, onclick: () => d.close('cancel') }, t('confirm.cancel'));
     const box = typed ? h('input', { type: 'text', id: 'confirm-typed', autocomplete: 'off', spellcheck: 'false', 'aria-label': t('confirm.type_aria', { name: typed }) }) : null;
-    if (box) {
+    // a wide give (authz-b2) asks for a fresh second-factor code; the confirming button waits for six digits (and the typed name, when asked)
+    const code = stepUp ? h('input', { type: 'text', id: 'confirm-stepup', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', spellcheck: 'false', 'aria-label': t('confirm.stepup_aria') }) : null;
+    const ready = () => (!box || typedMatches(box.value, typed)) && (!code || /^[0-9]{6}$/.test(code.value));
+    if (box || code) {
       ok.setAttribute('aria-disabled', 'true');
       ok.disabled = true;
-      box.addEventListener('input', () => { ok.disabled = !typedMatches(box.value, typed); });
+      for (const el of [box, code]) if (el) el.addEventListener('input', () => { ok.disabled = !ready(); });
     }
     const d = dialog('confirm', title, h('h2', {}, title), (lines || []).map((l) => h('p', {}, l)),
       expert ? h('details', {}, h('summary', {}, t('confirm.exact_request')), h('pre', {}, expert)) : null,
       box ? h('p', {}, h('label', { for: 'confirm-typed' }, rich('confirm.type_label', { name: h('code', {}, typed) })), box) : null,
+      code ? h('p', {}, h('label', { for: 'confirm-stepup' }, t('confirm.stepup_label')), code) : null,
       h('div', { class: 'toolbar' }, cancel, ok));
-    d.addEventListener('close', () => resolve(d.returnValue === 'ok'));
+    // with a step-up code asked, the answer is `{ code }` (truthy); otherwise true, as before
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? (code ? { code: code.value } : true) : false));
   });
 }

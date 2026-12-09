@@ -402,6 +402,12 @@ Auditor) and None as buttons, and **Review the change**, which shows what is gai
 as "somebody must always be able to give privileges" - before anything is sent. Giving a person the privilege that gives privileges, or
 taking away all of theirs, asks for the name to be typed.
 
+**Access** (the ladder in a person's access editor) has the steps No access, Read only, Read and write, Developer, **Deployer** (a developer who
+may put a program candidate live), Custom, and **Database admin**, which is a person's state in that database and not a grant. Any step that
+gives a wide right (a field read in clear, the operating-system grant, Deployer, Database admin) asks, in the confirmation, for a fresh
+six-digit code from your authenticator app, and Database admin also asks for the person's name to be typed; the Confirm button waits for both.
+The change is sent with the grant's `If-Match`, so a change made by someone else in the meantime is refused, not overwritten.
+
 The list shows everyone with an account: the name (with a line under it saying who they are in words), the role in each database
 (narrowed or not, how many encrypted fields they read in clear), whether they can sign in (active, locked by an administrator,
 locked after failed sign-ins and until when, must choose a new password), whether an authenticator is set up, and their last

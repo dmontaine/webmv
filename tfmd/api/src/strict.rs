@@ -60,7 +60,7 @@ fn renamed_in_handler(route_id: &str, member: &str) -> bool {
         "createJob" | "updateJob" => matches!(member, "time_ms" | "retry_wait_secs" | "retry_wait_ms" | "next" | "created"),
         "batch" => member == "ops",
         // a named role holds neither decrypt nor os nor other roles: the handler says so in `role.invalid`
-        "createRole" | "createDbRole" | "updateRole" | "updateDbRole" => matches!(member, "decrypt" | "os" | "roles"),
+        "createRole" | "createDbRole" | "updateRole" | "updateDbRole" => matches!(member, "decrypt" | "os" | "roles" | "promote"),
         // a file is never made with encrypted fields: the handler says so in `file.invalid` (an administrator names them once the file exists)
         "createFile" => member == "encrypted",
         _ => false,
@@ -140,6 +140,8 @@ pub(crate) fn check_body(route: &Route, req: &Request) -> ApiResult<()> {
     // a member that was renamed in V1 is refused naming its new name, whichever route it is sent to
     err::refuse_old_members(&body, &[("tier", "role"), ("tiers", "roles")])?;
     let Some(allowed) = allowed_members(route, &body) else { return Ok(()) };
+    // a preview takes no code (authz-b2 C4): `step_up` there is a member the route does not take, as anywhere it is not taken
+    let allowed: Vec<String> = if req.query_param("preview").as_deref() == Some("true") { allowed.into_iter().filter(|a| a != "step_up").collect() } else { allowed };
     if let Some((k, _)) = members.iter().find(|(k, _)| !allowed.iter().any(|a| a == k) && !renamed_in_handler(route.id, k)) {
         let takes = if allowed.is_empty() {
             "This route takes no members in its body".to_string()

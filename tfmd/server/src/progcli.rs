@@ -944,6 +944,8 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
                 output_bytes: a.opt("output-bytes").and_then(|v| v.parse().ok()),
                 created: now,
                 last_run: None,
+                made_by: None,
+                suspended: false,
             };
             match jobs::save_with_policy(&d, &job, Some(&pol), actor, "local") {
                 Ok(()) => {
@@ -960,7 +962,7 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
                 Some(j) => j,
                 None => {
                     let Some(user) = a.opt("user") else { return fail("job", &format!("there is no job {}: to run a deployed program once, give --user", id)) };
-                    Job { id: format!("run.{}", id), program: id.clone(), args: a.opts.get("arg").cloned().unwrap_or_default(), owner: user.to_string(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: now, next: None, last_run: None }
+                    Job { id: format!("run.{}", id), program: id.clone(), args: a.opts.get("arg").cloned().unwrap_or_default(), owner: user.to_string(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: now, next: None, last_run: None, made_by: None, suspended: false }
                 }
             };
             let mut user_locale = None;

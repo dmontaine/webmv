@@ -37,8 +37,10 @@ pub fn list_databases(ctx: &mut Ctx) -> ApiResult<Response> {
         let raw = ctx.api.sys.users_read_raw(&name);
         if let Some(p) = ctx.api.sys.principal(&id.user, &name, id.token.as_ref(), id.elevated()) {
             out.push(jx::obj(vec![("name", jx::s(&name)), ("role", jx::s(p.role_name())), ("users_read_raw", jx::b(raw))]));
-        } else if id.elevated() {
-            // Admin mode: the administration of every database, with no role of the person's own in it.
+        } else if id.elevated() && id.token.is_none() && (!id.user.admin_privileges.is_empty() || id.user.db_admin.contains(&name)) {
+            // Admin mode: the administration of every database, with no role of the person's own in it - for a person holding a system
+            // privilege.  A person with db_admin and no system privilege sees their set (and what their grants reach, above), not every
+            // database (authz-b2 R8).
             out.push(jx::obj(vec![("name", jx::s(&name)), ("role", Json::Null), ("users_read_raw", jx::b(raw))]));
         }
     }
@@ -133,6 +135,7 @@ pub fn configure_file(ctx: &mut Ctx) -> ApiResult<Response> {
     let b = ctx.json_body()?;
     // authz-b1 W4 amended: un-marking a file sensitive is a loosening: admin_grants_admin as well
     if b.boolean("sensitive") == Some(false) {
+        ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::SettingsAdmin), "")?;
         ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     }
     let _g = dbh.catalog_lock.lock().unwrap_or_else(|e| e.into_inner());

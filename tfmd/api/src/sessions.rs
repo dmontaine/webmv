@@ -114,7 +114,7 @@ impl ApiSession {
         }
         let e = self.elev.lock().unwrap_or_else(|e| e.into_inner());
         let e = e.as_ref()?;
-        (e.until > now && user.admin && user.admin_hash.as_deref() == Some(e.tag.as_str())).then_some(e.until)
+        (e.until > now && user.may_elevate() && user.admin_hash.as_deref() == Some(e.tag.as_str())).then_some(e.until)
     }
 
     pub fn set_elevation(&self, until: u64, tag: &str) {
@@ -242,6 +242,16 @@ impl Registry {
         };
         for k in victims {
             self.remove_key(&k);
+        }
+    }
+
+    /// Ends the admin mode of every session of a person (authz-b2 F1: a step-up lock reached); the sessions themselves go on.
+    pub fn end_elevation_of(&self, user: &str) {
+        let sessions: Vec<Arc<ApiSession>> = self.map.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|s| s.user == user).cloned().collect();
+        for s in sessions {
+            if s.take_elevation().is_some() {
+                self.ended_in_admin_mode.lock().unwrap_or_else(|e| e.into_inner()).push((s.user.clone(), s.client.clone()));
+            }
         }
     }
 

@@ -198,7 +198,7 @@ fn fall_back_a_time_that_happens_twice_runs_once() {
 }
 
 fn job(next: Option<u64>, sched: &str) -> Job {
-    Job { id: "j".into(), program: "p".into(), args: vec![], owner: "u".into(), schedule: Schedule::parse(sched).unwrap(), time_ms: None, output_bytes: None, created: 0, next, last_run: None }
+    Job { id: "j".into(), program: "p".into(), args: vec![], owner: "u".into(), schedule: Schedule::parse(sched).unwrap(), time_ms: None, output_bytes: None, created: 0, next, last_run: None, made_by: None, suspended: false }
 }
 
 const T0: u64 = 1_781_000_000_000; // a fixed "now"

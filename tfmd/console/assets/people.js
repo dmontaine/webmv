@@ -15,7 +15,7 @@ import { t } from './i18n.js';
 import { useTable } from './actionui.js';
 import { requireAdmin } from './admin.js';
 import { elevationNote, helpBubble, onRoute, runPlan, say, sayResult } from './adminui.js';
-import { ADMIN_PRIVILEGES, LADDER, RIGHTS, buildGrantBody, presetPrivileges, privilegePreset, privilegesPlan, createUserPlan, grantLines, grantPlan, grantShort, grantState, isLocked, ladderOf, presetBody, revokePlan, rightName, roleName, signInState, sortUsers, sourceLines, tokenPlan, userLine, userPlan } from './adminlib.js';
+import { ADMIN_PRIVILEGES, LADDER, RIGHTS, buildGrantBody, dbAdminPlan, presetPrivileges, privilegePreset, privilegesPlan, createUserPlan, grantLines, grantPlan, grantShort, grantState, isLocked, ladderOf, presetBody, revokePlan, rightName, roleName, signInState, sortUsers, sourceLines, tokenPlan, userLine, userPlan } from './adminlib.js';
 import { PEOPLE, PERSON } from './tables.js';
 
 // ---- the list of people ---------------------------------------------------------------------------------------
@@ -162,9 +162,12 @@ async function personBody(main, name) {
     // the ladder (authz-a): No access, Read only, Read and write, Developer, Custom (the matrix below); Database admin is greyed
     const rr = g ? await call('GET', `/system/users/${enc(name)}/rights?db=${enc(db)}`) : null;
     const where = rr && rr.ok ? sourceLines({ effective: rr.data.effective, sources: rr.data.sources, missing: rr.data.missing }) : [];
+    // authz-b2: the grant's ETag goes back as If-Match; Deployer and Database admin are steps of the ladder (the server decides who may give them)
+    const gres = g ? await call('GET', `/system/users/${enc(name)}/grants/${enc(db)}`) : null;
+    const gtag = gres && gres.ok ? gres.etag || null : null;
     const ladder = h('select', { id: 'grant-ladder', 'aria-label': t('ppl.ladder.label') },
       LADDER.map((o) => h('option', { value: o }, t(`ppl.ladder.${o}`))),
-      h('option', { value: 'admin', disabled: true }, t('ppl.ladder.admin')));
+      h('option', { value: 'admin' }, t('ppl.ladder.admin')));
     // the editor opens on Custom (the matrix below, exactly the grant as it is); the step the grant is now is said beside it
     ladder.value = 'custom';
     const now = t(`ppl.ladder.${ladderOf(g)}`);
@@ -172,10 +175,15 @@ async function personBody(main, name) {
     const keepOs = h('input', { type: 'checkbox', id: 'keep-os', checked: true, 'aria-label': t('ppl.ladder.keep_os') });
     const review = async () => {
       if (ladder.value === 'none') return act(revokePlan({ user: name, db, before: g }), t('ppl.access.taken', { name, db }));
+      if (ladder.value === 'admin') {
+        const cur = await call('GET', `/system/users/${enc(name)}/db-admin`);
+        if (!cur.ok) return say(status, problemText(cur), true);
+        return act(dbAdminPlan({ user: name, db, give: true, etag: cur.etag || null }), t('ppl.access.dbadmin_given', { name, db }));
+      }
       if (ladder.value !== 'custom') {
         const pbody = presetBody(ladder.value, g, { decrypt: keepDec.checked, os: keepOs.checked });
         const ppv = await call('PUT', `/system/users/${enc(name)}/grants/${enc(db)}?preview=true`, pbody);
-        return act(grantPlan({ user: name, db, before: g, body: pbody, preview: ppv && ppv.ok ? ppv.data : null }), t('ppl.editor.saved', { name, db }));
+        return act(grantPlan({ user: name, db, before: g, body: pbody, preview: ppv && ppv.ok ? ppv.data : null, etag: gtag }), t('ppl.editor.saved', { name, db }));
       }
       const narrowing = {};
       const decrypt = {};
@@ -186,10 +194,10 @@ async function personBody(main, name) {
       // A narrowing or a decrypt the form did not list (a file gone from the database) is kept as it was.
       for (const [f, rs] of Object.entries(state.narrowing)) if (!files.some((x) => x.name === f)) narrowing[f] = rs;
       for (const [f, v] of Object.entries(state.decrypt)) if (!files.some((x) => x.name === f)) decrypt[f] = v;
-      const body = buildGrantBody({ role: role.value, narrowing, decrypt, os: state.os, roles: (g && g.roles) || [] });
+      const body = buildGrantBody({ role: role.value, narrowing, decrypt, os: state.os, roles: (g && g.roles) || [], promote: !!(g && g.promote) });
       // the server's preview first: what the change gains and takes away is listed in the confirmation, Cancel the default
       const pv = await call('PUT', `/system/users/${enc(name)}/grants/${enc(db)}?preview=true`, body);
-      await act(grantPlan({ user: name, db, before: g, body, preview: pv && pv.ok ? pv.data : null }), t('ppl.editor.saved', { name, db }));
+      await act(grantPlan({ user: name, db, before: g, body, preview: pv && pv.ok ? pv.data : null, etag: gtag }), t('ppl.editor.saved', { name, db }));
     };
     mount(editor, h('form', { class: 'card', id: 'grant-form', onsubmit: (e) => { e.preventDefault(); review(); } },
       h('h2', {}, t('ppl.editor.title', { name, db })),
@@ -202,7 +210,8 @@ async function personBody(main, name) {
       fileSets.length ? fileSets : h('p', {}, t('ppl.editor.no_files', { db })),
       state.os ? h('p', { class: 'crumbs' }, t('ppl.editor.os')) : null,
       h('div', { class: 'toolbar' }, h('button', { type: 'submit', class: 'primary', id: 'grant-review' }, t('ppl.editor.review')), button(t('dialog.close'), () => mount(editor), { id: 'grant-close' }))));
-    editor.querySelector('select')?.focus();
+    // a late load never takes the focus from an open confirmation (DF-71): Cancel stays the default there
+    if (!document.querySelector('dialog[open]')) editor.querySelector('select')?.focus();
   }
 
   // ---- administration: the twelve admin privileges (what this person may do in admin mode)
@@ -229,7 +238,7 @@ async function personBody(main, name) {
       boxes,
       h('p', { class: 'crumbs' }, t('ppl.priv.credentials')),
       h('div', { class: 'toolbar' }, h('button', { type: 'submit', class: 'primary', id: 'privileges-review' }, t('ppl.priv.review')), button(t('dialog.close'), () => mount(privBox), { id: 'privileges-close' }))));
-    privBox.querySelector('input')?.focus();
+    if (!document.querySelector('dialog[open]')) privBox.querySelector('input')?.focus();
   }
 
   const tokenRows = tokens.map((k) => h('tr', { 'data-token': k.id },

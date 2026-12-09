@@ -6,7 +6,7 @@
 //! drift: a route that is not in this table does not exist, and one that is, is documented.
 
 use crate::err::{ApiError, ApiResult};
-use crate::{adminprivs, ai, apps, approvals, audience, backups, batch, bulk, changes, doorway, files, openapi, operations, ops, progs, queries, records, reports, rights, settings, signin, system, table, users, Ctx};
+use crate::{adminprivs, ai, apps, approvals, audience, backups, batch, bulk, changes, dbadmin, doorway, files, openapi, operations, ops, progs, queries, records, reports, rights, settings, signin, system, table, users, Ctx};
 use auth::{Level, Right};
 use http::Response;
 
@@ -1002,6 +1002,45 @@ pub static ROUTES: &[Route] = &[
         request: None,
         responses: &[(204, "Removed.", None), (404, "No such user.", Some("Problem"))],
         handler: users::remove_user,
+    },
+    Route {
+        id: "getDbAdmin",
+        method: "GET",
+        path: "/system/users/{name}/db-admin",
+        root: false,
+        access: Access::Admin,
+        summary: "The databases a person administers (db_admin), and whether they are ready to use it (an admin password set and a second factor enrolled), with the ETag the give and take need.",
+        query: &[],
+        headers: &[],
+        request: None,
+        responses: &[(200, "The person's db-admin state.", Some("DbAdmin")), (404, "No such user.", Some("Problem"))],
+        handler: dbadmin::get_db_admin,
+    },
+    Route {
+        id: "putDbAdmin",
+        method: "PUT",
+        path: "/system/users/{name}/db-admin/{db}",
+        root: false,
+        access: Access::Admin,
+        summary: "Give a person the administration of one database (db_admin): its people, its settings (tightening only) and its operations, never the server's. Needs admin_grants_admin, If-Match, confirm_name (the person's name) and step_up. Giving it again is a 200 that changes nothing.",
+        query: &[],
+        headers: &[("X-CSRF-Token", "The session's CSRF token."), ("If-Match", "The ETag of GET /system/users/{name}/db-admin (required).")],
+        request: Some("DbAdminRequest"),
+        responses: &[(200, "The person's db-admin state.", Some("DbAdmin")), (404, "No such user or database.", Some("Problem")), (412, "Stale If-Match.", Some("Problem")), (428, "If-Match is required.", Some("Problem"))],
+        handler: dbadmin::put_db_admin,
+    },
+    Route {
+        id: "deleteDbAdmin",
+        method: "DELETE",
+        path: "/system/users/{name}/db-admin/{db}",
+        root: false,
+        access: Access::Admin,
+        summary: "Take the administration of one database from a person. Needs admin_grants_admin and If-Match; a person who does not hold it is a 404.",
+        query: &[],
+        headers: &[("X-CSRF-Token", "The session's CSRF token."), ("If-Match", "The ETag of GET /system/users/{name}/db-admin (required).")],
+        request: None,
+        responses: &[(200, "The person's db-admin state.", Some("DbAdmin")), (404, "Not held.", Some("Problem")), (412, "Stale If-Match.", Some("Problem")), (428, "If-Match is required.", Some("Problem"))],
+        handler: dbadmin::delete_db_admin,
     },
     Route {
         id: "putGrant",

@@ -104,6 +104,15 @@ impl Operation {
         jx::obj(vec![("done", jx::n(self.handle.done.load(Ordering::SeqCst))), ("total", self.handle.total().map_or(Json::Null, jx::n))])
     }
 
+    /// The operation as ANOTHER person's administrator of the database sees it (authz-b2 C21): its state and counts, never a result or a
+    /// problem (they may hold record content).
+    fn to_json_status(&self) -> Json {
+        match self.to_json() {
+            Json::Obj(m) => Json::Obj(m.into_iter().filter(|(k, _)| k != "result" && k != "problem").collect()),
+            other => other,
+        }
+    }
+
     fn to_json(&self) -> Json {
         let at = |t: Option<u64>| t.map_or(Json::Null, |ms| jx::s(&timefmt::iso8601(ms)));
         let mut items = vec![
@@ -407,22 +416,38 @@ fn not_found() -> ApiError {
 
 /// The operation of this request's path that belongs to the caller.
 fn mine(ctx: &Ctx) -> ApiResult<Operation> {
-    let (id, db, who) = (ctx.param("id"), ctx.param("db"), &ctx.ident()?.user.name);
-    ctx.api.operations.get(id).filter(|o| o.owner == *who && o.db == db).ok_or_else(not_found)
+    visible(ctx).map(|(o, _)| o)
 }
 
-/// `GET /dbs/{db}/operations/{id}`.
+/// The operation of this request's path the caller may see: their own, or - for the administrator of the database - any person's in it
+/// (authz-b2 B2-5, C21).  The flag says whether it is the caller's own.
+fn visible(ctx: &Ctx) -> ApiResult<(Operation, bool)> {
+    let (id, db) = (ctx.param("id"), ctx.param("db"));
+    let who = &ctx.ident()?.user.name;
+    let op = ctx.api.operations.get(id).filter(|o| o.db == db).ok_or_else(not_found)?;
+    if op.owner == *who {
+        Ok((op, true))
+    } else if ctx.ident()?.db_admin_of(db) {
+        Ok((op, false))
+    } else {
+        Err(not_found())
+    }
+}
+
+/// `GET /dbs/{db}/operations/{id}`.  Another person's operation, to the administrator of the database, shows its status and counts only.
 pub fn get_operation(ctx: &mut Ctx) -> ApiResult<Response> {
-    let op = mine(ctx)?;
-    Ok(Response::new(200).json(op.to_json().to_text()))
+    let (op, own) = visible(ctx)?;
+    Ok(Response::new(200).json(if own { op.to_json() } else { op.to_json_status() }.to_text()))
 }
 
 /// `GET /dbs/{db}/operations`: the caller's operations in this database, newest first, as every list.
 pub fn list_operations(ctx: &mut Ctx) -> ApiResult<Response> {
     let (db, who) = (ctx.param("db").to_string(), ctx.ident()?.user.name.clone());
-    let mut all: Vec<Operation> = ctx.api.operations.with(|m| m.values().filter(|o| o.owner == who && o.db == db).cloned().collect());
+    // the administrator of the database lists every person's operations in it (another's: status and counts only)
+    let all_of_db = ctx.ident()?.db_admin_of(&db);
+    let mut all: Vec<Operation> = ctx.api.operations.with(|m| m.values().filter(|o| (o.owner == who || all_of_db) && o.db == db).cloned().collect());
     all.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then(b.id.cmp(&a.id)));
-    paging::respond_list(ctx, all.iter().map(|o| o.to_json()).collect())
+    paging::respond_list(ctx, all.iter().map(|o| if o.owner == who { o.to_json() } else { o.to_json_status() }).collect())
 }
 
 /// `POST /dbs/{db}/operations/{id}/cancel`: a queued or running operation is cancelled and its work is stopped at its next safe point; a

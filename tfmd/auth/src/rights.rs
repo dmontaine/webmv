@@ -163,7 +163,7 @@ impl Role {
         let Json::Obj(members) = b else { return Err(bad("A role is an object: {name, title, level, files}.".into())) };
         for (k, _) in members {
             if !["name", "title", "level", "files", "default_files", "default_programs"].contains(&k.as_str()) {
-                return Err(bad(format!("A role has no member \"{}\". A role holds a name, a title, a level and the rights on files; never decrypt, os or other roles.", k)).with("member", jx::s(k)));
+                return Err(bad(format!("A role has no member \"{}\". A role holds a name, a title, a level and the rights on files; never decrypt, os, promote or other roles.", k)).with("member", jx::s(k)));
             }
         }
         for k in ["default_files", "default_programs"] {
@@ -281,6 +281,8 @@ pub struct Effective {
     pub missing_roles: Vec<String>,
     pub decrypt: BTreeMap<String, Vec<u32>>,
     pub os: bool,
+    /// The deployer's right (authz-b2 B2-15): promote a deployment of this database in a session.
+    pub promote: bool,
 }
 
 /// A change of one role's definition, laid over the stored ones (`None`: the role is gone).
@@ -368,7 +370,7 @@ pub fn effective_by(g: &Grant, lookup: &dyn Fn(&str) -> Option<Role>) -> Effecti
             _ => missing_roles.push(name.clone()),
         }
     }
-    Effective { level, parts, missing_roles, decrypt: g.decrypt.clone(), os: g.os }
+    Effective { level, parts, missing_roles, decrypt: g.decrypt.clone(), os: g.os, promote: g.promote }
 }
 
 /// One thing gained or lost.
@@ -442,6 +444,11 @@ pub fn diff_named(before: Option<&Effective>, after: Option<&Effective>, is_prog
     match (before.is_some_and(|e| e.os), after.is_some_and(|e| e.os)) {
         (false, true) => gained.push(Item { kind: "os", name: "os".into(), rights: vec![] }),
         (true, false) => lost.push(Item { kind: "os", name: "os".into(), rights: vec![] }),
+        _ => {}
+    }
+    match (before.is_some_and(|e| e.promote), after.is_some_and(|e| e.promote)) {
+        (false, true) => gained.push(Item { kind: "promote", name: "promote".into(), rights: vec![] }),
+        (true, false) => lost.push(Item { kind: "promote", name: "promote".into(), rights: vec![] }),
         _ => {}
     }
     let (lb, la) = (before.map(|e| e.level), after.map(|e| e.level));
@@ -534,6 +541,7 @@ impl Diff {
             .map(|i| match i.kind {
                 "level" => format!("the level {}", i.name),
                 "os" => "the os grant".to_string(),
+                "promote" => "the right to promote a deployment".to_string(),
                 "decrypt" => format!("reading {} in clear", i.name),
                 k => format!("{} {} ({})", k, if i.name == "*" { "every other" } else { &i.name }, i.rights.join(", ")),
             })
@@ -785,9 +793,10 @@ impl System {
 pub fn check_defaults(g: &Grant) -> Result<(), Refusal> {
     let (df, dp) = g.defaults();
     let read = Rights::of(&[Right::Read]);
-    let wide = |m: &str| Refusal::new(422, "rights.wide", format!("{} Rights on files made later beside named files come with authz-b.", m));
-    if df != Rights::NONE && !g.files.is_empty() {
-        return Err(wide("A grant that names files has no rights on the files it does not name."));
+    let wide = |m: &str| Refusal::new(422, "rights.wide", m.to_string());
+    // (authz-b2 B2-7 d: files made later beside named files are allowed for a grant, with admin_grants_admin and the step-up)
+    if g.promote && g.own_level() != Level::Developer {
+        return Err(Refusal::new(422, "rights.invalid", "The promote right belongs to a developer: a user-level grant cannot carry it."));
     }
     if df != Rights::NONE && df != Rights::ALL && df != read {
         return Err(wide("The rights on every other file are none, read only, or every right."));

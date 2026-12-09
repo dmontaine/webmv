@@ -318,10 +318,10 @@ fn a_user_opens_an_app_lists_edits_saves_and_meets_a_conflict() {
     b.wait_sel("#confirm-cancel");
     assert_eq!(b.eval_str("document.activeElement.id"), "confirm-cancel");
     b.click("#confirm-cancel");
-    b.wait_for("!document.querySelector('dialog[open]')", "cancelled");
+    b.wait_for("!document.querySelector('dialog[open]') && !document.getElementById('confirm')", "cancelled and gone");
     assert_eq!(dev.get(&format!("{}/files/ORDERS/records/O9", DB)).status, 200);
     b.click("#delete");
-    b.wait_sel("#confirm-ok");
+    b.wait_sel("dialog[open] #confirm-ok");
     b.click("#confirm-ok");
     b.wait_for("location.hash.endsWith('/f/orders')", "the list after delete");
     // The page the delete went back to loads on its own: wait until it is drawn (three records now) before leaving it,
@@ -875,10 +875,10 @@ fn an_agents_request_shows_up_live_on_the_approvals_page_and_is_approved_rejecte
     let shown = b.text("#confirm");
     assert!(shown.contains("batch-two") && shown.contains("batch-three"), "each is still shown: {}", shown);
     b.click("#confirm-cancel");
-    b.wait_for("!document.querySelector('dialog[open]')", "the box closed");
+    b.wait_for("!document.querySelector('dialog[open]') && !document.getElementById('confirm')", "the box closed and gone");
     assert_eq!((raw_status(&dev, "O2"), raw_status(&dev, "O3")), ("\"open\"".to_string(), "\"closed\"".to_string()), "Cancel approved nothing");
     b.click("#approve-selected");
-    b.wait_sel("#confirm-ok");
+    b.wait_sel("dialog[open] #confirm-ok");
     b.click("#confirm-ok");
     b.wait_for("document.querySelectorAll('#approvals-waiting .approval').length === 0", "the batch decided");
     until("both records changed", || raw_status(&dev, "O2") == "\"batch-two\"" && raw_status(&dev, "O3") == "\"batch-three\"");
@@ -958,15 +958,16 @@ fn open_person(b: &mut Browser, name: &str) {
 
 /// A confirmation box is open: its text, with Cancel the focused default.
 fn confirm_box(b: &mut Browser) -> String {
-    b.wait_sel("#confirm-ok");
+    // an OPEN box: a closed one stays in the page until its `close` event removes it (DF-71)
+    b.wait_sel("dialog[open] #confirm-ok");
     assert_eq!(b.eval_str("document.activeElement.id"), "confirm-cancel", "Cancel is the default");
     b.text("#confirm")
 }
 
-/// Cancels the open box and waits for it to go.
+/// Cancels the open box and waits for it to go (out of the page, not only closed).
 fn cancel_box(b: &mut Browser) {
     b.click("#confirm-cancel");
-    b.wait_for("!document.querySelector('dialog[open]')", "the box closed");
+    b.wait_for("!document.querySelector('dialog[open]') && !document.getElementById('confirm')", "the box closed and gone");
 }
 
 /// Confirms the open box (typing `typed` first when it asks for a name) and waits for it to go.
@@ -976,7 +977,7 @@ fn confirm_ok(b: &mut Browser, typed: Option<&str>) {
         b.set("#confirm-typed", t);
     }
     b.click("#confirm-ok");
-    b.wait_for("!document.querySelector('dialog[open]')", "the box closed");
+    b.wait_for("!document.querySelector('dialog[open]') && !document.getElementById('confirm')", "the box closed and gone");
 }
 
 const PHONE_CHECKS: &str = r#"(() => {
@@ -1044,6 +1045,9 @@ fn an_admin_gives_narrows_and_revokes_access_then_ends_a_session_frees_a_lock_re
     assert!(env.sys().user("nobody").unwrap().unwrap().grants.get("main").is_none(), "Cancel changed nothing");
     b.click("#grant-review");
     confirm_box(&mut b);
+    // authz-b2: reading an encrypted field in clear is a wide give: the box asks for a fresh authenticator code, and waits for it
+    assert!(b.eval_str("document.getElementById('confirm-ok').disabled") == "true", "the confirming button waits for the code");
+    b.set("#confirm-stepup", &code_at("admin2", 1));
     confirm_ok(&mut b, None);
     until("the grant saved", || env.sys().user("nobody").unwrap().unwrap().grants.contains_key("main"));
     b.wait_for("document.querySelector('#person-status')?.textContent.includes('was saved')", "the page says so");

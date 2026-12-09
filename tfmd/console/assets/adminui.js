@@ -33,9 +33,11 @@ export function clock(s) {
  * else the API's answer.
  */
 export async function runPlan(p) {
-  const ok = await confirmBox({ title: p.title, lines: p.lines, expert: p.expert, confirmLabel: p.confirmLabel, typed: p.typed });
+  const ok = await confirmBox({ title: p.title, lines: p.lines, expert: p.expert, confirmLabel: p.confirmLabel, typed: p.typed, stepUp: !!p.stepUp });
   if (!ok) return null;
-  return call(p.method, p.path, p.body === null ? undefined : p.body, p.headers || undefined);
+  // a wide give carries the person's fresh second-factor code (authz-b2 F7)
+  const body = p.body === null ? undefined : (ok && ok.code ? { ...p.body, step_up: { code: ok.code } } : p.body);
+  return call(p.method, p.path, body, p.headers || undefined);
 }
 
 /** Says something in a status area, as text, and aloud: an error is red, an answer green. */

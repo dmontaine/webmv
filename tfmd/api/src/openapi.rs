@@ -243,7 +243,7 @@ const SPECS: &[(&str, &str)] = &[
     ("Ready", "{status:(ready|not_ready)}"),
     ("ApiRoot", "{name:string, version:string, api:string, links:map<string>}"),
     ("Version", "{name:string, version:string, api:string}"),
-    ("Whoami", "{user:string, kind:(token|session), db:string|null, role:(admin|developer|user)|null, scopes:[(read|create|update|delete|run|deploy)], rights:[(read|create|update|delete|run)], expires_at:date-time|null, gates:WhoamiGates, quotas:WhoamiQuotas, audience?:(api|mcp), client_id?:string, authorization?:string}"),
+    ("Whoami", "{user:string, kind:(token|session), db:string|null, role:(admin|developer|user)|null, scopes:[(read|create|update|delete|run|deploy)], rights:[(read|create|update|delete|run)], expires_at:date-time|null, gates:WhoamiGates, quotas:WhoamiQuotas, db_admin:[string], audience?:(api|mcp), client_id?:string, authorization?:string}"),
     ("WhoamiGates", "{api:boolean, api_enabled:boolean, ai:boolean, ai_enabled:boolean}"),
     ("WhoamiQuotas", "{requests_per_minute:integer, page_size_max:integer, batch_items_max:integer, record_bytes_max:integer}"),
     ("JsonRpcRequest", "{jsonrpc:(2.0), id?:string|integer, method:string, params?:object}"),
@@ -259,7 +259,7 @@ const SPECS: &[(&str, &str)] = &[
     ("AdminPassword", "{password:string, admin_password:string}"),
     (
         "Session",
-        "{state:(active|password_change|mfa_required|mfa_enrol|admin_password), user:string, role:(admin|none), admin_password_set?:boolean, elevated:boolean, expires_at?:date-time|null, csrf:string, language?:string|null, locale?:string|null, secret?:string, uri?:string, notices?:[SessionNotice]}",
+        "{state:(active|password_change|mfa_required|mfa_enrol|admin_password), user:string, role:(admin|none), db_admin:[string], admin_password_set?:boolean, elevated:boolean, expires_at?:date-time|null, csrf:string, language?:string|null, locale?:string|null, secret?:string, uri?:string, notices?:[SessionNotice]}",
     ),
     ("SessionNotice", "{code:string, text:string, at:date-time, client:string, authorization:string}"),
     ("Database", "{name:string, role:(developer|user)|null, users_read_raw:boolean}"),
@@ -324,10 +324,10 @@ const SPECS: &[(&str, &str)] = &[
     ("OauthRevoked", "{revoked:integer}"),
     (
         "Grant",
-        "{role:(developer|user), files?:map<[(read|create|update|delete|run)]>, decrypt?:map<[string]>, os?:boolean, default_files?:[(read|create|update|delete|run)], default_programs?:[(read|create|update|delete|run)], roles?:[string], allow_lost?:boolean}",
+        "{role:(developer|user), files?:map<[(read|create|update|delete|run)]>, decrypt?:map<[string]>, os?:boolean, default_files?:[(read|create|update|delete|run)], default_programs?:[(read|create|update|delete|run)], roles?:[string], allow_lost?:boolean, promote?:boolean, step_up?:object}",
     ),
     ("RightsEffective", "{level:(developer|user), files:map<[string]>, every_other_file:[string], programs:map<[string]>, every_other_program:[string]}"),
-    ("RightsItem", "{kind:(file|program|level|decrypt|os), name:string, rights:[string]}"),
+    ("RightsItem", "{kind:(file|program|level|decrypt|os|promote), name:string, rights:[string]}"),
     ("RightsOverride", "{file:string, role:string}"),
     ("RightsLevel", "{before:string|null, after:string|null, words:string}"),
     (
@@ -340,12 +340,12 @@ const SPECS: &[(&str, &str)] = &[
     ),
     ("Role", "{name:string, title:string, level:(developer|user), preset:boolean, default_files:[string], default_programs:[string], files:map<[string]>, scope:string, etag?:string}"),
     ("Roles", "{items:[Role], next:string|null}"),
-    ("RoleRequest", "{name?:string, title?:string, level:(developer|user), files?:map<[(read|create|update|delete|run)]>, default_files?:[string], default_programs?:[string], confirm_name?:string}"),
+    ("RoleRequest", "{name?:string, title?:string, level:(developer|user), files?:map<[(read|create|update|delete|run)]>, default_files?:[string], default_programs?:[string], confirm_name?:string, step_up?:object}"),
     ("RoleReached", "{person:string, db:string, gained:[RightsItem], lost:[RightsItem]}"),
     ("RoleRemoved", "{removed:boolean, role:Role, reached:[RoleReached]}"),
     ("RolePreview","{role:Role, reached:[RoleReached], widens:boolean, in_use:boolean, needs_confirm_name:boolean}"),
-    ("SayRequest", "{say:string, apply?:boolean, digest?:string}"),
-    ("AdminPrivilegesRequest", "{privileges:[(users_admin|grants_admin|admin_grants_admin|settings_admin|keys_admin|audit_read|backup_make|backup_restore|db_create_drop|trust_admin|breakglass|agents_admin)]}"),
+    ("SayRequest", "{say:string, apply?:boolean, digest?:string, step_up?:object}"),
+    ("AdminPrivilegesRequest", "{step_up?:object, privileges:[(users_admin|grants_admin|admin_grants_admin|settings_admin|keys_admin|audit_read|backup_make|backup_restore|db_create_drop|trust_admin|breakglass|agents_admin)]}"),
     ("SayShownRequest", "{method:(PUT|DELETE), path:string, body:Grant|null}"),
     (
         "SayAnswer",
@@ -356,8 +356,10 @@ const SPECS: &[(&str, &str)] = &[
         "{name:string, display:string, state:string, role:(admin|none), totp_enrolled:boolean, admin_password_set:boolean, created_at:date-time, last_signin_at:date-time|null, ai:boolean, api:boolean, kind:(person|service), owner:string|null, unlocks_at:date-time|null, language?:string|null, locale?:string|null, grants:map<Grant>}",
     ),
     ("Users", "{items:[User], next:string|null}"),
-    ("NewUser", "{name:string, display?:string, password?:string, must_change?:boolean, role?:(admin|none), admin?:boolean, service?:boolean, owner?:string}"),
-    ("UserPatch", "{locked?:boolean, ai?:boolean, api?:boolean, owner?:string, password?:string, reset_password?:boolean, role?:(admin|none), reset_admin_password?:boolean, reset_totp?:boolean}"),
+    ("NewUser", "{name:string, display?:string, password?:string, must_change?:boolean, role?:(admin|none), admin?:boolean, service?:boolean, owner?:string, step_up?:object}"),
+    ("DbAdminRequest", "{confirm_name?:string, step_up?:object}"),
+    ("DbAdmin", "{user:string, databases:[string], ready:boolean}"),
+    ("UserPatch", "{locked?:boolean, ai?:boolean, api?:boolean, owner?:string, password?:string, reset_password?:boolean, role?:(admin|none), reset_admin_password?:boolean, reset_totp?:boolean, step_up?:object}"),
     ("UserCreated", "{user:User, one_time_password?:string, note?:string}"),
     ("BreakGlass", "{file:string, field:string, reason:string, minutes?:integer}"),
     ("BreakGlassGranted", "{expires_at:date-time}"),
@@ -1163,6 +1165,13 @@ pub fn document() -> Json {
         // authz-b1 B7, C2: each admin door names the admin privilege it asks, from the door map (the one source)
         if matches!(route.access, Access::Admin | Access::AdminDb | Access::Promote | Access::DevOrAdmin) || !crate::doormap::also(route.id).is_empty() {
             op.push(("x-webmv-admin-privilege", crate::doormap::mark(route.id)));
+        }
+        // authz-b2 C2: the administrator of the route's database passes it; the act can give a wide right (a step-up code)
+        if crate::doormap::db_admin_ok(route.id) {
+            op.push(("x-webmv-db-admin", jx::b(true)));
+        }
+        if crate::doormap::wide(route.id) {
+            op.push(("x-webmv-wide", jx::b(true)));
         }
         if let Some(rq) = route.request {
             op.push(("requestBody", jx::obj(vec![("required", jx::b(true)), ("content", content(rq, &all_schemas))])));

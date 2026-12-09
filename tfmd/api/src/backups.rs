@@ -166,6 +166,10 @@ pub fn restore_create(ctx: &mut Ctx) -> ApiResult<Response> {
         ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::DbCreateDrop), "")?;
     }
     let sys = ctx.api.sys.clone();
+    // authz-b2 F2, B2-9: a database made now inherits no administrator from an earlier database of the same name
+    if let Some(n) = &as_name {
+        sys.clear_db_admin_name(n, &actor, &client).map_err(ApiError::internal)?;
+    }
     let r = RestoreRequest { db: &db, target, as_name: as_name.as_deref(), from: None };
     let answer = sys.restore_prepare(&r, &actor, &client).map_err(|e| restore_problem(&db, e))?;
     Ok(Response::new(201).json(answer.to_text()))

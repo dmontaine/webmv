@@ -406,7 +406,7 @@ pub(crate) fn sign_person_in(api: &Api, req: &Request, form: &[(String, String)]
         Err(AuthError::Internal(e)) => return Err(Err(error_page(500, &e))),
     };
     // what the studio would still ask for before it lets the person in is finished there, not here
-    let owes = user.state == State::MustChange || (user.totp.is_none() && user.mfa_required()) || (user.admin && user.admin_hash.is_none());
+    let owes = user.state == State::MustChange || (user.totp.is_none() && user.mfa_required()) || (user.may_elevate() && user.admin_hash.is_none());
     if owes {
         return wrong("This account must finish its setup (a new password, a second factor) in the studio first. Sign in there, then come back.");
     }

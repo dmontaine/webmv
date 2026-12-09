@@ -223,8 +223,9 @@ fn an_admin_in_admin_mode_manages_every_users_grants_and_nobody_else_does() {
     // Grants in any database: the two per-database roles only.
     // (a field to decrypt is named: the file has to be described first)
     make_described(&env.token_client("dev1", Level::Developer), "f", &[("A", "text"), ("B", "text")]);
-    let body = "{\"role\":\"developer\",\"files\":{\"f\":[\"read\"]},\"decrypt\":{\"f\":[\"B\"]}}";
-    let r = a.put("/api/v1/system/users/nobody/grants/main", &[], body);
+    // (authz-b2 F7: reading an encrypted field in clear is a wide give: it spends the administrator's next second-factor code)
+    let body = format!("{{\"role\":\"developer\",\"files\":{{\"f\":[\"read\"]}},\"decrypt\":{{\"f\":[\"B\"]}},\"step_up\":{{\"code\":\"{}\"}}}}", code_at("admin2", 1));
+    let r = a.put("/api/v1/system/users/nobody/grants/main", &[], &body);
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(r.json().get("decrypt").unwrap().to_text(), r#"{"f":["B"]}"#, "the grant is shown with names");
     let g = env.sys().user("nobody").unwrap().unwrap().grants["main"].clone();
@@ -235,7 +236,7 @@ fn an_admin_in_admin_mode_manages_every_users_grants_and_nobody_else_does() {
     assert_eq!((r.json().str("file"), r.json().str("field")), (Some("f"), Some("NOSUCH")));
     let r = a.put("/api/v1/system/users/nobody/grants/main", &[], "{\"role\":\"developer\",\"decrypt\":{\"f\":[2]}}");
     assert_eq!((r.status, r.code()), (422, "grant.invalid".to_string()), "a position is not a name: {}", r.text());
-    assert_eq!(a.put("/api/v1/system/users/nobody/grants/main", &[], body).status, 200);
+    assert_eq!(a.put("/api/v1/system/users/nobody/grants/main", &[], &body).status, 200);
     assert_eq!(a.put("/api/v1/system/users/nobody/grants/other", &[], "{\"role\":\"user\"}").status, 200);
     assert_eq!(a.put("/api/v1/system/users/nobody/grants/nodb", &[], "{\"role\":\"user\"}").status, 404);
     for old in ["reader", "owner", "admin", "god"] {

@@ -1404,6 +1404,14 @@ pub fn run_db(raw: &[Vec<u8>]) -> i32 {
     match db::Database::create_at(&dir.join(name), &key, master_generation_in_use(&dir, &key)) {
         Ok(d) => {
             oslayer::outln!("created database {}", name);
+            // authz-b2 F2: a database made now inherits no administrator from an earlier one of the same name
+            if System::exists(&a.data_dir()) {
+                if let Ok((sys, _)) = open_system(&a, false) {
+                    if let Err(e) = sys.clear_db_admin_name(name, &actor(), "local") {
+                        oslayer::errln!("wmv db: could not clear the name {} from the db_admin lists: {}", name, e);
+                    }
+                }
+            }
             first_backup(&a, &d);
             0
         }
@@ -1649,6 +1657,8 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
             }
             g.decrypt = dec;
             g.os = a.flag("os");
+            // authz-b2 B2-15: the deployer's right (a developer's grant only; refused on a user-level grant by check_defaults)
+            g.promote = a.flag("promote");
             // the roles held, and the rights on every other file and program (RIGHTS is a comma list, or `none`); a grant rebuilt from its flags
             // carries what the flags say, today's rule applied to them where they say nothing (authz-a X1), and always both defaults (Y2)
             g.set_roles(a.opts.get("role").cloned().unwrap_or_default());
@@ -1679,6 +1689,28 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
             sys.set_grant(name, db_name, Some(g), &actor())?;
             oslayer::outln!("{} is {} of {}{}", name, role, db_name, if a.flag("os") { " with the os grant (programs an administrator trusted may reach the operating system, in their trusted paths)" } else { "" });
         }
+        // authz-b2 B2-2: `wmv user db-admin NAME --db DB --give | --take` (local administration: no step-up, no typed name; audited)
+        "db-admin" => {
+            let db_name = a.opt("db").ok_or_else(|| uerr("name the database with --db DB"))?;
+            let give = match (a.flag("give"), a.flag("take")) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => return Err(uerr("say --give or --take (one of them)")),
+            };
+            let (sys, _) = open_system_with(a, false, true)?;
+            if !db::Paths::of(&a.data_dir().join(db_name)).data.exists() {
+                return Err(format!("there is no database {} in {}", db_name, a.data_dir().display()));
+            }
+            if !give && !sys.user(name)?.is_some_and(|u| u.db_admin.contains(db_name)) {
+                return Err(format!("{} does not administer {}", name, db_name));
+            }
+            let changed = sys.set_db_admin(name, db_name, give, &actor(), "local")?;
+            oslayer::outln!("{}", match (give, changed) {
+                (true, true) => format!("{} administers {} now", name, db_name),
+                (true, false) => format!("{} administered {} already", name, db_name),
+                (false, _) => format!("{} does not administer {} any more", name, db_name),
+            });
+        }
         "revoke" => {
             let (sys, _) = open_system_with(a, false, true)?;
             let db_name = a.opt("db").ok_or_else(|| uerr("name the database with --db DB"))?;
@@ -1699,6 +1731,7 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
                             ("state", auth::jx::s(u.state.name())),
                             ("admin", text::json::Json::Bool(u.admin)),
                             ("admin_privileges", auth::jx::arr_s(u.admin_privileges.names())),
+                            ("db_admin", auth::jx::arr_s(u.db_admin.iter().map(|s| s.as_str()))),
                             ("totp", text::json::Json::Bool(u.totp.is_some())),
                             ("grants", text::json::Json::Arr(grants)),
                             ("kind", auth::jx::s(u.kind())),
@@ -1744,10 +1777,10 @@ pub fn run_user(raw: &[Vec<u8>]) -> i32 {
     let a = match Args::parse(
         raw,
         &["data-dir", "key-file", "display", "password-file", "file", "decrypt", "owner", "db", "format", "role", "default-files", "default-programs", "privileges"],
-        &["admin", "service", "generate-password", "password-stdin", "must-change", "os", "allow-lost", "all", "none"],
+        &["admin", "service", "generate-password", "password-stdin", "must-change", "os", "allow-lost", "all", "none", "promote", "give", "take"],
     ) {
         Ok(a) => a,
-        Err(m) => return usage("user", &format!("{}\n{}", m, USER_USAGE)),
+        Err(m) => return usage("user",&format!("{}\n{}", m, USER_USAGE)),
     };
     match run_user_inner(&a) {
         Ok(()) => 0,

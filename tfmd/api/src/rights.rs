@@ -104,14 +104,55 @@ fn grant_narrows(d: &Diff) -> ApiError {
 /// authz-b1 W3: a grant change that GAINS `decrypt` or `os` for anyone, or widens the EDITOR's own rights, needs `admin_grants_admin` too
 /// (403, reason `privilege`).  True when the change widens the editor's own rights (allowed for a holder of the privilege; audited and
 /// told to every other usable holder by `note_self_widened`).
-fn grant_privilege_gate(ctx: &Ctx, user: &str, d: &Diff) -> ApiResult<bool> {
+fn grant_privilege_gate(ctx: &Ctx, target: &auth::User, db: &str, before: Option<&Grant>, g: &Grant, d: &Diff) -> ApiResult<(bool, bool)> {
     let id = ctx.ident()?;
-    let gains_secret = d.gained.iter().any(|i| i.kind == "decrypt" || i.kind == "os");
+    let user = target.name.as_str();
     let widens_editor = user == id.user.name && !d.gained.is_empty();
-    if gains_secret || widens_editor {
+    let wide = wide_gain(before, g, d);
+    // the administrator of this database only (authz-b2 B2-5, R5): not themself when it WIDENS them, not a peer
+    if !id.holds(auth::AdminNeed::One(auth::AdminPrivilege::GrantsAdmin)) {
+        if widens_editor {
+            return Err(ApiError::new(403, "rights.self", "You hold this grant, and this edit gives it more. Someone else widens your rights.").with("role", jx::s("grant")));
+        }
+        if user != id.user.name && (target.admin || target.db_admin.contains(db)) {
+            return Err(ApiError::from(auth::authz::Denied::privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin))));
+        }
+    }
+    if wide || widens_editor {
         id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     }
-    Ok(widens_editor)
+    // B2-13: while rights.second_person is `required`, nobody widens their own rights (a holder of admin_grants_admin included)
+    if widens_editor && ctx.api.sys.second_person_required() {
+        return Err(ApiError::new(403, "rights.self", "The setting rights.second_person is required: another person widens your rights.").with("role", jx::s("grant")));
+    }
+    // F3: the puppet rule - a person widening the one who made them or gave them access, within 24 hours
+    if !d.gained.is_empty() || wide {
+        crate::stepup::puppet(ctx, user)?;
+    }
+    Ok((widens_editor, wide))
+}
+
+/// R6, C18: the change gives a WIDE right by the person's effective reach - decrypt, `os`, `promote`, files made later beside named files,
+/// or read on a file whose fields their `decrypt` names (reach by grants and roles; a full administrator's admin arm is not reach).
+pub(crate) fn wide_gain(before: Option<&Grant>, g: &Grant, d: &Diff) -> bool {
+    if d.gained.iter().any(|i| i.kind == "decrypt" || i.kind == "os" || i.kind == "promote") {
+        return true;
+    }
+    let before_df = before.map(|b| b.defaults().0).unwrap_or(Rights::NONE);
+    if !g.files.is_empty() && g.defaults().0 .0 & !before_df.0 != 0 {
+        return true;
+    }
+    d.gained.iter().any(|i| i.kind == "file" && i.rights.contains(&"read") && if i.name == "*" { !g.decrypt.is_empty() } else { g.decrypt.contains_key(&i.name) })
+}
+
+/// R6, C18 for a role edit, judged per holder: some holder's EFFECTIVE decrypt reach grows when the edit gives read on a file whose fields
+/// that holder's own grant names (by their grants and roles; an administrator's admin arm is not reach).
+fn role_edit_is_wide(ctx: &Ctx, reached: &[rights::Reached]) -> bool {
+    reached.iter().any(|r| {
+        let Ok(Some(u)) = ctx.api.sys.user(&r.person) else { return false };
+        let Some(g) = u.grants.get(&r.db) else { return false };
+        r.diff.gained.iter().any(|i| i.kind == "file" && i.rights.contains(&"read") && if i.name == "*" { !g.decrypt.is_empty() } else { g.decrypt.contains_key(&i.name) })
+    })
 }
 
 /// W3 amended: a self-widening by a holder of `admin_grants_admin` is audited with `params.self: true`, and every OTHER usable holder
@@ -138,6 +179,7 @@ pub fn put_grant(ctx: &mut Ctx) -> ApiResult<Response> {
     let b = ctx.json_body()?;
     // C45 3: the shape is judged by KEY PRESENCE; a body with only today's members replaces as today
     let old_shape = ["default_files", "default_programs", "roles", "allow_lost"].iter().all(|k| b.get(k).is_none());
+    let (b, step) = crate::stepup::take(b);
     let allow_lost = match b.get("allow_lost") {
         None => false,
         Some(Json::Bool(x)) => *x,
@@ -155,7 +197,7 @@ pub fn put_grant(ctx: &mut Ctx) -> ApiResult<Response> {
     check_if_match(ctx, &rights::grant_etag(before))?;
     let names = Names::of(ctx.api, &db);
     let (preview, d) = grant_preview(ctx.api, &name, &db, before, Some(&g), &names);
-    let self_widened = grant_privilege_gate(ctx, &name, &d)?;
+    let (self_widened, wide) = grant_privilege_gate(ctx, &u, &db, before, &g, &d)?;
     if preview_wanted(ctx)? {
         return Ok(Response::new(200).json(preview.to_text()));
     }
@@ -164,7 +206,14 @@ pub fn put_grant(ctx: &mut Ctx) -> ApiResult<Response> {
     if !d.nothing_lost() && !allow_lost && !old_contract {
         return Err(would_lose(&d));
     }
+    // a wide give needs a fresh code, checked last: a refused change spends none (F8); a step-up supplied where none is needed is ignored (C17)
+    if wide {
+        crate::stepup::require(ctx, &step)?;
+    }
     ctx.api.sys.set_grant_marked(&name, &db, Some(g.clone()), &actor, &|n| names.is_program(n), None, self_widened).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
+    if wide {
+        crate::stepup::notify_wide(ctx, &name, &format!("a wide right in {}", db));
+    }
     if self_widened {
         note_self_widened(ctx, "a grant");
     }
@@ -196,6 +245,14 @@ pub fn delete_grant(ctx: &mut Ctx) -> ApiResult<Response> {
     let actor = actor_of(ctx.ident()?);
     let (name, db) = (ctx.param("name").to_string(), ctx.param("db").to_string());
     let u = existing(ctx, &name)?;
+    // R2 a: If-Match stays optional (a stale one is 412)
+    check_if_match(ctx, &rights::grant_etag(u.grants.get(&db)))?;
+    {
+        let id = ctx.ident()?;
+        if !id.holds(auth::AdminNeed::One(auth::AdminPrivilege::GrantsAdmin)) && u.name != id.user.name && (!u.admin_privileges.is_empty() || u.db_admin.contains(&db)) {
+            return Err(ApiError::from(auth::authz::Denied::privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin))));
+        }
+    }
     let names = Names::of(ctx.api, &db);
     if preview_wanted(ctx)? {
         let (preview, _) = grant_preview(ctx.api, &name, &db, u.grants.get(&db), None, &names);
@@ -265,7 +322,8 @@ fn check_names(api: &Api, role: &Role) -> ApiResult<()> {
 pub fn create_role(ctx: &mut Ctx) -> ApiResult<Response> {
     let actor = actor_of(ctx.ident()?);
     let scope = scope_of(ctx);
-    let b = ctx.json_body()?;
+    // a new role is held by nobody, so nobody's reach grows: a `step_up` is accepted and ignored (authz-b2 F7, C17)
+    let (b, _step) = crate::stepup::take(ctx.json_body()?);
     let role = Role::from_body(scope.clone(), &b, None).map_err(refuse)?;
     check_names(ctx.api, &role)?;
     ctx.api.sys.role_define(&role, &actor, &ctx.client).map_err(refuse)?;
@@ -312,7 +370,7 @@ pub fn update_role(ctx: &mut Ctx) -> ApiResult<Response> {
     let me = ctx.ident()?.user.name.clone();
     let scope = scope_of(ctx);
     let old = role_of_path(ctx, &scope)?;
-    let b = ctx.json_body()?;
+    let (b, step) = crate::stepup::take(ctx.json_body()?);
     let confirm = match b.get("confirm_name") {
         None => None,
         Some(Json::Str(s)) => Some(s.clone()),
@@ -331,6 +389,17 @@ pub fn update_role(ctx: &mut Ctx) -> ApiResult<Response> {
         let body = jx::obj(vec![("role", role_item(&new)), ("reached", reached_j), ("widens", jx::b(widens)), ("in_use", jx::b(!holders.is_empty())), ("needs_confirm_name", jx::b(widens && !holders.is_empty()))]);
         return Ok(Response::new(200).json(body.to_text()));
     }
+    // authz-b2 B2-5, R5: the administrator of a database only (no system grants_admin) widens no role they hold (rights.self) and no role a
+    // peer - an administrator, or another administrator of that database - holds (privilege admin_grants_admin), as on the grant path
+    if widens && !ctx.ident()?.holds(auth::AdminNeed::One(auth::AdminPrivilege::GrantsAdmin)) {
+        if holders.iter().any(|(p, _)| *p == me) {
+            return Err(ApiError::new(403, "rights.self", "You hold this role, and this edit gives it more. Someone else widens a role you hold.").with("role", jx::s(&old.name)));
+        }
+        let peer = holders.iter().any(|(p, d)| ctx.api.sys.user(p).ok().flatten().is_some_and(|u| !u.admin_privileges.is_empty() || u.db_admin.contains(d)));
+        if peer {
+            return Err(ApiError::from(auth::authz::Denied::privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin))));
+        }
+    }
     if widens && holders.iter().any(|(p, _)| *p == me) {
         // authz-b1 W3, C4: widening a role the editor holds needs admin_grants_admin first (the privilege refusal comes before X8's)
         ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
@@ -338,6 +407,12 @@ pub fn update_role(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     if widens && !holders.is_empty() && confirm.as_deref() != Some(old.name.as_str()) {
         return Err(ApiError::new(422, "rights.confirm", format!("This edit gives {} person(s) more. Send confirm_name with the role's name ({}) to make it.", holders.len(), old.name)).with("role", jx::s(&old.name)));
+    }
+    // R6, F7: an edit that grows a holder's decrypt reach is a wide give - the step-up code is the last check before the write
+    if role_edit_is_wide(ctx, &reached) {
+        ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+        crate::stepup::require(ctx, &step)?;
+        crate::stepup::notify_wide(ctx, &old.name, "a wider role");
     }
     ctx.api.sys.role_change(&new, Some(&old.etag()), &reached, &actor, &ctx.client).map_err(refuse)?;
     Ok(Response::new(200).header("ETag", &new.etag()).json(role_item(&new).to_text()))
@@ -368,7 +443,7 @@ fn too_wide(lost: &[String]) -> ApiError {
     ApiError::new(
         409,
         "rights.revoke_too_wide",
-        format!("The person holds rights on every file, and taking one right on one file away would lose more than that: {}. Make the grant Custom by naming every file first.", lost.join("; ")),
+        format!("The person holds rights on every file, and taking one right on one file away would lose more than that: {}. To change it, make it Custom: name every file, or give files made later with admin_grants_admin.", lost.join("; ")),
     )
     .with("lost", Json::Arr(lost.iter().map(|s| jx::s(s)).collect()))
 }
@@ -476,7 +551,7 @@ fn sentence_parts(stmt: &crate::say::Stmt) -> (&str, &str) {
 
 /// authz-b1 B12: `grant admin PRIV[, PRIV] to NAME`, `revoke admin PRIV from NAME`, `grant full_admin to NAME`: two steps with the digest, as
 /// the rights sentences; a sentence that changes admin privileges needs `admin_grants_admin` (the door of `say` is `grants_admin`).
-fn say_admin(ctx: &mut Ctx, st: &crate::say::AdminStmt, text: &str, apply: bool, b: &Json) -> ApiResult<Response> {
+fn say_admin(ctx: &mut Ctx, st: &crate::say::AdminStmt, text: &str, apply: bool, b: &Json, step: &Option<Json>) -> ApiResult<Response> {
     use auth::AdminSet;
     let id = ctx.ident()?;
     let (actor, me) = (actor_of(id), id.user.name.clone());
@@ -495,6 +570,9 @@ fn say_admin(ctx: &mut Ctx, st: &crate::say::AdminStmt, text: &str, apply: bool,
     }
     if st.user == me && !old.gained_by(new).is_empty() {
         return Err(crate::users::self_widening());
+    }
+    if !old.gained_by(new).is_empty() {
+        crate::stepup::puppet(ctx, &st.user)?;
     }
     let mut after = target.clone();
     after.admin_privileges = new;
@@ -524,9 +602,61 @@ fn say_admin(ctx: &mut Ctx, st: &crate::say::AdminStmt, text: &str, apply: bool,
         return Err(ApiError::new(409, "rights.preview_stale", "The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives.").with("digest", jx::s(&digest)));
     }
     refused.map_err(crate::users::user_fail)?;
+    let gives = !old.gained_by(new).is_empty();
+    if gives {
+        crate::stepup::require(ctx, step)?;
+    }
     ctx.api.sys.set_admin_privileges(&st.user, new, &actor, &ctx.client, "say", None).map_err(crate::users::user_fail)?;
+    if gives {
+        crate::stepup::notify_wide(ctx, &st.user, "an admin privilege");
+    }
     if me != st.user {
         let _ = ctx.api.sys.credential_notice(&st.user, "admin privileges changed", &me);
+    }
+    members.push(("applied".to_string(), Json::Bool(true)));
+    Ok(Response::new(200).json(Json::Obj(members).to_text()))
+}
+
+/// authz-b2 B2-2: `grant db_admin on DB to NAME` / `revoke db_admin on DB from NAME`: the same request as the db-admin route, in the
+/// two steps of the other sentences.  A give needs the step-up (a body member), the privilege `admin_grants_admin`, and is never to oneself.
+#[allow(clippy::too_many_arguments)]
+fn say_db_admin(ctx: &mut Ctx, give: bool, db: &str, user: &str, text: &str, apply: bool, b: &Json, step: &Option<Json>) -> ApiResult<Response> {
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+    let id = ctx.ident()?;
+    let (actor, me) = (actor_of(id), id.user.name.clone());
+    let Some(target) = ctx.api.sys.user(user)?.filter(|u| u.state != auth::State::Removed) else { return Err(say_unknown(user)) };
+    if ctx.api.dbs.get(db)?.is_none() {
+        return Err(say_unknown(db));
+    }
+    if give && target.service {
+        return Err(ApiError::new(422, "admin.service_user", "A service user never administers a database. Choose a person."));
+    }
+    if !give && !target.db_admin.contains(db) {
+        return Err(not_held(user));
+    }
+    if give && user == me {
+        return Err(ApiError::new(403, "rights.self", "You may not give yourself db_admin. Someone else gives it.").with("role", jx::s("db_admin")));
+    }
+    if give {
+        crate::stepup::puppet(ctx, user)?;
+    }
+    let path = format!("/api/v1/system/users/{}/db-admin/{}", user, db);
+    let request = jx::obj(vec![("method", jx::s(if give { "PUT" } else { "DELETE" })), ("path", jx::s(&path))]);
+    let held: Vec<&str> = target.db_admin.iter().map(|s| s.as_str()).collect();
+    let digest = crypto::to_hex(&crypto::hash(format!("dbadmin\n{}\n{}\n{}", held.join(","), request.to_text(), text).as_bytes())[..16]);
+    let mut members = vec![("say".to_string(), jx::s(text)), ("request".to_string(), request), ("digest".to_string(), jx::s(&digest))];
+    if !apply {
+        return Ok(Response::new(200).json(Json::Obj(members).to_text()));
+    }
+    if b.str("digest") != Some(digest.as_str()) {
+        return Err(ApiError::new(409, "rights.preview_stale", "The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives.").with("digest", jx::s(&digest)));
+    }
+    if give {
+        crate::stepup::require(ctx, step)?;
+    }
+    let changed = ctx.api.sys.set_db_admin(user, db, give, &actor, &ctx.client).map_err(ApiError::internal)?;
+    if give && changed {
+        crate::stepup::notify_wide(ctx, user, &format!("db_admin on {}", db));
     }
     members.push(("applied".to_string(), Json::Bool(true)));
     Ok(Response::new(200).json(Json::Obj(members).to_text()))
@@ -536,7 +666,7 @@ fn say_admin(ctx: &mut Ctx, st: &crate::say::AdminStmt, text: &str, apply: bool,
 /// `digest`; the same body with `"apply": true` and that `digest` makes the change (409 `rights.preview_stale` when anything has moved).
 pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
     let actor = actor_of(ctx.ident()?);
-    let b = ctx.json_body()?;
+    let (b, step) = crate::stepup::take(ctx.json_body()?);
     let text = match b.get("say") {
         Some(Json::Str(s)) => s.clone(),
         _ => return Err(ApiError::bad("Send the sentence as {\"say\": \"...\"}.").with("field", jx::s("say"))),
@@ -550,12 +680,19 @@ pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
     // sentence is read further, so a person without it learns nothing of the sentence's words)
     let admin_sentence = crate::say::parse_admin(&text);
     let asks = if matches!(admin_sentence, Ok(Some(_))) { auth::AdminPrivilege::AdminGrantsAdmin } else { auth::AdminPrivilege::GrantsAdmin };
-    ctx.ident()?.require_privilege(auth::AdminNeed::One(asks), "")?;
+    // (the administrator of a database passes a rights sentence at the door; the statement's own database is judged below, R7)
+    let by_db_admin = asks == auth::AdminPrivilege::GrantsAdmin && ctx.ident()?.db_admin_any() && !ctx.ident()?.holds(auth::AdminNeed::One(asks));
+    if !by_db_admin {
+        ctx.ident()?.require_privilege(auth::AdminNeed::One(asks), "")?;
+    }
+    if let Some((give, db, user)) = crate::say::parse_db_admin(&text) {
+        return say_db_admin(ctx, give, &db, &user, &text, apply, &b, &step);
+    }
     if let Some(st) = admin_sentence.map_err(|e| match e {
         crate::say::SayError::Invalid(m) => ApiError::new(422, "rights.say_invalid", m),
         crate::say::SayError::Unknown(w) => say_unknown(&w),
     })? {
-        return say_admin(ctx, &st, &text, apply, &b);
+        return say_admin(ctx, &st, &text, apply, &b, &step);
     }
     let stmt = crate::say::parse(&text).map_err(|e| match e {
         crate::say::SayError::Invalid(m) => ApiError::new(422, "rights.say_invalid", m),
@@ -575,7 +712,11 @@ pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
         rights::check_defaults(g).map_err(refuse)?;
     }
     let (preview, d) = grant_preview(ctx.api, &user, &db, before, planned.after.as_ref(), &names);
-    let self_widened = grant_privilege_gate(ctx, &user, &d)?;
+    // R7: the administrator of a database may say only statements whose database (parsed) is theirs; the door let them in for any
+    if !ctx.ident()?.holds(auth::AdminNeed::One(auth::AdminPrivilege::GrantsAdmin)) && !ctx.ident()?.db_admin_of(&db) {
+        return Err(ApiError::from(auth::authz::Denied::privilege(auth::AdminNeed::One(auth::AdminPrivilege::GrantsAdmin))));
+    }
+    let (self_widened, wide) = grant_privilege_gate(ctx, &u, &db, before, planned.after.as_ref().unwrap_or(&Grant::new(Level::User)), &d)?;
     let revoking = matches!(stmt, crate::say::Stmt::Revoke { .. } | crate::say::Stmt::RevokeRights { .. });
     if !revoking && !d.nothing_lost() {
         return Err(grant_narrows(&d));
@@ -597,7 +738,13 @@ pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
     if b.str("digest") != Some(digest.as_str()) {
         return Err(ApiError::new(409, "rights.preview_stale", "The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives.").with("digest", jx::s(&digest)));
     }
+    if wide {
+        crate::stepup::require(ctx, &step)?;
+    }
     ctx.api.sys.set_grant_marked(&user, &db, planned.after.clone(), &actor, &|n| names.is_program(n), Some(&text), self_widened).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
+    if wide {
+        crate::stepup::notify_wide(ctx, &user, &format!("a wide right in {}", db));
+    }
     if self_widened {
         note_self_widened(ctx, "a sentence");
     }

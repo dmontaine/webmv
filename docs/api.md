@@ -235,6 +235,8 @@ record as it is now, with a `412`), `gate`, `limit`, `why`. A query's own proble
 | `scope` | the token lacks the scope the route needs, or a token tries what only a person may | |
 | `admin_mode` | an admin who has not entered admin mode | `op` for a catalog change |
 | `privilege` | an administrator in admin mode lacks the admin privilege the route needs (security.md section 4); the OpenAPI mark `x-webmv-admin-privilege` names it; the detail says which, or that every privilege is needed | |
+| `step_up` | the act gives a wide right (decrypt, os, the admin role, an admin privilege, `db_admin`, `promote`) and the body carries no fresh second-factor code in `step_up: {"code": "NNNNNN"}`; a code already used for an earlier step answers the same reason with `reused: true` and is not counted as a wrong attempt | `reused` |
+| `second_person` | `required` is being loosened to `self` through the web (only the machine's command line may do that) | |
 | `row_scope` | the record is outside the form's row scope | |
 | `field` | an encrypted field the caller may not decrypt (read or change) | `field` |
 | `gate` | a closed switch: `ai`, `ai_enabled`, `api`, `api_enabled`, `apps_enabled`, `users_read_raw` | `gate` |
@@ -308,6 +310,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 404 | `call.not_found` | There is no such API subroutine in the live deployment. |
 | 404 | `catalog.not_found` | There is no such file or field. Check the names. |
 | 404 | `db.not_found` | There is no database {db} that you may use. |
+| 404 | `db_admin.not_held` | The person does not administer that database. |
 | 404 | `deployment.not_found` | There is no such kept version. A version is a whole number the list shows. |
 | 404 | `file.not_found` | There is no file {file} in this database. |
 | 404 | `form.not_found` | There is no such form in this app. |
@@ -469,10 +472,11 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 422 | `restore.time_range` | There is no usable backup at or before that time, or the time is in the future. The detail names the oldest usable backup; GET /api/v1/system/backups lists them. |
 | 422 | `right.retired` | That right does not exist. The rights are read, create, update, delete and run; write is create and update, call is run. |
 | 422 | `rights.confirm` | This edit gives people more rights. Send confirm_name with the role's name to make it. |
+| 422 | `rights.invalid` | The grant is not acceptable: the promote right belongs to a developer's grant. |
 | 422 | `rights.say_invalid` | The sentence has a control character or is longer than 512 bytes. Say it in plain words on one line. |
 | 422 | `rights.say_not_held` | There is nothing to revoke: the person does not hold that role, preset or right there. |
 | 422 | `rights.say_unknown` | The sentence was not understood. The problem names the word: say grant or revoke, rights or a role, on, a file or database, in, to or from, and a person. |
-| 422 | `rights.wide` | Rights on files made later beside named files, or on every other file beyond a preset, come with authz-b. |
+| 422 | `rights.wide` | The rights on every other file are none, read only or every right, and on every other program none or every right. |
 | 422 | `role.invalid` | The role is not acceptable: a name of lower-case letters, digits and _ that is no word WebMV keeps, a level of user or developer, rights on files the database has; never decrypt, os or roles. |
 | 422 | `role.preset` | A preset (read_only, read_write, developer) is delivered with WebMV: it is never edited or removed, and never held beside a grant (a grant body that names one is a 422). |
 | 422 | `role.retired` | That role does not exist any more. A database is granted developer or user; admin is the person's own role. |
@@ -1339,6 +1343,14 @@ A run record has `status` `ok`, `error`, `timeout` (stopped at its time limit, e
 `manual by NAME`. A skipped time is a run record with `status` `skipped`, actor `scheduler`, and the reason in `error.code`: `job.skipped.overlap`
 (the previous run was still going) or `job.skipped.missed` (the server was down and the job says skip); its `was_due_at` says which time it was. Every run, skip and retry is audited.
 
+A job made through an API token or an app's authorization carries `made_by`: `{"kind": "token", "id": "ID"}` or `{"kind": "oauth", "client": "ID", "grant": "ID"}` (absent for a job made in a session). The job runs only while that door is open.
+When the door is gone for good (the token is revoked, expired or removed, the app's authorization ended or its client was removed, the owner is gone) the next scheduled time records one run with
+`status` `error` and `error.code` `job.token_gone`, and the job is **suspended**: `suspended: true`, no next time, and no further run is tried; that is ONE audit entry, naming `job.token_gone`. A run by hand of such a
+job is `409 job.cannot_run` with `reason` `job.token_gone`; changing the job (`PATCH`) as a person with a session makes it a job of that session and clears the mark.
+When the cause can come back (the owner's `api` flag is off, the database's `api_enabled` is off, the app's client is disabled) every scheduled time is recorded as a run with `status` `skipped` and `error.code`
+`job.skipped.door_off`; `error.params.cause` says which: `person_api`, `db_api` or `oauth_client`. The audit gets one entry for each change of cause, not one for each skipped time. A run by hand is `409 job.cannot_run`
+with `reason` `job.door_off`. The run history keeps the newest runs as it always did, skipped ones included.
+
 ## Reports
 
 A report lays a query's answer out ([reports.md](reports.md)). It always runs **as the caller**, through the same checks as a query: a file the
@@ -1612,6 +1624,7 @@ ones, and **setting the delivered value removes the override**. A duration is al
 | `backup_kit_proof` | system | choice | `stick` | open, stick, passphrase, paper | later | How the recovery kit must be proven kept, loosest to tightest: open (the backups are open: no kit is needed), stick (delivered: the kit may be kept with the backups), passphrase (a key typed from paper, or a sealed kit file opened with its passphrase at a terminal) or paper (only the key typed from the paper). Opening it: A lower level asks less to prove the recovery kit kept. stick: the kit may be kept on the same stick as the backups, so whoever holds the stick reads every backup, and nothing reminds you to make a kit (backups are sealed, so a lost machine with no kit leaves backups that can never be read). open: the backups carry their own keys, so whoever has a backup reads its database. The tighter alternative is the next level up; paper is the tightest: only the key typed back from the paper counts. Open can be set only at the machine's terminal. |
 | `backup_offsite_folder` | system | text | (none) | the full path of a folder made ready by `wmv backup offsite init`, or empty for off | empty | The folder off-site copies of the backups are made in (empty = off as delivered): the full path of a folder made ready by `wmv backup offsite init`. Opening it: Every verified backup is copied into the folder as it is made; sealed copies cannot be read without the master key, open ones can be read by anyone who reaches the folder. Database names, sizes and times are readable by whoever reaches the folder, and with open backups everything is (the key travels with them, to a cloud provider too). |
 | `cors_origins` | system | text | `[]` | a JSON list of exact origins such as ["https://shop.example.com"] (no wildcard, no null), or [] for none | empty | The exact origins whose browser pages may call WebMV (a JSON list); none as delivered. Opening it: Web pages of the origins listed may call the API, the MCP door and the sign-in endpoints from a browser (never with cookies). |
+| `rights.second_person` | system | choice | `self` | self, required | later | Who may widen a person's rights: self (a holder of admin_grants_admin may widen their own, and the other holders are told) or required (another person must make every widening of one's own rights). Opening it: self: a holder of admin_grants_admin may widen their own grants (told to every other holder). required: nobody widens their own rights; another person must, and a person widened by someone they gave rights to within 24 hours is refused. |
 | `formats.locale` | system | text | `en-US` | a locale tag with a table, such as en-US, en-GB, de-CH or ja-JP (`wmv locales` lists them) | neither | The locale every program, job, call, MCP tool and the API's JSON formats and parses in (en-US as delivered): changing it changes how every program formats and parses a date, a number or an amount. A program may name another with locale =; a person's own locale never changes what a program reads or writes. |
 | `heavy_slots` | system | count or auto (requests) | `auto` | auto, or 1 to 256 | neither | How many heavy requests (program runs, and handlers and computed fields marked heavy) run at once; the rest wait their turn. auto works it out from the machine's CPUs and memory. |
 | `http_workers` | system | count or auto (threads) | `auto` | auto, or 4 to 1024 | neither | How many worker threads serve requests; takes effect at the next start. auto works it out from the machine's CPUs. |
@@ -1790,6 +1803,9 @@ The table below is generated from the routing table that also serves the API and
 | `createUser` | `POST /api/v1/system/users` | create | the admin role, in admin mode (elevated) | Create a user (role: admin gives the admin role). Without a password one is generated and shown once; it must be changed at the first sign-in. |
 | `updateUser` | `PATCH /api/v1/system/users/{name}` | update | the admin role, in admin mode (elevated) | Lock or unlock a user, reset the password (a new one-time password), switch AI access, give or take the admin role (role: admin or none), forget the admin password (reset_admin_password) or the second factor (reset_totp; the person's sessions end). |
 | `removeUser` | `DELETE /api/v1/system/users/{name}` | delete | the admin role, in admin mode (elevated) | Remove a user: the account is deactivated and its password, second factor, grants and tokens are deleted; the record stays so audit entries still resolve. |
+| `getDbAdmin` | `GET /api/v1/system/users/{name}/db-admin` | read | the admin role, in admin mode (elevated) | The databases a person administers (db_admin), and whether they are ready to use it (an admin password set and a second factor enrolled), with the ETag the give and take need. |
+| `putDbAdmin` | `PUT /api/v1/system/users/{name}/db-admin/{db}` | update | the admin role, in admin mode (elevated) | Give a person the administration of one database (db_admin): its people, its settings (tightening only) and its operations, never the server's. Needs admin_grants_admin, If-Match, confirm_name (the person's name) and step_up. Giving it again is a 200 that changes nothing. |
+| `deleteDbAdmin` | `DELETE /api/v1/system/users/{name}/db-admin/{db}` | delete | the admin role, in admin mode (elevated) | Take the administration of one database from a person. Needs admin_grants_admin and If-Match; a person who does not hold it is a 404. |
 | `putGrant` | `PUT /api/v1/system/users/{name}/grants/{db}` | update | the admin role, in admin mode (elevated); the database must exist | Replace a user's grant in a database: level, rights per file, the rights on every other file and program, named roles, decrypt and os. ?preview=true writes nothing and shows gains and losses. A body of only role, files, decrypt, os replaces as always (a loss shows in the WebMV-Rights-Lost header). |
 | `getGrant` | `GET /api/v1/system/users/{name}/grants/{db}` | read | the admin role, in admin mode (elevated); the database must exist | A user's stored grant in a database, with its defaults made explicit, and its ETag. |
 | `deleteGrant` | `DELETE /api/v1/system/users/{name}/grants/{db}` | delete | the admin role, in admin mode (elevated); the database must exist | Remove a user's grant in a database (No access). ?preview=true lists what goes, decrypt and os included, and writes nothing. |

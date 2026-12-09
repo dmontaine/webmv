@@ -141,9 +141,10 @@ fn the_revoke_the_wide_and_the_self_widening_refusals_each_have_their_code() {
     assert_eq!(a.put(GRANT, &[], r#"{"role":"user","files":{}}"#).status, 200);
     let r = a.post("/api/v1/system/rights/say", r#"{"say":"revoke update on F in main from user1"}"#);
     assert_eq!((r.status, r.code()), (409, "rights.revoke_too_wide".to_string()), "{}", r.text());
-    // X5 / Y5: rights on files made later beside a named file are refused
+    // X5 / Y5 as authz-b2 F12 changes it (deliberately): rights on files made later beside a named file are no longer refused;
+    // a wide give (decrypt, os, the admin role) is the one that needs admin_grants_admin and a step-up
     let r = a.put(GRANT, &[], r#"{"role":"user","files":{"F":["read"]},"default_files":["read"],"default_programs":[],"allow_lost":true}"#);
-    assert_eq!((r.status, r.code()), (422, "rights.wide".to_string()), "{}", r.text());
+    assert_eq!(r.status, 200, "{}", r.text());
     // X8: a person never widens a role they hold; a widening of a role in use needs its name
     assert_eq!(a.post("/api/v1/system/roles", r#"{"name":"clerk","level":"user","files":{"F":["read"]}}"#).status, 201);
     let tag = a.get("/api/v1/system/roles").json();

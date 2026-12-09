@@ -22,6 +22,7 @@ fn user(name: &str, admin: bool, ai: bool, api: bool) -> User {
         last_signin: 0,
         admin,
         admin_privileges: if admin { crate::AdminSet::FULL } else { crate::AdminSet::NONE },
+        db_admin: Default::default(),
         admin_hash: None,
         ai,
         api,
@@ -741,4 +742,18 @@ fn an_agent_principal_has_lost_decrypt_os_and_admin_mode_and_nothing_else() {
     let a = p.clone().for_agent();
     assert!(a.decrypt.is_empty() && !a.os && !a.elevated);
     assert!(a.raw_read && a.level == Level::Developer && a.parts == p.parts && a.user == p.user);
+}
+
+// ---- authz-b2 C21 ------------------------------------------------------------------------------------------------------------
+
+/// A db_admin whose promotion holds a change only admin mode makes is told what it lacks (every admin privilege), not to "enter admin mode".
+#[test]
+fn a_db_admins_refused_catalog_admin_operation_names_the_privilege_it_lacks() {
+    let mut p = who(Level::Developer);
+    p.elevated = true;
+    p.db_admin = true;
+    let s = Subject::of_principal(Door::Api, &p);
+    let d = decide(&s, Privilege::CatalogAdminOp, &Object::db("main").admin_only(Some(true)), &NoFacts).unwrap_err();
+    assert_eq!((d.status, d.reason), (403, Some("privilege")), "{}", d.detail);
+    assert!(d.detail.contains("every admin privilege"), "{}", d.detail);
 }

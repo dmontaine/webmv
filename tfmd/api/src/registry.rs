@@ -30,7 +30,7 @@ pub struct Problem {
 }
 
 /// The values of `reason` on the one 403.
-pub const REASONS: &[&str] = &["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine", "privilege"];
+pub const REASONS: &[&str] = &["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine", "privilege", "step_up", "second_person"];
 
 const fn p(code: &'static str, status: u16, message: &'static str, params: &'static [&'static str]) -> Problem {
     Problem { code, status, message, params, reasons: &[] }
@@ -100,7 +100,9 @@ pub static PROBLEMS: &[Problem] = &[
     p("rights.grant_narrows", 409, "A grant never takes rights away as a side effect, and this one would; the problem lists what. Say keeping decrypt or keeping os, or revoke what is to go.", &[]),
     p("rights.revoke_too_wide", 409, "Taking that right away would lose more than it names, because the person holds rights on every file. Name every file first (make the grant Custom).", &[]),
     p("rights.would_lose", 409, "This change takes rights away; the problem lists what. Send allow_lost: true to make it anyway.", &[]),
-    p("rights.wide", 422, "Rights on files made later beside named files, or on every other file beyond a preset, come with authz-b.", &[]),
+    p("rights.wide", 422, "The rights on every other file are none, read only or every right, and on every other program none or every right.", &[]),
+    p("rights.invalid", 422, "The grant is not acceptable: the promote right belongs to a developer's grant.", &[]),
+    p("db_admin.not_held", 404, "The person does not administer that database.", &["user", "db"]),
     p("admin.privilege_unknown", 422, "That is not an admin privilege. The problem names it; the privileges are users_admin, grants_admin, admin_grants_admin, settings_admin, keys_admin, audit_read, backup_make, backup_restore, db_create_drop, trust_admin, breakglass and agents_admin.", &["privilege"]),
     p("admin.service_user", 422, "A service user never holds an admin privilege. Choose a person.", &[]),
     p("admin.last_holder", 409, "This would leave nobody who can give and take admin privileges (a person, not locked, with an admin password and a second factor). Give another person admin_grants_admin first; nothing was changed.", &[]),

@@ -16,12 +16,15 @@ use db::Database;
 use journal::audit::{self, Action, Entry, Outcome};
 use settings::state::{self as sstate, Lock, LockKind};
 use settings::{Change, Overrides, Scope, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use store::ks;
 use store::Reader;
 use text::json::{self, Json};
+
+/// The key prefix of the puppet rule's record of who acted on a person (authz-b2 F3, C24), in `ACTION_CONFIRMATIONS` beside the roles.
+pub(crate) const ACTED_PREFIX: &str = "acted/";
 
 /// What an audit entry says, as data: a stable `code`, the `params` (values only, no sentence-building
 /// words) and the English `text` a log or a non-studio client shows.  The studio words it from its
@@ -147,6 +150,18 @@ pub enum ElevateError {
     NoAdminPassword,
     /// The admin role needs a second factor and none is enrolled.
     NoSecondFactor,
+    Internal(String),
+}
+
+/// Why a step-up code was refused (authz-b2 B2-8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepUpError {
+    /// The code is wrong (counted as elevation's wrong code).
+    Wrong,
+    /// The code's step was spent already (not counted).
+    Reused,
+    /// Elevation is locked until this time (ms): the actor's admin mode ends everywhere.
+    Locked { until: u64 },
     Internal(String),
 }
 
@@ -535,7 +550,94 @@ impl System {
         f(&mut u)?;
         self.guard_last_holder(&before, &u)?;
         self.put_user(&u, actor)?;
+        // authz-b2 F3, C24: a write drops the person's puppet-rule entries past their 24 hours (never at open)
+        self.acted_prune(name)?;
         Ok(u)
+    }
+
+    // ---- the puppet rule's record (authz-b2 F3, C24) ----------------------------------------------
+
+    /// The key of one person's record of who acted on them: `acted/NAME` in `ACTION_CONFIRMATIONS`, beside the sign-in state's kind of
+    /// record - not on the user (no user record, audit `before` / `after`, ETag or answer carries it).
+    fn acted_key(subject: &str) -> Vec<u8> {
+        format!("{}{}", ACTED_PREFIX, subject).into_bytes()
+    }
+
+    fn acted_read(&self, subject: &str) -> BTreeMap<String, u64> {
+        let Some(v) = self.db.store().get(ks::ACTION_CONFIRMATIONS, &Self::acted_key(subject)).ok().flatten() else { return BTreeMap::new() };
+        match json::parse(&String::from_utf8_lossy(&v)).ok().as_ref().and_then(|j| j.get("by")) {
+            Some(Json::Obj(m)) => m.iter().filter_map(|(k, v)| if let Json::Num(n) = v { n.parse::<u64>().ok().map(|t| (k.clone(), t)) } else { None }).collect(),
+            _ => BTreeMap::new(),
+        }
+    }
+
+    fn acted_write(&self, subject: &str, m: &BTreeMap<String, u64>) -> Result<(), String> {
+        let mut b = store::Batch::new();
+        if m.is_empty() {
+            if self.db.store().get(ks::ACTION_CONFIRMATIONS, &Self::acted_key(subject)).map_err(|e| e.to_string())?.is_none() {
+                return Ok(());
+            }
+            b.delete(ks::ACTION_CONFIRMATIONS, &Self::acted_key(subject));
+        } else {
+            let by = Json::Obj(m.iter().map(|(k, v)| (k.clone(), Json::Num(v.to_string()))).collect());
+            let j = jx::obj(vec![("kind", jx::s("acted-by/1")), ("by", by)]);
+            b.put(ks::ACTION_CONFIRMATIONS, &Self::acted_key(subject), j.to_text().as_bytes());
+        }
+        self.db.commit(b, &[]).map_err(|e| e.to_string())
+    }
+
+    /// Records that `actor` acted on `subject` now (a creation, an admin privilege or db_admin given, a credential reset or enrolled).  Not
+    /// the person themself, not the machine's own; entries past the wait are dropped.
+    pub fn note_acted(&self, subject: &str, actor: &str) -> Result<(), String> {
+        let Some(key) = User::actor_key(actor) else { return Ok(()) };
+        if key == subject {
+            return Ok(());
+        }
+        let now = audit::now_ms();
+        let mut m = self.acted_read(subject);
+        m.retain(|_, t| now.saturating_sub(*t) < User::PUPPET_WAIT_MS);
+        m.insert(key, now);
+        self.acted_write(subject, &m)
+    }
+
+    /// True when `actor` acted on `subject` within the wait: then `subject` may not widen `actor`'s rights under `required`.
+    pub fn was_acted_on_by(&self, subject: &str, actor: &str) -> bool {
+        self.was_acted_on_by_at(subject, actor, audit::now_ms())
+    }
+
+    /// [`System::was_acted_on_by`] at a given time (ms): the window's test hook - no sleeping.
+    pub fn was_acted_on_by_at(&self, subject: &str, actor: &str, now: u64) -> bool {
+        self.acted_read(subject).get(actor).is_some_and(|t| now.saturating_sub(*t) < User::PUPPET_WAIT_MS)
+    }
+
+    /// Drops the entries past their wait (at a write of the person's record).
+    fn acted_prune(&self, subject: &str) -> Result<(), String> {
+        let now = audit::now_ms();
+        let m = self.acted_read(subject);
+        let kept: BTreeMap<String, u64> = m.iter().filter(|(_, t)| now.saturating_sub(**t) < User::PUPPET_WAIT_MS).map(|(k, v)| (k.clone(), *v)).collect();
+        if kept.len() != m.len() {
+            self.acted_write(subject, &kept)?;
+        }
+        Ok(())
+    }
+
+    /// A person is removed: their record as subject, and their name as actor in everyone's, go.
+    fn acted_forget(&self, name: &str) -> Result<(), String> {
+        let from = ACTED_PREFIX.as_bytes().to_vec();
+        let to = store::prefix_end(&from);
+        let rows = self.db.store().range(ks::ACTION_CONFIRMATIONS, Some(&from), to.as_deref(), store::Direction::Forward, None).map_err(|e| e.to_string())?;
+        for (k, _) in rows {
+            let Some(subject) = String::from_utf8(k).ok().and_then(|k| k.strip_prefix(ACTED_PREFIX).map(str::to_string)) else { continue };
+            if subject == name {
+                self.acted_write(&subject, &BTreeMap::new())?;
+            } else {
+                let mut m = self.acted_read(&subject);
+                if m.remove(name).is_some() {
+                    self.acted_write(&subject, &m)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A usable holder of `admin_grants_admin` (authz-b1 W8): a human, `Active` or `MustChange`, with an admin password and a second
@@ -608,6 +710,7 @@ impl System {
             last_signin: 0,
             admin,
             admin_privileges: if admin { AdminSet::FULL } else { AdminSet::NONE },
+            db_admin: Default::default(),
             admin_hash: None,
             ai: false,
             api: false,
@@ -620,6 +723,8 @@ impl System {
             retired: Vec::new(),
         };
         self.put_user(&u, actor)?;
+        // F3: "created by" is written afresh (C24: in its own keyspace record, not on the person)
+        self.note_acted(name, actor)?;
         self.audit_note(actor, "local", Action::PermissionChange, Outcome::Success, name, &Note::new("user.created", if admin { "user created (admin role)" } else { "user created" }).b("admin", admin))?;
         if admin {
             self.audit_privileges_changed(name, AdminSet::NONE, AdminSet::FULL, actor, "local", door, None)?;
@@ -659,6 +764,7 @@ impl System {
             last_signin: 0,
             admin: false,
             admin_privileges: AdminSet::NONE,
+            db_admin: Default::default(),
             admin_hash: None,
             ai: false,
             api: false,
@@ -748,6 +854,7 @@ impl System {
             n += 1;
         }
         self.clear_signin_failures(name)?;
+        self.acted_forget(name)?;
         self.oauth_revoke_of_user(name, "person_removed", actor)?;
         self.audit_note(actor, client, Action::PermissionChange, Outcome::Success, name, &Note::new("user.removed", format!("user removed; {} tokens revoked", n)).n("tokens", n as u64))?;
         drop(_g);
@@ -770,6 +877,7 @@ impl System {
         self.update_user(name, actor, |u| {
             u.hash = hash;
             u.state = if must_change { State::MustChange } else if u.state == State::MustChange { State::Active } else { u.state };
+            self.note_acted(name, actor)?;
             Ok(())
         })?;
         // a password set again ends every app's sign-in as this person (it may have been copied with the old one)
@@ -786,7 +894,7 @@ impl System {
     pub fn set_admin_password(&self, name: &str, password: &str, actor: &str) -> Result<(), String> {
         self.check_password(name, password)?;
         let u = self.user(name)?.ok_or_else(|| format!("There is no user {}. Name an existing user.", name))?;
-        if !u.admin {
+        if !u.may_elevate() {
             return Err(format!("{} does not hold the admin role. Give it the admin role first.", name));
         }
         if self.verify_password(&u.hash, password) {
@@ -795,6 +903,7 @@ impl System {
         let hash = self.hash_password(password);
         self.update_user(name, actor, |u| {
             u.admin_hash = Some(hash);
+            self.note_acted(name, actor)?;
             Ok(())
         })?;
         self.audit_note(actor, "local", Action::PermissionChange, Outcome::Success, name, &Note::new("credential.set", "admin password set").s("kind", "admin_password"))
@@ -804,10 +913,11 @@ impl System {
     /// a new one at the next sign-in, after the sign-in password and the second factor.
     pub fn reset_admin_password(&self, name: &str, actor: &str) -> Result<(), String> {
         self.update_user(name, actor, |u| {
-            if !u.admin {
+            if !u.may_elevate() {
                 return Err(format!("{} does not hold the admin role. Give it the admin role first.", name));
             }
             u.admin_hash = None;
+            self.note_acted(name, actor)?;
             Ok(())
         })?;
         self.clear_elev_failures(name)?;
@@ -822,6 +932,7 @@ impl System {
                 return Err(format!("{} has no second factor to reset.", name));
             }
             u.totp = None;
+            self.note_acted(name, actor)?;
             Ok(())
         })?;
         {
@@ -859,6 +970,9 @@ impl System {
                 return Err(format!("{} is a service user, and a service user never holds the admin role. Choose a person.", name));
             }
             old = u.admin_privileges;
+            if !set.names().iter().all(|n| old.names().contains(n)) {
+                self.note_acted(name, actor)?;
+            }
             u.admin_privileges = set;
             u.admin = !set.is_empty();
             if set.is_empty() {
@@ -870,6 +984,84 @@ impl System {
             self.audit_privileges_changed(name, old, set, actor, client, door, uid)?;
         }
         Ok((old, set))
+    }
+
+    /// Gives or takes `db_admin` on database `db` (authz-b2 B2-2).  Idempotent: returns false when nothing changed (no entry).  The
+    /// last-holder guard is not touched (a db_admin is not `admin_grants_admin`).  One `db_admin.given` / `db_admin.taken` entry and a
+    /// notice to the person.  The database's existence and the actor's rights are the caller's.
+    pub fn set_db_admin(&self, name: &str, db: &str, give: bool, actor: &str, client: &str) -> Result<bool, String> {
+        let mut changed = false;
+        self.update_user(name, actor, |u| {
+            if give && u.service {
+                return Err(format!("{} is a service user, and a service user never administers a database. Choose a person.", name));
+            }
+            changed = if give { u.db_admin.insert(db.to_string()) } else { u.db_admin.remove(db) };
+            if give && changed {
+                self.note_acted(name, actor)?;
+            }
+            Ok(())
+        })?;
+        if changed {
+            let (code, text) = if give { ("db_admin.given", format!("{} given db_admin on {}", name, db)) } else { ("db_admin.taken", format!("db_admin on {} taken from {}", db, name)) };
+            self.audit_note(actor, client, Action::PermissionChange, Outcome::Success, name, &Note::new(code, text).s("db", db).s("user", name))?;
+            let _ = self.credential_notice(name, &format!("db_admin on {}", db), actor);
+        }
+        Ok(changed)
+    }
+
+    /// The ONE function that clears a database name from every `db_admin` set (authz-b2 B2-9, F2): run before a database is dropped
+    /// (when a drop door exists) and at every creation of a database, so a new database never inherits an administrator.  One
+    /// `db_admin.taken` entry for each person.  Returns the people it was cleared from.
+    pub fn clear_db_admin_name(&self, db: &str, actor: &str, client: &str) -> Result<Vec<String>, String> {
+        let mut cleared = Vec::new();
+        for u in self.users()? {
+            if u.db_admin.contains(db) {
+                self.update_user(&u.name, actor, |x| {
+                    x.db_admin.remove(db);
+                    Ok(())
+                })?;
+                self.audit_note(actor, client, Action::PermissionChange, Outcome::Success, &u.name, &Note::new("db_admin.taken", format!("db_admin on {} taken from {} (the database name was cleared)", db, u.name)).s("db", db).s("user", &u.name))?;
+                cleared.push(u.name.clone());
+            }
+        }
+        Ok(cleared)
+    }
+
+    /// The step-up (authz-b2 B2-8, F1, F8, R11): a fresh second-factor code of the ACTOR for one act.  The elevation lock is looked at
+    /// first (F1); a code whose step was spent already (by elevation or a step-up) is `Reused` and not counted; a wrong code counts as
+    /// elevation's wrong code; a good one spends its step (kind `elev`: one code, one act).
+    pub fn check_step_up(&self, name: &str, code: &str, client: &str) -> Result<(), StepUpError> {
+        let internal = StepUpError::Internal;
+        let Some(u) = self.user(name).map_err(internal)? else { return Err(StepUpError::Wrong) };
+        let until = self.elev_lock_until(name);
+        if until > 0 {
+            let _ = self.audit_note(name, client, Action::SignIn, Outcome::Denied, name, &Note::new("step_up.refused", "step-up: refused (elevation is locked)").s("why", "locked"));
+            return Err(StepUpError::Locked { until });
+        }
+        let Some(secret) = self.totp_secret(&u) else { return Err(StepUpError::Wrong) };
+        let step = totp::verify_totp(&secret, audit::now_ms() / 1000, code);
+        match step {
+            Some(s) => {
+                let _g = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if self.last_step_of("elev", name) >= s {
+                    drop(_g);
+                    let _ = self.audit_note(name, client, Action::SignIn, Outcome::Denied, name, &Note::new("step_up.refused", "step-up: refused (the code was used already)").s("why", "reused"));
+                    return Err(StepUpError::Reused);
+                }
+                self.put_step("elev", name, s).map_err(StepUpError::Internal)?;
+                drop(_g);
+                self.clear_elev_failures(name).map_err(StepUpError::Internal)?;
+                Ok(())
+            }
+            None => {
+                self.elev_failed(name, client, "wrong step-up code");
+                let until = self.elev_lock_until(name);
+                if until > 0 {
+                    return Err(StepUpError::Locked { until });
+                }
+                Err(StepUpError::Wrong)
+            }
+        }
     }
 
     /// The one entry of a change of an admin set (B14, C12).
@@ -1093,6 +1285,7 @@ impl System {
                 return Err(format!("{} is a service user: it never signs in, so it has no second factor.", name));
             }
             u.totp = Some(sealed);
+            self.note_acted(name, actor)?;
             Ok(())
         })?;
         // A new secret starts its steps again.
@@ -1308,7 +1501,7 @@ impl System {
     pub fn check_elevation(&self, name: &str, admin_password: &str, code: &str, client: &str) -> Result<User, ElevateError> {
         let internal = ElevateError::Internal;
         let Some(u) = self.user(name).map_err(internal)? else { return Err(ElevateError::NotAdmin) };
-        if !u.admin || matches!(u.state, State::Removed | State::Locked) {
+        if !u.may_elevate() || matches!(u.state, State::Removed | State::Locked) {
             let _ = self.audit_note(name, client, Action::SignIn, Outcome::Denied, name, &Note::new("elevate.refused", "elevated: refused (does not hold the admin role)").s("why", "not_admin"));
             return Err(ElevateError::NotAdmin);
         }
@@ -1526,6 +1719,8 @@ impl System {
             os: g.is_some_and(|g| g.os),
             elevated: elevated && token.is_none() && u.admin,
             privs: if elevated && token.is_none() { u.admin_privileges } else { AdminSet::NONE },
+            db_admin: elevated && token.is_none() && u.db_admin.contains(db_name),
+            promote: g.is_some_and(|g| g.promote),
             raw_read: self.users_read_raw(db_name),
         })
     }
@@ -1546,6 +1741,8 @@ impl System {
             elevated: true,
             // the LIVE set (authz-b1 W2): the inner checks of an admin route bind on it
             privs: u.admin_privileges,
+            db_admin: u.db_admin.contains(db_name),
+            promote: false,
             raw_read: self.users_read_raw(db_name),
         }
     }
@@ -1827,7 +2024,18 @@ impl System {
         let change = Change::new(Scope::System, None, def, old, v);
         let entry = System::event_entry(actor, client, Action::PermissionChange, Outcome::Success, def.name, &change_note(&change).to_json().to_text());
         self.commit_sys_overrides(&o, &[entry])?;
+        // `required` loosened to `self` (the local command line only, R14): every usable holder is told
+        if def.name == "rights.second_person" && change.new.as_text() == Some("self") {
+            for h in self.usable_holders().unwrap_or_default() {
+                let _ = self.credential_notice(&h, "rights.second_person was set to self", actor);
+            }
+        }
         Ok(Some(change))
+    }
+
+    /// True while `rights.second_person` is `required` (authz-b2 B2-12): nobody widens their own rights.
+    pub fn second_person_required(&self) -> bool {
+        self.system_value("rights.second_person").as_text() == Some("required")
     }
 
     /// Removes the explicit value of a by-profile system setting: it follows the profile again (names table R6, C-16).  Ok(None):

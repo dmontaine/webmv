@@ -135,6 +135,32 @@ impl Schedule {
     }
 }
 
+/// What a job was made through when it was made by a non-session door (authz-b2 B2-18, F5): the AUTHORIZATION, never an access or refresh id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MadeBy {
+    /// A personal API token.
+    Token { id: String },
+    /// An OAuth door: the client and the authorization.
+    Oauth { client: String, grant: String },
+}
+
+impl MadeBy {
+    pub fn to_json(&self) -> Json {
+        match self {
+            MadeBy::Token { id } => jx::obj(vec![("kind", jx::s("token")), ("id", jx::s(id))]),
+            MadeBy::Oauth { client, grant } => jx::obj(vec![("kind", jx::s("oauth")), ("client", jx::s(client)), ("grant", jx::s(grant))]),
+        }
+    }
+
+    pub fn from_json(j: &Json) -> Option<MadeBy> {
+        match j.str("kind")? {
+            "token" => Some(MadeBy::Token { id: j.str("id")?.to_string() }),
+            "oauth" => Some(MadeBy::Oauth { client: j.str("client")?.to_string(), grant: j.str("grant")?.to_string() }),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Job {
     pub id: String,
@@ -148,13 +174,17 @@ pub struct Job {
     pub created: u64,
     pub next: Option<u64>,
     pub last_run: Option<u64>,
+    /// The non-session door the job was made through (None: a session, or a job stored before authz-b2).  Omitted from the stored job when unset.
+    pub made_by: Option<MadeBy>,
+    /// Suspended: its token is gone for good, so no scheduled run happens (authz-b2 R15).  Omitted when false.
+    pub suspended: bool,
 }
 
 impl Job {
     /// The job as the API shows it: times are `*_at` RFC 3339 strings, the time limit is `time_seconds`.
     pub fn to_json(&self) -> Json {
         let at = |v: Option<u64>| v.map_or(Json::Null, |t| jx::s(&crate::schedule::iso_ms(t)));
-        jx::obj(vec![
+        let mut items = vec![
             ("id", jx::s(&self.id)),
             ("program", jx::s(&self.program)),
             ("args", Json::Arr(self.args.iter().map(|a| jx::s(a)).collect())),
@@ -165,13 +195,20 @@ impl Job {
             ("created_at", jx::s(&crate::schedule::iso_ms(self.created))),
             ("next_at", at(self.next)),
             ("last_run_at", at(self.last_run)),
-        ])
+        ];
+        if let Some(m) = &self.made_by {
+            items.push(("made_by", m.to_json()));
+        }
+        if self.suspended {
+            items.push(("suspended", Json::Bool(true)));
+        }
+        jx::obj(items)
     }
 
     /// The job as it is stored (milliseconds and numbers; the form of earlier versions).
     fn to_stored(&self) -> Json {
         let opt = |v: Option<u64>| v.map_or(Json::Null, jx::n);
-        jx::obj(vec![
+        let mut items = vec![
             ("id", jx::s(&self.id)),
             ("program", jx::s(&self.program)),
             ("args", Json::Arr(self.args.iter().map(|a| jx::s(a)).collect())),
@@ -182,7 +219,15 @@ impl Job {
             ("created", jx::n(self.created)),
             ("next", opt(self.next)),
             ("last_run", opt(self.last_run)),
-        ])
+        ];
+        // (omitted when unset: a job made in a session stores exactly what it stored before authz-b2)
+        if let Some(m) = &self.made_by {
+            items.push(("made_by", m.to_json()));
+        }
+        if self.suspended {
+            items.push(("suspended", Json::Bool(true)));
+        }
+        jx::obj(items)
     }
 
     pub fn from_json(j: &Json) -> Option<Job> {
@@ -198,6 +243,8 @@ impl Job {
             created: j.num("created").unwrap_or(0),
             next: j.num("next"),
             last_run: j.num("last_run"),
+            made_by: j.get("made_by").and_then(MadeBy::from_json),
+            suspended: j.boolean("suspended").unwrap_or(false),
         })
     }
 }
@@ -448,6 +495,13 @@ pub fn record(db: &db::Database, job: &Job, run: &JobRun, next: Option<u64>, cli
 
 /// [`record`], also setting the job's retry count (`attempt_after`) when it changes; a skip leaves `last_run`.
 pub fn record_with(db: &db::Database, job: &Job, run: &JobRun, next: Option<u64>, attempt_after: Option<u32>, client: &str) -> Result<(), String> {
+    record_inner(db, job, run, next, attempt_after, client, false, true)
+}
+
+/// [`record_with`] with two more choices: `suspend` marks the job suspended (no next time) in the same commit, so the run and the
+/// suspension are ONE audit entry (authz-b2 C8); `audited` false records the run without an audit entry (a skip whose cause did not change).
+#[allow(clippy::too_many_arguments)]
+fn record_inner(db: &db::Database, job: &Job, run: &JobRun, next: Option<u64>, attempt_after: Option<u32>, client: &str, suspend: bool, audited: bool) -> Result<(), String> {
     let store = db.store();
     let mut b = Batch::new();
     b.put(JOB_RUNS, &key_run(&run.job, run.n), run.to_stored().to_text().as_bytes());
@@ -467,6 +521,10 @@ pub fn record_with(db: &db::Database, job: &Job, run: &JobRun, next: Option<u64>
             j.last_run = Some(run.started);
         }
         j.next = next;
+        if suspend {
+            j.suspended = true;
+            j.next = None;
+        }
         b.put(JOBS, &key_job(&job.id), j.to_stored().to_text().as_bytes());
         if let Some(a) = attempt_after {
             let mut p = policy(store.as_ref(), &job.id)?;
@@ -483,11 +541,43 @@ pub fn record_with(db: &db::Database, job: &Job, run: &JobRun, next: Option<u64>
         items.push(("retry_at", next.map_or(Json::Null, |n| jx::s(&utc_text(n)))));
     }
     if run.status == "skipped" {
+        let err = run.error.as_deref().and_then(|e| json::parse(e).ok());
+        items.push(("why", err.as_ref().and_then(|e| e.str("code").map(|c| jx::s(c))).unwrap_or(Json::Null)));
+        // C27: a skip for a door's cause names it (`params.cause`: person_api, db_api, oauth_client)
+        if let Some(c) = err.as_ref().and_then(|e| e.get("params")).and_then(|p| p.str("cause")) {
+            items.push(("params", jx::obj(vec![("cause", jx::s(c))])));
+        }
+    }
+    if suspend {
+        items.push(("suspended", jx::b(true)));
         items.push(("why", run.error.as_deref().and_then(|e| json::parse(e).ok()).and_then(|e| e.str("code").map(|c| jx::s(c))).unwrap_or(Json::Null)));
     }
     let summary = jx::obj(items).to_text().into_bytes();
     let e = audit_entry(db.name(), &run.actor, client, &format!("job {} run {}", run.job, run.n), journal::audit::Action::Write, Some(summary));
-    db.commit(b, &[e]).map_err(|e| format!("the run could not be recorded: {}", e))
+    let entries = if audited { vec![e] } else { Vec::new() };
+    db.commit(b, &entries).map_err(|e| format!("the run could not be recorded: {}", e))
+}
+
+/// A scheduled run refused because the token (or authorization) the job was made through is gone for good: the run is recorded `error`
+/// with code `job.token_gone` and the job is SUSPENDED in the same commit - one audit entry (authz-b2 R15, C8).
+pub fn record_suspension(db: &db::Database, job: &Job, client: &str, actor: &str, title: &str) -> Result<JobRun, String> {
+    let n = next_run_number(db.store().as_ref(), &job.id)?;
+    let now = now_ms();
+    let error = Some(jx::obj(vec![("code", jx::s(TOKEN_GONE_CODE)), ("title", jx::s(title)), ("program", jx::s(&job.program))]).to_text());
+    let run = JobRun { n, job: job.id.clone(), program: job.program.clone(), started: now, finished: now, status: "error", attempt: 1, output: String::new(), error, trigger: "schedule".into(), actor: actor.to_string() };
+    record_inner(db, job, &run, None, None, client, true, true)?;
+    Ok(run)
+}
+
+/// A scheduled run skipped because a reversible cause stands (`person_api`, `db_api` or `oauth_client`): ALWAYS recorded as a run (C23);
+/// `audited` is true when the cause changed since the last skip.
+pub fn record_door_skip(db: &db::Database, job: &Job, cause: &str, now: u64, next: Option<u64>, client: &str, audited: bool) -> Result<JobRun, String> {
+    let n = next_run_number(db.store().as_ref(), &job.id)?;
+    let why = SkipWhy::DoorOff;
+    let error = jx::obj(vec![("code", jx::s(why.code())), ("title", jx::s(why.title())), ("params", jx::obj(vec![("cause", jx::s(cause))])), ("was_due_at", job.next.map_or(Json::Null, |t| jx::s(&utc_text(t))))]).to_text();
+    let run = JobRun { n, job: job.id.clone(), program: job.program.clone(), started: now, finished: now, status: "skipped", attempt: 0, output: String::new(), error: Some(error), trigger: "schedule".into(), actor: "scheduler".into() };
+    record_inner(db, job, &run, next, None, client, false, audited)?;
+    Ok(run)
 }
 
 fn next_run_number(r: &dyn store::Rd, id: &str) -> Result<u64, String> {
@@ -558,6 +648,9 @@ pub fn execute(job: &Job, x: Exec, next: Option<u64>) -> Result<JobRun, String> 
 /// The error code of a run the owner's missing run right refused (the code a program is given when a file is refused, too).
 pub const REFUSED_CODE: &str = "sys.permission.denied";
 
+/// The code of a run refused because the token (or authorization) the job was made through is gone for good (authz-b2 R15).
+pub const TOKEN_GONE_CODE: &str = "job.token_gone";
+
 /// Records a run that was not started: the owner has no standing in the database or does not hold the program's run right (X12).  The run
 /// is `error`, its error says `code` and `title`.
 #[allow(clippy::too_many_arguments)]
@@ -616,11 +709,15 @@ pub enum SkipWhy {
     Missed,
     /// The database's jobs are paused (`jobs_paused`: a restored database starts so): the run is skipped, never run later.
     Paused,
+    /// The job was made through a token or an OAuth door, and a reversible cause (the person's `api` flag, the database's `api_enabled`,
+    /// a disabled client) stands now (authz-b2 F11).
+    DoorOff,
 }
 
 impl SkipWhy {
     pub fn code(self) -> &'static str {
         match self {
+            SkipWhy::DoorOff => "job.skipped.door_off",
             SkipWhy::Overlap => "job.skipped.overlap",
             SkipWhy::Missed => "job.skipped.missed",
             SkipWhy::Paused => "job.skipped.paused",
@@ -628,6 +725,7 @@ impl SkipWhy {
     }
     fn title(self) -> &'static str {
         match self {
+            SkipWhy::DoorOff => "The door the job was made through is switched off (the person's api flag, the database's api_enabled or the app's client), so the run was skipped.",
             SkipWhy::Overlap => "The time came while the previous run was still going, so it was not started again.",
             SkipWhy::Missed => "The server was not running at this time, so the run was skipped as the job says.",
             SkipWhy::Paused => "The database's jobs are paused (jobs_paused), so the run was skipped and will not run later.",
@@ -758,7 +856,7 @@ mod tests {
 
     #[test]
     fn a_job_shows_times_as_rfc_3339_and_stores_milliseconds() {
-        let j = Job { id: "a".into(), program: "p".into(), args: vec![], owner: "u".into(), schedule: Schedule::Manual, time_ms: Some(2500), output_bytes: None, created: 1_700_000_000_000, next: None, last_run: None };
+        let j = Job { id: "a".into(), program: "p".into(), args: vec![], owner: "u".into(), schedule: Schedule::Manual, time_ms: Some(2500), output_bytes: None, created: 1_700_000_000_000, next: None, last_run: None, made_by: None, suspended: false };
         let shown = j.to_json();
         assert_eq!(shown.str("created_at"), Some("2023-11-14T22:13:20.000Z"));
         assert!(shown.to_text().contains("\"time_seconds\":2.5"));

@@ -56,6 +56,10 @@ impl System {
                 }
                 let (old, new) = (current.value(def), target.value(def));
                 if old != new {
+                    // authz-b2 F9: an import never loosens `rights.second_person` from required: the live, tighter value is kept
+                    if def.name == "rights.second_person" && old.as_text() == Some("required") && new.as_text() != Some("required") {
+                        continue;
+                    }
                     if def.name == "backup_scope" {
                         if let Err(m) = self.check_backup_scope(new.as_text().unwrap_or("all")) {
                             problems.push(m);

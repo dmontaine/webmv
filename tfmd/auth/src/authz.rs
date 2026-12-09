@@ -302,9 +302,26 @@ impl<'a> Subject<'a> {
 
     fn is_admin(&self) -> bool {
         match self.user {
-            Some(u) => u.admin,
-            None => self.principal.is_some_and(|p| p.elevated),
+            // a person who administers a database is "in the administration" too: the door then asks which privilege (authz-b2)
+            Some(u) => u.admin || !u.db_admin.is_empty(),
+            None => self.principal.is_some_and(|p| p.elevated || p.db_admin),
         }
+    }
+
+    /// authz-b2 B2-4: the person administers database `db` (their LIVE set), in admin mode, at the API door, with no token.
+    pub fn db_admin_of(&self, db: &str) -> bool {
+        if self.door != Door::Api || self.has_token() || !self.elevated {
+            return false;
+        }
+        match self.user {
+            Some(u) => u.db_admin.contains(db),
+            None => self.principal.is_some_and(|p| p.db_admin),
+        }
+    }
+
+    /// The principal holds the `promote` right of a deployer in the database (the grant's own member).
+    fn deployer(&self) -> bool {
+        self.principal.is_some_and(|p| p.promote)
     }
 
     /// Admin role, admin mode, no token: the one rule of an administrator's routes (`system.admin`).
@@ -390,6 +407,8 @@ pub struct Object<'a> {
     pub audience_name: &'a str,
     /// `system.admin` / `db.admin`: what the door asks of the person's admin privileges (the door map); the closed default is all twelve.
     pub admin_need: AdminNeed,
+    /// `system.admin` / `db.admin`: the route is marked `db_admin` in the door map (authz-b2 B2-6): the administrator of `db` passes.
+    pub db_admin_ok: bool,
     /// A subroutine declares `runs_as` (definer rights).  None is a fault where a decision needs it, never a quiet "no".
     pub runs_as: Option<bool>,
     /// Whether an operation needs admin mode (`catalog.admin_op`): Some when the door already knows, None to ask the facts, lazily.
@@ -492,6 +511,11 @@ impl<'a> Object<'a> {
     }
     pub fn admin(mut self, need: AdminNeed) -> Object<'a> {
         self.admin_need = need;
+        self
+    }
+    /// The door map marks the route `db_admin`: the administrator of the database passes it (authz-b2 B2-6).
+    pub fn db_admin_ok(mut self, on: bool) -> Object<'a> {
+        self.db_admin_ok = on;
         self
     }
 }
@@ -772,6 +796,10 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
             if subject.has_token() {
                 return Err(Denied::denied("role", "An API token never promotes a deployment. Promote from a signed-in session."));
             }
+            // a deployer (authz-b2 B2-15, F6): a cookie session at the API door, whatever `developers_promote` says
+            if subject.deployer() && subject.door == Door::Api {
+                return Ok(());
+            }
             if !facts.developers_promote(object.db) {
                 return Err(if subject.is_admin() {
                     Denied::denied("admin_mode", "Promoting is administration. Enter admin mode first, or an admin may turn on developers_promote for this database.")
@@ -781,9 +809,9 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
             }
             Ok(())
         }
-        Privilege::SystemAdmin => admin_mode(subject, object.admin_need),
+        Privilege::SystemAdmin => admin_mode_of(subject, object, facts),
         Privilege::DbAdmin => {
-            admin_mode(subject, object.admin_need)?;
+            admin_mode_of(subject, object, facts)?;
             match facts.db_exists(object.db) {
                 Err(e) => Err(Denied::fault(e)),
                 Ok(false) => Err(no_db(object.db)),
@@ -860,7 +888,7 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
         Privilege::OauthGate => oauth_gate(subject, object, facts),
         Privilege::OauthConsent => consent(subject, object, facts).map(|_| ()),
         Privilege::OpsAll => {
-            if subject.holds(AdminNeed::All) {
+            if subject.holds(AdminNeed::All) || subject.db_admin_of(object.db) {
                 Ok(())
             } else if subject.in_admin_mode() {
                 Err(Denied::privilege(AdminNeed::All))
@@ -870,7 +898,7 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
         }
         Privilege::BulkCancel => {
             let p = standing(subject, object)?;
-            if object.owner == Some(p.user.as_str()) || (p.elevated && AdminNeed::All.met_by(p.privs)) {
+            if object.owner == Some(p.user.as_str()) || (p.elevated && AdminNeed::All.met_by(p.privs)) || (p.elevated && p.db_admin && subject.door == Door::Api) {
                 Ok(())
             } else if p.elevated && !p.privs.is_empty() {
                 // a partial administrator in admin mode: the privilege is what is missing (W1, C3)
@@ -923,8 +951,9 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
                 Some(b) => b,
                 None => facts.admin_only_op().map_err(Denied::fault)?,
             };
-            if needs && p.elevated && !p.privs.is_empty() {
-                // in admin mode with some privileges, not all twelve: the privilege is what is missing (W1, C3)
+            if needs && p.elevated && (!p.privs.is_empty() || p.db_admin) {
+                // in admin mode with some privileges, not all twelve (or the administrator of one database): the privilege is what is
+                // missing (W1, C3; authz-b2 C21: a db_admin's refused promote names it, it is not told to "enter admin mode")
                 Err(Denied::privilege(AdminNeed::All))
             } else if needs {
                 Err(Denied::denied("admin_mode", "This change needs admin mode: an administrator enters it first."))
@@ -1069,6 +1098,18 @@ fn db_level(subject: &Subject, min: Level, object: &Object) -> Result<(), Denied
         return Err(Denied::denied("role", must_be(min, object.db)));
     }
     Ok(())
+}
+
+/// `admin_mode`, with the db_admin arm (authz-b2 B2-6): a route marked `db_admin` also passes for the administrator of the object's
+/// database - one that EXISTS (an entry naming no database is ignored, F2).  Every other answer is `admin_mode`'s.
+fn admin_mode_of(subject: &Subject, object: &Object, facts: &dyn FactSource) -> Result<(), Denied> {
+    match admin_mode(subject, object.admin_need) {
+        Err(d) if object.db_admin_ok && !object.db.is_empty() && subject.db_admin_of(object.db) => match facts.db_exists(object.db) {
+            Ok(true) => Ok(()),
+            _ => Err(d),
+        },
+        r => r,
+    }
 }
 
 /// The admin role's rule: no token, the admin role, admin mode.

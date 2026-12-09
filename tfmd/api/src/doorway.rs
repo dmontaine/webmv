@@ -116,6 +116,10 @@ pub fn whoami(ctx: &mut Ctx) -> ApiResult<Response> {
     if let (Json::Obj(m), None) = (&mut body, &id.token) {
         m.push(("admin_privileges".to_string(), jx::arr_s(id.user.admin_privileges.names())));
     }
+    // authz-b2 C20: the databases the person administers, always shown (an empty list when none), a token's caller too
+    if let Json::Obj(m) = &mut body {
+        m.push(("db_admin".to_string(), jx::arr_s(id.user.db_admin.iter().map(|s| s.as_str()))));
+    }
     // an app's token also says what it is for: its audience, its client and its authorization
     if let (Json::Obj(m), Some(t)) = (&mut body, &id.token) {
         m.extend(crate::oauth::whoami_members(t).into_iter().map(|(k, v)| (k.to_string(), v)));

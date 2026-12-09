@@ -310,9 +310,19 @@ pub fn put_audience(ctx: &mut Ctx) -> ApiResult<Response> {
             let list = |k: &str| -> Vec<String> { aud.arr(k).map(|a| a.iter().filter_map(|x| if let Json::Str(s) = x { Some(s.clone()) } else { None }).collect()).unwrap_or_default() };
             list("people").contains(&me.name) || level.as_ref().is_some_and(|l| list("roles").contains(l))
         };
-        let before_in = crate::apps::audience_of(&dbh, &app)?.is_some_and(|a| includes(&a));
+        let before = crate::apps::audience_of(&dbh, &app)?;
+        let before_in = before.as_ref().is_some_and(|a| includes(a));
         if includes(&aud) && !before_in {
             ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+        }
+        // authz-b2 F4, C25: the administrator of a database who does not hold the system's grants_admin (the door passed them by the
+        // db_admin arm) may only NARROW an audience: the people and the roles it names are each among those it had; a holder of
+        // grants_admin adds others as b1 W3 says (themself: admin_grants_admin, above)
+        if !ctx.ident()?.holds(auth::AdminNeed::One(auth::AdminPrivilege::GrantsAdmin)) {
+            let was = |k: &str| -> Vec<String> { before.as_ref().and_then(|a| a.arr(k)).map(|a| a.iter().filter_map(|x| if let Json::Str(s) = x { Some(s.clone()) } else { None }).collect()).unwrap_or_default() };
+            if roles.iter().any(|r| !was("roles").contains(r)) || people.iter().any(|p| !was("people").contains(p)) {
+                ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "Widening who sees an app needs the privilege that gives rights; narrowing does not.")?;
+            }
         }
     }
     let probs =if roles.is_empty() && people.is_empty() { vec![] } else { problems(ctx, &dbh, &st, &loaded, &app_json, &aud)? };

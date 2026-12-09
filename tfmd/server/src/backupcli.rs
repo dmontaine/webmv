@@ -637,6 +637,10 @@ fn run_restore(a: &Args, sys: &auth::System, json: bool, who: &str) -> Result<i3
         }
     }
     let from = a.opt("from").map(std::path::Path::new);
+    // authz-b2 F2: a database made now inherits no administrator from an earlier one of the same name
+    if let Some(n) = as_name {
+        sys.clear_db_admin_name(n, who, "local")?;
+    }
     let r = RestoreRequest { db: name, target, as_name, from };
     let doc = sys.restore_prepare(&r, who, "local").map_err(restore_failure)?;
     if json {

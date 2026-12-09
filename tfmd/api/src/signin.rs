@@ -61,6 +61,7 @@ fn session_body(user: &User, s: &ApiSession, extra: Vec<(&str, Json)>) -> String
         ("state", jx::s(state_name(&p))),
         ("user", jx::s(&user.name)),
         ("role", jx::s(if user.admin { "admin" } else { "none" })),
+        ("db_admin", jx::arr_s(user.db_admin.iter().map(|s| s.as_str()))),
         ("admin_password_set", jx::b(user.admin_hash.is_some())),
         ("elevated", jx::b(until.is_some())),
         ("expires_at", until.map_or(Json::Null, |u| jx::s(&http::timefmt::iso8601(u)))),
@@ -105,7 +106,7 @@ pub fn sign_in(ctx: &mut Ctx) -> ApiResult<Response> {
             } else {
                 Mfa::None
             };
-            let pending = Pending { change_password: user.state == State::MustChange, mfa, admin_password: user.admin && user.admin_hash.is_none() };
+            let pending = Pending { change_password: user.state == State::MustChange, mfa, admin_password: user.may_elevate() && user.admin_hash.is_none() };
             if api.sessions.live_for(&user.name, Api::now()) >= limits::SESSIONS_PER_PERSON {
                 return Err(ApiError::new(429, "session.too_many", format!("{} already has {} sessions open. Sign out of one, or wait for one to run out.", user.name, limits::SESSIONS_PER_PERSON))
                     .with("user", jx::s(&user.name))
@@ -264,7 +265,7 @@ pub fn set_admin_password(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
     session_only(ctx.door(), id, "scope", "A token has no admin password. Sign in as the person to do this.")?;
     let (user, s, elevated) = (id.user.clone(), id.session.clone(), id.elevated_until);
-    if !user.admin {
+    if !user.may_elevate() {
         return Err(ApiError::denied("role", "This needs the admin role."));
     }
     let pending = s.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -304,7 +305,7 @@ pub fn elevate(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
     session_only(ctx.door(), id, "scope", "A token cannot enter admin mode: tokens never carry admin rights. Sign in as the person to do this.")?;
     let (user, s) = (id.user.clone(), id.session.clone());
-    if !user.admin {
+    if !user.may_elevate() {
         // Before anything is read from the request: someone who does not hold the role has no admin mode.
         return Err(ApiError::denied("role", "This needs the admin role."));
     }
@@ -375,7 +376,7 @@ pub fn create_token(ctx: &mut Ctx) -> ApiResult<Response> {
     // A person's token lasts up to a year, a service user's up to two.
     let target_user = if target == me.name { Some(me.clone()) } else { ctx.api.sys.user(&target)? };
     // authz-b1 W6: a token FOR a privileged person is a credential act on them
-    if target != me.name && target_user.as_ref().is_some_and(|u| !u.admin_privileges.is_empty()) {
+    if target != me.name && target_user.as_ref().is_some_and(|u| u.is_privileged()) {
         id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     }
     let max = target_user.as_ref().map_or(auth::TOKEN_MAX_DAYS, |u| u.max_token_days());
@@ -408,7 +409,7 @@ pub fn create_token(ctx: &mut Ctx) -> ApiResult<Response> {
     let expires = Api::now() + days * 86_400_000;
     let (t, text) = ctx.api.sys.create_token(&target, db, role, &wanted, name, expires, &actor, &ctx.client).map_err(|m| ApiError::new(422, "token.not_acceptable", m))?;
     // authz-b1 W17, C25 h: a privileged person for whom another person made a token is told
-    if target != me.name && target_user.as_ref().is_some_and(|u| !u.admin_privileges.is_empty()) {
+    if target != me.name && target_user.as_ref().is_some_and(|u| u.is_privileged()) {
         let _ = ctx.api.sys.credential_notice(&target, "a token was made for you", &me.name);
     }
     let mut members = vec![("token".to_string(), jx::s(&text))];
@@ -454,10 +455,10 @@ pub fn revoke_token(ctx: &mut Ctx) -> ApiResult<Response> {
         return Err(ApiError::new(404, "token.not_found", "There is no such token."));
     }
     // authz-b1 W6: revoking a privileged person's token is a credential act on them
-    if t.user != me.name && ctx.api.sys.user(&t.user)?.is_some_and(|u| !u.admin_privileges.is_empty()) {
+    if t.user != me.name && ctx.api.sys.user(&t.user)?.is_some_and(|u| u.is_privileged()) {
         id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     }
-    let privileged_other = t.user != me.name && ctx.api.sys.user(&t.user)?.is_some_and(|u| !u.admin_privileges.is_empty());
+    let privileged_other = t.user != me.name && ctx.api.sys.user(&t.user)?.is_some_and(|u| u.is_privileged());
     ctx.api.sys.revoke_token(&tid, &actor_of(id), &ctx.client).map_err(ApiError::internal)?;
     ctx.api.sessions.remove_token(&tid);
     if privileged_other {

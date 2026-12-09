@@ -40,7 +40,7 @@ pub fn end_session(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.param("id").to_string();
     // authz-b1 W6: ending a privileged person's session is a credential act on them
     if let Some(s) = ctx.api.sessions.find_public(&id) {
-        if ctx.api.sys.user(&s.user)?.is_some_and(|u| !u.admin_privileges.is_empty()) {
+        if ctx.api.sys.user(&s.user)?.is_some_and(|u| u.is_privileged()) {
             ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
         }
     }
@@ -49,7 +49,7 @@ pub fn end_session(ctx: &mut Ctx) -> ApiResult<Response> {
     };
     let ident = ctx.ident()?;
     // authz-b1 W17, C25 h: a privileged person whose session another person ended is told
-    if s.user != ident.user.name && ctx.api.sys.user(&s.user)?.is_some_and(|u| !u.admin_privileges.is_empty()) {
+    if s.user != ident.user.name && ctx.api.sys.user(&s.user)?.is_some_and(|u| u.is_privileged()) {
         let _ = ctx.api.sys.credential_notice(&s.user, "a session of yours was ended", &ident.user.name);
     }
     let _ = ctx.api.sys.audit_note(

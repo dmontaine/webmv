@@ -118,7 +118,64 @@ pub const DOORS: &[(&str, AdminNeed)] = &[
     ("listOperations", AdminNeed::All),
     ("getOperation", AdminNeed::All),
     ("cancelOperation", AdminNeed::All),
+    // the databases a person administers (authz-b2 B2-2)
+    ("getDbAdmin", ADMIN_GRANTS),
+    ("putDbAdmin", ADMIN_GRANTS),
+    ("deleteDbAdmin", ADMIN_GRANTS),
 ];
+
+/// The routes the administrator of a database (`db_admin`) passes for that database (authz-b2 B2-5, B2-6, R7), the database from the
+/// path's `{db}`.  Every other route is never reached by `db_admin` alone: an unmapped door asks all twelve.  Never trust, break glass,
+/// drop, backups, the catalog's admin-only operations.
+pub const DB_ADMIN: &[&str] = &[
+    "putGrant",
+    "getGrant",
+    "deleteGrant",
+    "grantTargets",
+    "listDbRoles",
+    "createDbRole",
+    "updateDbRole",
+    "deleteDbRole",
+    "getAudience",
+    "putAudience",
+    "getDbSettings",
+    "patchDbSettings",
+    "getAiDbSettings",
+    "patchAiDbSettings",
+    "getAiDbStanding",
+    "putAiDbStanding",
+    "deleteAiDbStanding",
+    "getAdminPrinters",
+    "putAdminPrinters",
+    "configureFile",
+    "audit",
+    "verifyAudit",
+    "promoteDeployment",
+    // (C21: bulkPlan and bulkRun are NOT here - a db_admin plans and runs a bulk update by their own grant; only the undo of another
+    // person's run, and its cancel, is the administrator's)
+    "bulkUndo",
+    "listLocks",
+    "releaseLock",
+    "listOperations",
+    "getOperation",
+    "cancelOperation",
+    // a statement is judged by its parsed database (R7)
+    "sayRights",
+];
+
+/// True when the administrator of the route's database passes it.
+pub fn db_admin_ok(route_id: &str) -> bool {
+    DB_ADMIN.contains(&route_id)
+}
+
+/// The routes that can give a wide right (decrypt, os, an admin privilege, `db_admin`, `promote`, files made later) and so take the
+/// body member `step_up` (authz-b2 F7).  A unit test holds every such route to this list.
+pub const WIDE: &[&str] = &["putGrant", "sayRights", "putAdminPrivileges", "updateUser", "createUser", "putDbAdmin", "createRole", "updateRole", "createDbRole", "updateDbRole"];
+
+/// True when the route takes `step_up`.
+pub fn wide(route_id: &str) -> bool {
+    WIDE.contains(&route_id)
+}
 
 /// What the door of this route asks; a route the table does not name asks every privilege.
 pub fn need(route_id: &str) -> AdminNeed {
@@ -159,6 +216,30 @@ mod tests {
         assert!(missing.is_empty(), "admin doors the map does not name (they would ask all twelve): {:?}", missing);
         let stray: Vec<&str> = DOORS.iter().map(|(id, _)| *id).filter(|id| !ROUTES.iter().any(|r| r.id == *id && admin(r.access))).collect();
         assert!(stray.is_empty(), "names in the map that are no admin door: {:?}", stray);
+    }
+
+    /// authz-b2 F7, B2-6: the `wide` mark is on exactly the routes whose request takes `step_up`, every `db_admin` route is a real admin
+    /// route, and a route that can give a wide right (an admin privilege, the admin role, decrypt, os, promote, db_admin) is marked.
+    #[test]
+    fn the_wide_and_db_admin_marks_name_real_routes_and_every_route_that_can_give_a_wide_right_carries_the_wide_mark() {
+        for id in WIDE.iter().chain(DB_ADMIN.iter()) {
+            assert!(ROUTES.iter().any(|r| r.id == *id), "{} is no route", id);
+        }
+        for id in DB_ADMIN {
+            assert!(named(id), "{} is a db_admin route and must be a named admin door", id);
+        }
+        for r in ROUTES.iter() {
+            let takes_step_up = r.request.and_then(crate::openapi::request_members).is_some_and(|m| m.iter().any(|x| x == "step_up"));
+            assert_eq!(wide(r.id), takes_step_up, "{}: the wide mark and the request's step_up member go together", r.id);
+        }
+        // the routes that can give a wide right
+        for id in ["putGrant", "sayRights", "putAdminPrivileges", "updateUser", "createUser", "putDbAdmin", "createRole", "updateRole", "createDbRole", "updateDbRole"] {
+            assert!(wide(id), "{} can give a wide right and must carry the wide mark", id);
+        }
+        // never reached by db_admin alone: trust, break glass, backups, the system's own routes
+        for id in ["listTrust", "putTrust", "breakGlass", "createBackups", "createRestore", "swapRestore", "putAdminPrivileges", "putDbAdmin", "listUsers", "patchSystemSettings", "createUser"] {
+            assert!(!db_admin_ok(id), "{} is never a db_admin route", id);
+        }
     }
 
     #[test]

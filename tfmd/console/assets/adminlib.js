@@ -209,7 +209,7 @@ export function createUserPlan({ name, display, admin }) {
 }
 
 /** What a grant form holds as the body the server takes; only a narrowed file and a ticked field (by name) are sent. */
-export function buildGrantBody({ role, narrowing = {}, decrypt = {}, os = false, roles = [] }) {
+export function buildGrantBody({ role, narrowing = {}, decrypt = {}, os = false, roles = [], promote = false }) {
   const files = {};
   for (const [f, rs] of Object.entries(narrowing)) {
     const have = RIGHTS.filter((r) => (rs || []).includes(r));
@@ -223,11 +223,13 @@ export function buildGrantBody({ role, narrowing = {}, decrypt = {}, os = false,
   // the console always sends both defaults and the roles (authz-a C45 5): a grant that names a file reaches only the files it names, as before
   const body = { role, files, decrypt: dec, default_files: Object.keys(files).length ? [] : [...RIGHTS], default_programs: [...RIGHTS], roles: [...roles] };
   if (os) body.os = true;
+  if (promote && role === 'developer') body.promote = true;
   return body;
 }
 
-/** The steps of the access ladder, lowest first; `admin` (database admin) is shown greyed: it comes with a later round. */
-export const LADDER = ['none', 'read_only', 'read_write', 'developer', 'custom'];
+/** The steps of the access ladder, lowest first.  `Database admin` is a step of its own that the editor adds after Custom (it is a person's
+ *  state, not a grant: its own route, the typed name and a second-factor code). */
+export const LADDER = ['none', 'read_only', 'read_write', 'developer', 'deployer', 'custom'];
 
 /** Which step of the ladder a stored grant is (`none` for no grant, `custom` for anything that is not exactly a preset). */
 export function ladderOf(g) {
@@ -236,7 +238,7 @@ export function ladderOf(g) {
   const df = g.default_files === undefined ? RIGHTS : g.default_files;
   const dp = g.default_programs === undefined ? RIGHTS : g.default_programs;
   const same = (a, b) => a.length === b.length && b.every((x) => a.includes(x));
-  if (g.role === 'developer') return same(df, RIGHTS) && same(dp, RIGHTS) ? 'developer' : 'custom';
+  if (g.role === 'developer') return same(df, RIGHTS) && same(dp, RIGHTS) ? (g.promote ? 'deployer' : 'developer') : 'custom';
   if (same(df, RIGHTS) && same(dp, RIGHTS)) return 'read_write';
   if (same(df, ['read']) && dp.length === 0) return 'read_only';
   return 'custom';
@@ -245,8 +247,9 @@ export function ladderOf(g) {
 /** The body of a preset step; `keep` says whether the encrypted fields read in clear and the os grant stay (the person's choice, ticked as delivered). */
 export function presetBody(step, g, keep = { decrypt: true, os: true }) {
   const all = [...RIGHTS];
-  const level = step === 'developer' ? 'developer' : 'user';
+  const level = step === 'developer' || step === 'deployer' ? 'developer' : 'user';
   const body = { role: level, files: {}, default_files: step === 'read_only' ? ['read'] : all, default_programs: step === 'read_only' ? [] : all, roles: [...((g && g.roles) || [])] };
+  if (step === 'deployer') body.promote = true;
   body.decrypt = keep.decrypt && g && g.decrypt ? g.decrypt : {};
   if (keep.os && g && g.os) body.os = true;
   return body;
@@ -267,7 +270,7 @@ export function grantState(g, targets) {
 }
 
 /** The plan of giving or changing a person's grant in one database. `before` is the grant they hold (or null). */
-export function grantPlan({ user, db, before, body, preview = null }) {
+export function grantPlan({ user, db, before, body, preview = null, etag = null }) {
   const lines = [];
   const words = roleWords(body.role);
   if (!before) lines.push(t('admin.plan.grant.give', { user, role: roleName(body.role), db, words }));
@@ -286,7 +289,36 @@ export function grantPlan({ user, db, before, body, preview = null }) {
   if (preview && preview.level && preview.level.words) lines.push(preview.level.words);
   const sent = lost.length ? { ...body, allow_lost: true } : body;
   const path = `/system/users/${enc(user)}/grants/${enc(db)}`;
-  return plan(t(before ? 'admin.plan.grant.title_change' : 'admin.plan.grant.title_give', { user, db }), lines, 'PUT', path, sent, t('admin.plan.grant.confirm'), null);
+  // authz-b2: a wide give (an encrypted field read in clear, the os grant, the deployer's promote) asks for a fresh second-factor code
+  const wide = grantIsWide(before, body);
+  if (body.promote && !(before && before.promote)) lines.push(t('admin.plan.grant.promote'));
+  if (wide) lines.push(t('admin.plan.grant.stepup'));
+  const p = plan(t(before ? 'admin.plan.grant.title_change' : 'admin.plan.grant.title_give', { user, db }), lines, 'PUT', path, sent, t('admin.plan.grant.confirm'), null);
+  p.stepUp = wide;
+  p.headers = etag ? { 'If-Match': etag } : null;
+  return p;
+}
+
+/** Whether the grant's new body gives a wide right the old one did not hold (decrypt, os, promote): the server asks for a step-up code then. */
+export function grantIsWide(before, body) {
+  const had = (before && before.decrypt) || {};
+  for (const [f, v] of Object.entries(body.decrypt || {})) {
+    const old = had[f] || [];
+    if ((v || []).some((x) => !old.includes(x))) return true;
+  }
+  if (body.os && !(before && before.os)) return true;
+  if (body.promote && !(before && before.promote)) return true;
+  return false;
+}
+
+/** The plan of making a person the administrator of one database: the typed name and a step-up code are asked. */
+export function dbAdminPlan({ user, db, give, etag }) {
+  const path = `/system/users/${enc(user)}/db-admin/${enc(db)}`;
+  const lines = give ? [t('admin.plan.dbadmin.give', { user, db }), t('admin.plan.dbadmin.reach'), t('admin.plan.grant.stepup')] : [t('admin.plan.dbadmin.take', { user, db })];
+  const p = plan(t(give ? 'admin.plan.dbadmin.title_give' : 'admin.plan.dbadmin.title_take', { user, db }), lines, give ? 'PUT' : 'DELETE', path, give ? { confirm_name: user } : undefined, t(give ? 'admin.plan.dbadmin.confirm_give' : 'admin.plan.dbadmin.confirm_take'), give ? user : null);
+  p.stepUp = give;
+  p.headers = etag ? { 'If-Match': etag } : null;
+  return p;
 }
 
 /** One item of a preview's `lost` in words: `file orders (read, update)`, `file every other (read)`, `os`. */

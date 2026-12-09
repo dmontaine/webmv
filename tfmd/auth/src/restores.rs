@@ -560,11 +560,17 @@ impl System {
                     }
                     // authz-b1 W5: a person absent live comes back with NO admin privileges (a restore never gives anyone administration)
                     let mut back = ru.clone();
-                    if !back.admin_privileges.is_empty() {
+                    // authz-b2 B2-10: nor db_admin (the puppet-rule record is not on the person: the live ones stay, C24)
+                    let stale = !back.db_admin.is_empty();
+                    back.db_admin.clear();
+                    let had_privileges = !back.admin_privileges.is_empty();
+                    if had_privileges {
                         admin_dropped.push(jx::obj(vec![("person", jx::s(name)), ("privileges", jx::arr_s(back.admin_privileges.names()))]));
                         back.admin_privileges = crate::AdminSet::NONE;
                         back.admin = false;
                         back.admin_hash = None;
+                    }
+                    if had_privileges || stale {
                         batch.put(ks::USERS, name.as_bytes(), back.to_json().to_text().as_bytes());
                     }
                     final_users.insert(name.clone(), back);
@@ -676,7 +682,7 @@ impl System {
             }
         };
         // the rotation records: the live ones are newer and win - a rotation's history never goes back with a restore (section 12 item 4)
-        for prefix in [crate::rotation::PREFIX, crate::rekey::PREFIX, "after_theft/"] {
+        for prefix in [crate::rotation::PREFIX, crate::rekey::PREFIX, "after_theft/", crate::system::ACTED_PREFIX] {
             let end = store::prefix_end(prefix.as_bytes());
             for (key, _) in st.range(ks::ACTION_CONFIRMATIONS, Some(prefix.as_bytes()), end.as_deref(), store::Direction::Forward, None).map_err(|e| e.to_string())? {
                 batch.delete(ks::ACTION_CONFIRMATIONS, &key);

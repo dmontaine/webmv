@@ -347,6 +347,48 @@ and `auditor` (`audit_read`); a set that is none of them is shown as `custom`, a
   `revoke operator from pat`, and the command `wmv user admin NAME --privileges a,b | --all | --none`, do the same. The console's
   People page has an Administration card with the twelve boxes and the three presets.
 
+### The administrator of one database, the deployer and the step-up (authz-b2, 9 Dec 2026)
+
+- **`db_admin`** makes a person the administrator of one database. In admin mode, in a cookie session, they manage grants, roles, the
+  audience, the database's settings, its audit, its locks and operations, and promote there - for that database and no other. They never
+  reach the system's trust, break glass, backups, the keys, another database, or the privilege that gives privileges: a `db_admin` gives no
+  wide right, never widens themself or a peer (403 `rights.self`, or 403 reason `privilege` for a peer). A token, an MCP agent and a job never
+  carry it. It is given with `PUT /system/users/{name}/db-admin/{db}` (typed name, step-up code, If-Match), by the sentence
+  `grant db_admin of main to pat`, or at the machine with `wmv user db-admin NAME --db DB --give`. A database made again under the name of an earlier
+  one inherits nothing: the name is cleared from every list when a database is made, by the API, the command line or a copy restore.
+- **The deployer** is a developer whose grant carries `promote: true`. In a cookie session they put a program candidate live in that database
+  whatever `developers_promote` says; never through a token, MCP or a job. Giving it is a wide give.
+- **The step-up.** A wide give (`decrypt`, `os`, `promote`, the admin role, an admin privilege, db_admin) through the API asks for
+  `step_up: {"code": "NNNNNN"}` - a fresh code of the giver's authenticator, spent by the act. Order of refusals: 404, 412 or 428, 422 for the body, 403 reason
+  `privilege`, 403 `rights.self` or reason `second_person`, 422 `rights.confirm`, the 409s (`admin.last_holder`, `rights.would_lose`,
+  `rights.revoke_too_wide`), 403 reason `step_up` (missing or reused), 401 for a wrong code (it counts toward the elevation lock, 429 when reached). The
+  refusal for a missing code says only "This change needs a fresh second-factor code."; send the next code of your authenticator as
+  `step_up: {"code": "NNNNNN"}`. A code used already answers the same reason with `params.reused: true` (it does not count as a wrong attempt). A `step_up` sent
+  where the act needs none is ignored. The command line asks for none: it is the machine's own authority and is audited.
+- **A role edit** (`PUT /system/roles/{name}`, `PUT /dbs/{db}/roles/{name}`) is a wide give when a holder's decrypt reach grows - the role now
+  reads a file whose fields that holder's own grant names - and then takes `step_up` and `admin_grants_admin` (judged per holder; an
+  administrator's admin arm is not reach). Creating a role gives nobody anything; a `step_up` sent with it is ignored.
+- **A database's audience.** A `db_admin` who does not hold the system's `grants_admin` may only narrow an app's audience (the people and the
+  roles it names are each among those it had); widening it is 403 reason `privilege`. A holder of `grants_admin` adds people and roles as
+  before (themself: `admin_grants_admin`). A `db_admin` runs programs, definer-rights and os-approved ones included, only as their own grant gives. `GET /dbs` lists a
+  `db_admin` without a system privilege their own databases and those their grants reach, not every database.
+- **What a `db_admin` does not have.** No data arm: records, programs, the catalog and a bulk plan or run are decided by their own grant in the
+  database, exactly as for any person; only the undo (and cancel) of another person's bulk run is theirs, and another person's operation shows
+  them its state and counts, never its result. A loosening of the database's settings (or un-marking a file sensitive) is refused naming
+  `settings_admin`, then `admin_grants_admin`; a role edit that widens a role they hold is 403 `rights.self`, and one a peer administrator
+  holds is 403 reason `privilege` (`admin_grants_admin`). A person who administers a database is "privileged" for the acts on people (lock, remove,
+  password, flags, tokens, sessions, notices). A promotion refused because it holds a change only a full administrator makes says so.
+- **A notice** names who acted by user name (`ann`), never the audit text (`ann (elevated)`).
+- **`rights.second_person`** (`self` delivered, `required`): under `required` nobody widens their own rights, and a person is refused (403
+  reason `second_person`) widening the rights of the one who, within 24 hours, made them, gave them an admin privilege or db_admin, or reset or
+  enrolled a credential of theirs (the server detects and delays; it cannot prove two humans). A system restore, a settings import and a profile
+  change keep `required` when it is the live value; set to `required` in the studio, it can be set back to `self` only at the machine
+  (`wmv settings set rights.second_person self`), which tells every usable holder.
+- **Jobs outlive no token.** A job made through a personal token or an app remembers it. When the token is revoked, expires or the app's
+  authorization or client is removed, a scheduled run suspends the job (one `error` run, `job.token_gone`) and a manual run is 409 `job.cannot_run`;
+  when a switch that can return is off (the person's `api` flag, `api_enabled`, a disabled client) a scheduled run is skipped (`job.skipped.door_off`),
+  recorded once per change. A person updating the job in a session takes it over and clears both.
+
 Every door asks one function: the API's routes, a handler's own checks, the agent door, the sign-in for apps and the apps themselves all put the same question - who is asking, what for (a privilege), of what - to one place, and the privileges it knows (`db.use`, `db.develop`, `db.raw_read`, `file.read`, `file.create`, `file.update`, `file.delete`, `file.run`, `program.run`, `db.promote`, `system.admin`, `db.admin` and the rest) are the names a later page of graded rights will use.
 
 A grant narrows a developer or a user to particular files and rights (`read`, `create`, `update`, `delete`, `run`) with

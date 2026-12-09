@@ -6,7 +6,7 @@
 
 use crate::adminpriv::AdminSet;
 use crate::jx::{self, Get};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use text::json::Json;
 
 /// What a person is in ONE database, from least to most: the two per-database roles. The third
@@ -187,11 +187,14 @@ pub struct Grant {
     pub(crate) default_programs: Option<Rights>,
     /// The named roles the person holds in this database besides the grant's own part.
     pub(crate) roles: Vec<String>,
+    /// The deployer's right (authz-b2 B2-15): may promote a deployment of this database in a cookie session, whatever
+    /// `developers_promote` says.  Omitted from the stored grant when false.
+    pub promote: bool,
 }
 
 impl Grant {
     pub fn new(role: Level) -> Grant {
-        Grant { role, files: BTreeMap::new(), decrypt: BTreeMap::new(), os: false, default_files: None, default_programs: None, roles: Vec::new() }
+        Grant { role, files: BTreeMap::new(), decrypt: BTreeMap::new(), os: false, default_files: None, default_programs: None, roles: Vec::new(), promote: false }
     }
 
     /// The grant's own level (the level a named role gives is added by `System::level_in`: ask that for what a person IS).
@@ -213,7 +216,7 @@ impl Grant {
     pub fn extra_members(&self) -> Vec<(String, Json)> {
         let mut v = Vec::new();
         if let Json::Obj(m) = self.to_json() {
-            v.extend(m.into_iter().filter(|(k, _)| k == "default_files" || k == "default_programs" || k == "roles"));
+            v.extend(m.into_iter().filter(|(k, _)| k == "default_files" || k == "default_programs" || k == "roles" || k == "promote"));
         }
         v
     }
@@ -262,6 +265,7 @@ impl Grant {
         match (self.role, df, dp) {
             (Level::User, d, p) if d == Rights::ALL && p == Rights::ALL => "read_write",
             (Level::User, d, p) if d == read && p == Rights::NONE => "read_only",
+            (Level::Developer, d, p) if d == Rights::ALL && p == Rights::ALL && self.promote => "deployer",
             (Level::Developer, d, p) if d == Rights::ALL && p == Rights::ALL => "developer",
             _ => "custom",
         }
@@ -283,6 +287,9 @@ impl Grant {
         if !self.roles.is_empty() {
             items.push(("roles", jx::arr_s(self.roles.iter().map(|s| s.as_str()))));
         }
+        if self.promote {
+            items.push(("promote", Json::Bool(true)));
+        }
         jx::obj(items)
     }
 
@@ -303,6 +310,7 @@ impl Grant {
         let role = Level::check_role(j.str("role").ok_or_else(inv)?).map_err(ModelError::Retired)?;
         let mut g = Grant::new(role);
         g.os = matches!(j.get("os"), Some(Json::Bool(true)));
+        g.promote = matches!(j.get("promote"), Some(Json::Bool(true)));
         for (f, v) in j.object("files").into_iter().flatten() {
             let Json::Arr(names) = v else { return Err(inv()) };
             let mut r = Rights::NONE;
@@ -411,6 +419,9 @@ pub struct User {
     pub admin: bool,
     /// The admin privileges the person holds (authz-b1 B1, B2): all twelve is Full administrator.
     pub admin_privileges: AdminSet,
+    /// The databases this person administers (authz-b2 B2-1): byte-sorted, unique.  Omitted from the stored record when empty
+    /// (nothing is written at open).
+    pub db_admin: BTreeSet<String>,
     /// The separate admin password (Argon2id), set at the first sign-in of a new admin; it must
     /// differ from the sign-in password. None until set.
     pub admin_hash: Option<String>,
@@ -451,7 +462,7 @@ pub fn valid_tag(l: &str) -> bool {
 
 impl User {
     pub fn to_json(&self) -> Json {
-        jx::obj(vec![
+        let mut items = vec![
             ("name", jx::s(&self.name)),
             ("display", jx::s(&self.display)),
             ("hash", jx::s(&self.hash)),
@@ -470,7 +481,43 @@ impl User {
             ("owner", self.owner.as_deref().map_or(Json::Null, jx::s)),
             // (no `locked_until`: the lock-out is kept in `SIGNIN_STATE`, not on the user's record)
             ("grants", Json::Obj(self.grants.iter().map(|(d, g)| (d.clone(), g.to_json())).collect())),
-        ])
+        ];
+        if !self.db_admin.is_empty() {
+            items.push(("db_admin", jx::arr_s(self.db_admin.iter().map(|s| s.as_str()))));
+        }
+        jx::obj(items)
+    }
+
+    /// Privileged in b1 W6's full sense (authz-b2 R9, P10): any admin privilege, or the administration of any database.  Acts on such a person
+    /// (lock, remove, password, flags, tokens, sessions, notices) need `admin_grants_admin`.
+    pub fn is_privileged(&self) -> bool {
+        !self.admin_privileges.is_empty() || !self.db_admin.is_empty()
+    }
+
+    /// How long a person's act on another counts for the puppet rule (authz-b2 F3): 24 hours.
+    pub const PUPPET_WAIT_MS: u64 = 24 * 60 * 60 * 1000;
+
+    /// The person's name inside an actor text (`ann`, `ann (elevated)`, `token t1 (ann)`); None for the machine's own (`local`, empty).
+    pub fn actor_key(actor: &str) -> Option<String> {
+        let a = match actor.strip_prefix("token ") {
+            Some(r) => r.rsplit_once('(').map_or(r, |x| x.1).trim_end_matches(')'),
+            None => actor.split(' ').next().unwrap_or(actor),
+        };
+        if a.is_empty() || a == "local" {
+            None
+        } else {
+            Some(a.to_string())
+        }
+    }
+
+    /// True when the person administers database `db` (authz-b2).
+    pub fn is_db_admin(&self, db: &str) -> bool {
+        self.db_admin.contains(db)
+    }
+
+    /// True when the person may elevate: any admin privilege or any `db_admin` (authz-b2 B2-4).
+    pub fn may_elevate(&self) -> bool {
+        self.admin || !self.db_admin.is_empty()
     }
 
     /// The longest a token of this user may live: a person's, a year; a service user's, two years
@@ -551,6 +598,21 @@ impl User {
             last_signin: j.num("last_signin").ok_or_else(inv)?,
             admin: !admin_privileges.is_empty(),
             admin_privileges,
+            db_admin: match j.arr("db_admin") {
+                Some(a) => {
+                    let mut set = BTreeSet::new();
+                    for x in a {
+                        match x {
+                            Json::Str(s) => {
+                                set.insert(s.clone());
+                            }
+                            _ => return Err(inv()),
+                        }
+                    }
+                    set
+                }
+                None => BTreeSet::new(),
+            },
             admin_hash: j.str("admin_hash").map(str::to_string),
             ai: j.boolean("ai").unwrap_or(false),
             api: j.boolean("api").unwrap_or(false),
@@ -571,7 +633,7 @@ impl User {
 
     /// True when sign-in must include a second factor: the admin role.
     pub fn mfa_required(&self) -> bool {
-        self.admin
+        self.may_elevate()
     }
 
     /// What the API may show of the user: never the hash or the sealed secret.
@@ -582,7 +644,8 @@ impl User {
             ("state", jx::s(self.state.name())),
             ("role", jx::s(if self.admin { "admin" } else { "none" })),
             ("admin_privileges", jx::arr_s(self.admin_privileges.names())),
-            ("totp_enrolled", jx::b(self.totp.is_some())),
+            ("db_admin", jx::arr_s(self.db_admin.iter().map(|s| s.as_str()))),
+            ("totp_enrolled",jx::b(self.totp.is_some())),
             ("admin_password_set", jx::b(self.admin_hash.is_some())),
             ("created_at", jx::s(&http::timefmt::iso8601(self.created))),
             ("last_signin_at", if self.last_signin == 0 { Json::Null } else { jx::s(&http::timefmt::iso8601(self.last_signin)) }),
@@ -794,6 +857,10 @@ pub struct Principal {
     pub(crate) elevated: bool,
     /// The admin privileges the person holds NOW (authz-b1 W1): what the inner admin checks ask.  Empty unless `elevated`.
     pub(crate) privs: AdminSet,
+    /// The person administers THIS database (authz-b2 B2-4): in admin mode, no token, the database in their live `db_admin` set.
+    pub(crate) db_admin: bool,
+    /// The grant is a deployer's (authz-b2 B2-15): it may promote a deployment of this database in a cookie session.
+    pub(crate) promote: bool,
     /// The database's `users_read_raw` setting: users (not only developers) may read raw records.
     pub(crate) raw_read: bool,
 }
@@ -806,6 +873,8 @@ impl Principal {
         self.os = false;
         self.elevated = false;
         self.privs = AdminSet::NONE;
+        self.db_admin = false;
+        self.promote = false;
         self
     }
 
@@ -820,7 +889,7 @@ impl Principal {
     pub fn for_test(user: &str, level: Level, files: BTreeMap<String, Rights>, decrypt: BTreeMap<String, Vec<u32>>) -> Principal {
         let mut g = Grant::new(level);
         g.files = files;
-        Principal { user: user.to_string(), level, parts: vec![Part::of_grant(&g)], decrypt, token: None, ai: false, os: false, elevated: false, privs: AdminSet::NONE, raw_read: false }
+        Principal { user: user.to_string(), level, parts: vec![Part::of_grant(&g)], decrypt, token: None, ai: false, os: false, elevated: false, privs: AdminSet::NONE, db_admin: false, promote: false, raw_read: false }
     }
 
     /// Names a file in the principal's grant with exactly these rights: as a grant that names a file does (a principal that named none has

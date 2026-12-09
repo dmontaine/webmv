@@ -222,6 +222,24 @@ pub fn parse_admin(s: &str) -> Result<Option<AdminStmt>, SayError> {
     Ok(Some(AdminStmt { grant, names, preset: preset.map(str::to_string), user }))
 }
 
+/// authz-b2 B2-2: `grant db_admin on DB to NAME` / `revoke db_admin on DB from NAME` as (give, database, person); None for any other
+/// sentence.  Words are matched without regard to case.
+pub fn parse_db_admin(s: &str) -> Option<(bool, String, String)> {
+    let t: Vec<&str> = s.split_whitespace().collect();
+    if t.len() != 6 || !t[1].eq_ignore_ascii_case("db_admin") || !t[2].eq_ignore_ascii_case("on") {
+        return None;
+    }
+    let give = t[0].eq_ignore_ascii_case("grant");
+    if !give && !t[0].eq_ignore_ascii_case("revoke") {
+        return None;
+    }
+    if !t[4].eq_ignore_ascii_case(if give { "to" } else { "from" }) {
+        return None;
+    }
+    Some((give, t[3].to_string(), t[5].to_string()))
+}
+
+/// The sentence of the rights forms (grant, revoke).
 pub fn parse(s: &str) -> Result<Stmt, SayError> {
     let toks = lex(s)?;
     let mut i = 0;

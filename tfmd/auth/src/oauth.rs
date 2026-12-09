@@ -1073,6 +1073,9 @@ impl System {
     /// person (or by the local command line).  Kept until seen (never swept by age), shown once in the sign-in's `notices` as
     /// `{"kind": "credential.changed", "what", "by", "at"}`.  The audit entry is written regardless, by the caller.
     pub fn credential_notice(&self, user: &str, what: &str, by: &str) -> Result<(), String> {
+        // `by` is the person's user name (authz-b1 C13), not the audit actor text (`ann (elevated)`, `token t1 (ann)`)
+        let by = if by.starts_with("token ") { crate::User::actor_key(by).unwrap_or_else(|| by.to_string()) } else { by.strip_suffix(" (elevated)").unwrap_or(by).to_string() };
+        let by = by.as_str();
         let _g = self.oauth_guard();
         let at = audit::now_ms();
         let key = format!("{}{}/cred-{}-{}", NOTICES, user, at, self.oauth_hash(&format!("{}{}{}", what, by, at)).chars().take(8).collect::<String>());

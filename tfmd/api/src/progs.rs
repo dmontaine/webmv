@@ -1250,6 +1250,7 @@ pub(crate) fn check_job_runnable(ctx: &mut Ctx) -> ApiResult<()> {
     let id = ctx.param("id").to_ascii_lowercase();
     let Some(job) = jobs::get(dbh.db.store().as_ref(), &id).map_err(ApiError::internal)? else { return Ok(()) };
     decide(&ctx.subject()?, Privilege::ProgramRun, &Object::db(&dbh.name).program(&job.program), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&job.program)))?;
+    door_refusal(ctx, &dbh, &job)?;
     if owner_lacks_run_right(ctx.api, &dbh, &job) && owner_principal(ctx.api, &dbh, &job.owner).is_some() {
         let st = dbh.catalog_state()?;
         let next = next_of(&st, &job.schedule, journal::audit::now_ms());
@@ -1285,6 +1286,97 @@ pub(crate) fn run_right_health(api: &Api) -> Vec<Json> {
     out
 }
 
+/// Why a job made through a token or an OAuth door may not run now (authz-b2 B2-18, R15, F5, F11).
+pub(crate) enum DoorGone {
+    /// The token (or authorization, or client) is revoked, expired, reuse-detected or removed: for good.
+    Dead(&'static str),
+    /// A reversible cause stands (the person's `api` flag, the database's `api_enabled`, a disabled client).
+    /// (the cause: `person_api`, `db_api` or `oauth_client`; then the sentence).
+    Off(&'static str, &'static str),
+}
+
+/// What the door a job was made through says now: None when it may run (or the job was made in a session, or before authz-b2).
+pub(crate) fn door_gone(api: &Api, dbh: &DbHandle, job: &Job) -> Option<DoorGone> {
+    let made = job.made_by.as_ref()?;
+    let now = journal::audit::now_ms();
+    match made {
+        jobs::MadeBy::Token { id } => match api.sys.token(id) {
+            Ok(Some(t)) if !t.revoked && (t.expires == 0 || t.expires > now) => {}
+            Ok(_) => return Some(DoorGone::Dead("the token is revoked, expired or removed")),
+            Err(_) => return None,
+        },
+        jobs::MadeBy::Oauth { client, grant } => {
+            match api.sys.oauth_authorization(grant) {
+                Ok(Some(a)) if a.revoked_at == 0 && (a.expires_at == 0 || a.expires_at > now) => {}
+                Ok(_) => return Some(DoorGone::Dead("the app's authorization is revoked, expired or removed")),
+                Err(_) => return None,
+            }
+            match api.sys.oauth_client(client) {
+                Ok(Some(c)) if c.disabled => return Some(DoorGone::Off("oauth_client", "the app's client is disabled")),
+                Ok(Some(_)) => {}
+                Ok(None) => return Some(DoorGone::Dead("the app's client was removed")),
+                Err(_) => return None,
+            }
+        }
+    }
+    match api.sys.user(&job.owner) {
+        Ok(Some(u)) if !u.api => return Some(DoorGone::Off("person_api", "the owner's api flag is off")),
+        Ok(Some(_)) => {}
+        _ => return Some(DoorGone::Dead("the owner is gone")),
+    }
+    if !api.sys.api_enabled(&dbh.name) {
+        return Some(DoorGone::Off("db_api", "api_enabled is off for the database"));
+    }
+    None
+}
+
+/// `run_job_now` (and its async pre-check) of a job whose door is gone: 409 `job.cannot_run`, `reason` `job.token_gone` (a cause that cannot
+/// return) or `job.door_off` (a reversible one), the refused run recorded `error` (C15).
+fn door_refusal(ctx: &Ctx, dbh: &Arc<DbHandle>, job: &Job) -> ApiResult<()> {
+    let Some(g) = door_gone(ctx.api, dbh, job) else { return Ok(()) };
+    let (reason, why) = match g {
+        DoorGone::Dead(w) => ("job.token_gone", w),
+        DoorGone::Off(_, w) => ("job.door_off", w),
+    };
+    let st = dbh.catalog_state()?;
+    let next = next_of(&st, &job.schedule, journal::audit::now_ms());
+    let by = format!("manual by {}", ctx.principal()?.user());
+    let _ = jobs::record_refused(&dbh.db, job, &by, "job", &format!("job (owner {})", job.owner), next, reason, why);
+    Err(ApiError::new(409, "job.cannot_run", format!("The job was not run: {}. Make the job again, or switch the door back on.", why)).with("job", jx::s(&job.id)).with("reason", jx::s(reason)))
+}
+
+/// The door the request came through, for the job it writes (F5): a personal token, or an OAuth authorization; None for a session.
+fn made_by_of(ctx: &Ctx) -> ApiResult<Option<jobs::MadeBy>> {
+    Ok(match &ctx.ident()?.token {
+        None => None,
+        Some(t) => Some(match &t.oauth {
+            Some(o) => jobs::MadeBy::Oauth { client: o.client.clone(), grant: o.authorization.clone() },
+            None => jobs::MadeBy::Token { id: t.id.clone() },
+        }),
+    })
+}
+
+/// A scheduled run's check of the door (R15, F11): dead -> the job is SUSPENDED with one recorded `error` run; reversible -> a skipped run,
+/// recorded once per change of cause.  True when the run must not go on.
+fn door_blocks_scheduled(api: &Api, dbh: &Arc<DbHandle>, job: &Job, now: u64, st: &catalog::State) -> bool {
+    let Some(gone) = door_gone(api, dbh, job) else { return false };
+    match gone {
+        DoorGone::Dead(why) => {
+            // one commit, one audit entry naming job.token_gone (C8): the run and the suspension together
+            let _ = jobs::record_suspension(&dbh.db, job, "job", &format!("job (owner {})", job.owner), why);
+        }
+        DoorGone::Off(cause, _) => {
+            let next = next_of(st, &job.schedule, now);
+            // C23: every skipped run is a run; the audit has one entry per change of cause
+            let same = jobs::runs(dbh.db.store().as_ref(), &job.id, 1).ok().and_then(|r| r.into_iter().next()).is_some_and(|r| {
+                r.status == "skipped" && r.error.as_deref().and_then(|e| text::json::parse(e).ok()).and_then(|e| e.get("params").and_then(|p| p.str("cause").map(|c| c == cause))).unwrap_or(false)
+            });
+            let _ = jobs::record_door_skip(&dbh.db, job, cause, now, next, "job", !same);
+        }
+    }
+    true
+}
+
 fn next_of(st: &catalog::State, s: &Schedule, now: u64) -> Option<u64> {
     s.next_after(now, &|t| st.tz.offset_at(t))
 }
@@ -1292,6 +1384,10 @@ fn next_of(st: &catalog::State, s: &Schedule, now: u64) -> Option<u64> {
 /// Runs the job once now, as its owner, and records the run.
 pub fn run_job_now(api: &Api, dbh: &Arc<DbHandle>, job: &Job, trigger: &str) -> Result<JobRun, String> {
     let st = dbh.catalog_state().map_err(|e| e.detail)?;
+    // authz-b2 R15, F11: a job outlives no token - a scheduled run asks the door the job was made through
+    if trigger.starts_with("schedule") && door_blocks_scheduled(api, dbh, job, journal::audit::now_ms(), &st) {
+        return Err(format!("the job {} was not run: the token or app it was made through is gone or switched off", job.id));
+    }
     let Some(p) = owner_principal(api, dbh, &job.owner) else {
         // X12: a run refused before `execute` because the owner has no standing is recorded too (it recorded nothing before)
         let why = format!("the job's owner {} has no standing in {} any more", job.owner, dbh.name);
@@ -1348,8 +1444,10 @@ pub fn tick_jobs_at(api: &Arc<Api>, now: u64) {
                 Ok(r) => api.log("info", "job ran", vec![("database", jx::s(&dbh.name)), ("job", jx::s(&job.id)), ("status", jx::s(r.status)), ("attempt", jx::n(r.attempt as u64))]),
                 Err(m) => {
                     api.log("warn", "job could not run", vec![("database", jx::s(&dbh.name)), ("job", jx::s(&job.id)), ("why", jx::s(&m))]);
+                    // a job suspended because its door is gone (authz-b2 R15) stays as it was saved: it has no next time to move on to
+                    let suspended = jobs::get(dbh.db.store().as_ref(), &job.id).ok().flatten().is_some_and(|j| j.suspended);
                     // do not try again at once: move it on
-                    if let Ok(st) = dbh.catalog_state() {
+                    if let (false, Ok(st)) = (suspended, dbh.catalog_state()) {
                         let mut j = job.clone();
                         j.next = next_of(&st, &j.schedule, journal::audit::now_ms());
                         let _ = jobs::save(&dbh.db, &j, "scheduler", "job");
@@ -1528,6 +1626,8 @@ pub fn create_job(ctx: &mut Ctx) -> ApiResult<Response> {
         output_bytes: opt_u64(&b, "output_bytes")?,
         created: now,
         last_run: None,
+        made_by: made_by_of(ctx)?,
+        suspended: false,
     };
     jobs::save_with_policy(&dbh.db, &job, Some(&pol), &p.actor(), &ctx.client).map_err(|m| if m.starts_with("the job could not") { ApiError::internal(m) } else { job_invalid(sentence(&m)) })?;
     Ok(Response::new(201).header("Location", &format!("/api/v1/dbs/{}/jobs/{}", dbh.name, job.id)).json(job_json(&dbh, &st, &job)?.to_text()))
@@ -1571,6 +1671,9 @@ pub fn update_job(ctx: &mut Ctx) -> ApiResult<Response> {
         output_bytes: if b.get("output_bytes").is_some() { opt_u64(&b, "output_bytes")? } else { old.output_bytes },
         created: old.created,
         last_run: old.last_run,
+        // a session update takes the job over (the mark and a suspension clear); one through a door marks it again (C9, F11)
+        made_by: made_by_of(ctx)?,
+        suspended: false,
     };
     jobs::save_with_policy(&dbh.db, &job, Some(&pol), &p.actor(), &ctx.client).map_err(|m| job_invalid(sentence(&m)))?;
     Ok(Response::new(200).json(job_json(&dbh, &st, &job)?.to_text()))
@@ -1641,6 +1744,7 @@ pub fn run_job(ctx: &mut Ctx) -> ApiResult<Response> {
     if dbh.running.is_running(&id) {
         return Err(ApiError::new(409, "job.running", "The job is running now. Wait for it to finish.").with("job", jx::s(&id)));
     }
+    door_refusal(ctx, &dbh, &job)?;
     // Y10 (c): the CALLER must hold the program's run right before anything runs (403 grant): a developer narrowed out of P cannot run P
     // through another person's job.  An owner who does not hold it is the 409 below (X12), never a 403 that is untrue of the caller.
     decide(&ctx.subject()?, Privilege::ProgramRun, &Object::db(&dbh.name).program(&job.program), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&job.program)))?;

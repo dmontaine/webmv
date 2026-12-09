@@ -198,7 +198,7 @@ fn a_job_that_writes_a_record_read_before_the_change_is_refused_and_leaves_a_wri
     let t2 = Arc::new(t);
     let (t3, reg) = (t2.clone(), Arc::new(reg));
     let run = across(&t2, ENCRYPT, move || {
-        let job = Job { id: "j1".into(), program: "wr".into(), args: vec![], owner: "dev".into(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: 0, next: None, last_run: None };
+        let job = Job { id: "j1".into(), program: "wr".into(), args: vec![], owner: "dev".into(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: 0, next: None, last_run: None, made_by: None, suspended: false };
         let p = dev();
         let env = Env::default();
         jobs::execute(&job, jobs::Exec { db: &t3.db, registry: &reg, catalog_version: t3.db.catalog().state().version, principal: &p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger: "manual", user_locale: None, log: None }, None).unwrap()
@@ -254,7 +254,7 @@ fn an_old_form_write_to_a_file_encrypted_across_the_run_leaves_one_write_refused
     let t2 = Arc::new(t);
     let (t3, reg) = (t2.clone(), Arc::new(reg));
     let run = across(&t2, ENCRYPT, move || {
-        let job = Job { id: "j1".into(), program: "wr3".into(), args: vec![], owner: "dev".into(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: 0, next: None, last_run: None };
+        let job = Job { id: "j1".into(), program: "wr3".into(), args: vec![], owner: "dev".into(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: 0, next: None, last_run: None, made_by: None, suspended: false };
         let p = dev();
         let env = Env::default();
         jobs::execute(&job, jobs::Exec { db: &t3.db, registry: &reg, catalog_version: t3.db.catalog().state().version, principal: &p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger: "manual", user_locale: None, log: None }, None).unwrap()

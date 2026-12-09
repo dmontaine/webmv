@@ -77,7 +77,8 @@ fn p1_t1_the_settings_with_a_tighter_direction_that_say_no_are_exactly_this_list
     let mut later: Vec<&str> = ALL.iter().filter(|d| matches!(d.by_profile, ByProfile::Later(_))).map(|d| d.name).collect();
     later.sort();
     assert_eq!(no, PINNED_NO.to_vec(), "a setting with a tighter direction must choose: declare its columns, or be added to PINNED_NO with the reason");
-    assert_eq!(later, vec!["backup_kit_proof", "backup_security", "oauth_refresh_idle_seconds"]);
+    // `rights.second_person` (authz-b2 B2-12): `required` under the regulated profile, said `later` - the profile never sets it
+    assert_eq!(later, vec!["backup_kit_proof", "backup_security", "oauth_refresh_idle_seconds", "rights.second_person"]);
 }
 
 const PINNED_NO: &[&str] = &[

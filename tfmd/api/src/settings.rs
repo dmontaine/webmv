@@ -243,13 +243,17 @@ pub fn patch_system(ctx: &mut Ctx) -> ApiResult<Response> {
     for (def, v) in &changes {
         let old = if def.is_by_profile() { ctx.api.sys.effective(def).value } else { o.value(def) };
         let new = v.clone().unwrap_or_else(|| def.default_value());
+        // R14: while `required` stands, the web never changes it to `self` (the local command line does, and tells every holder)
+        if def.name == "rights.second_person" && old.as_text() == Some("required") && new.as_text() != Some("required") {
+            return Err(ApiError::denied("second_person", "The setting rights.second_person is required: it is changed back to self only at the machine's command line (wmv settings set rights.second_person self)."));
+        }
         if needs_security_officer(def, &old, &new) {
             ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
             loosened.push((def, old, new));
         }
     }
     for (def, v) in changes {
-        let bad = |m: String| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name));
+        let bad =|m: String| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name));
         let changed = match v {
             Some(v) => ctx.api.sys.set_system_setting_value(def.name, v, &actor, &ctx.client).map_err(bad)?,
             None => ctx.api.sys.reset_system_setting(def.name, &actor, &ctx.client).map_err(bad)?,
@@ -284,6 +288,8 @@ pub fn patch_db(ctx: &mut Ctx) -> ApiResult<Response> {
         let old = o.value(def);
         let new = v.clone().expect("null is taken for a system setting only");
         if needs_security_officer(def, &old, &new) {
+            // authz-b2 B2-5: a loosening asks the system's settings_admin first (a db_admin's own arm is tightening only), then admin_grants_admin
+            ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::SettingsAdmin), "")?;
             ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
             loosened.push((def, old, new));
         }

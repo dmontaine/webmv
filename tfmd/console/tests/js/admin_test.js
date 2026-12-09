@@ -220,6 +220,26 @@ Deno.test('the access ladder names the step a grant is and builds the body of a 
   assertEquals(lib.lostWords({ kind: 'file', name: '*', rights: ['read'] }), 'file every other (read)');
 });
 
+Deno.test('authz-b2: the deployer is a step, a wide give asks for a step-up code, the grant PUT sends If-Match, db_admin asks for the typed name', () => {
+  const all = ['read', 'create', 'update', 'delete', 'run'];
+  assertEquals(lib.LADDER.includes('deployer'), true);
+  assertEquals(lib.ladderOf({ role: 'developer', files: {}, default_files: all, default_programs: all, roles: [], promote: true }), 'deployer');
+  assertEquals(lib.presetBody('deployer', null).promote, true);
+  assertEquals(lib.presetBody('developer', null).promote, undefined);
+  // a narrowing give is not wide; a field read in clear, the os grant and promote are
+  const plain = lib.grantPlan({ user: 'ann', db: 'main', before: null, body: lib.buildGrantBody({ role: 'user' }), etag: '"abc"' });
+  assertEquals(plain.stepUp, false);
+  assertEquals(plain.headers, { 'If-Match': '"abc"' });
+  assertEquals(lib.grantPlan({ user: 'ann', db: 'main', before: null, body: lib.buildGrantBody({ role: 'user', decrypt: { F: ['A'] } }) }).stepUp, true);
+  assertEquals(lib.grantPlan({ user: 'ann', db: 'main', before: { role: 'user', os: true }, body: lib.buildGrantBody({ role: 'user', os: true }) }).stepUp, false);
+  assertEquals(lib.grantPlan({ user: 'ann', db: 'main', before: null, body: lib.presetBody('deployer', null) }).stepUp, true);
+  const d = lib.dbAdminPlan({ user: 'ann', db: 'main', give: true, etag: '"t"' });
+  assertEquals([d.method, d.path, d.typed, d.stepUp, d.body], ['PUT', '/system/users/ann/db-admin/main', 'ann', true, { confirm_name: 'ann' }]);
+  assertEquals(d.headers, { 'If-Match': '"t"' });
+  const t = lib.dbAdminPlan({ user: 'ann', db: 'main', give: false, etag: null });
+  assertEquals([t.method, t.typed, t.stepUp, t.headers], ['DELETE', null, false, null]);
+});
+
 Deno.test('admin privileges: a set is shown as its preset, else custom, none when empty; the plan says gained and lost and sends If-Match', () => {
   assertEquals(lib.ADMIN_PRIVILEGES.length, 12);
   assertEquals(lib.privilegePreset([]), 'none');

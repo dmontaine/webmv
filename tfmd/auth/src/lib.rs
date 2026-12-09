@@ -31,7 +31,7 @@ pub mod totp;
 
 pub use adminpriv::{AdminNeed, AdminPrivilege, AdminSet};
 pub use model::{normalise_scopes, refuse_scope, valid_tag,Grant, Level, ModelError, OauthRef, Principal, Right, Rights, State, Token, User, SCOPES, SERVICE_TOKEN_MAX_DAYS, ROLES, TOKEN_MAX_DAYS};
-pub use system::{LAST_HOLDER, AuthError, Note, Config, ElevateError, System, TokenRefusal, ELEVATE_WINDOW_DEFAULT_SECS};
+pub use system::{LAST_HOLDER, AuthError, Note, Config, ElevateError, StepUpError, System, TokenRefusal, ELEVATE_WINDOW_DEFAULT_SECS};
 
 /// The keyspace of the API tokens in the system database.
 pub fn system_tokens_ks() -> u32 {

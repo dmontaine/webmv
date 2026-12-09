@@ -236,7 +236,7 @@ fn a_job_has_the_job_door_by_hand_and_by_schedule() {
     // the job door reaches the os test (a job is not a form handler): a person with no os grant is told so, by hand and by schedule
     let t = mk(&[("osr", OS_PROGRAM)]);
     for trigger in ["manual", "schedule"] {
-        let job = Job { id: "j1".into(), program: "osr".into(), args: vec![], owner: "dev".into(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: 0, next: None, last_run: None };
+        let job = Job { id: "j1".into(), program: "osr".into(), args: vec![], owner: "dev".into(), schedule: Schedule::Manual, time_ms: None, output_bytes: None, created: 0, next: None, last_run: None, made_by: None, suspended: false };
         let p = dev();
         let env = Env::default();
         let run = jobs::execute(&job, jobs::Exec { db: &t.db, registry: &t.reg, catalog_version: t.db.catalog().state().version, principal: &p, env: &env, denied_files: vec![], utc_offset: 0, client: "test", cancel: None, trigger, user_locale: None, log: None }, None).unwrap();

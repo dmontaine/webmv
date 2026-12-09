@@ -17,6 +17,7 @@ mod audience;
 mod backups;
 mod bulk;
 pub mod capacity;
+mod dbadmin;
 mod dbs;
 mod err;
 pub mod heavy;
@@ -59,6 +60,7 @@ mod say;
 mod sessions;
 mod settings;
 mod signin;
+mod stepup;
 mod strict;
 mod table;
 mod users;
@@ -300,6 +302,16 @@ impl Ident {
             };
             ApiError::from(d.says(text))
         })
+    }
+
+    /// True when this request is in admin mode (a cookie session at the API door) of a person who administers `db` (authz-b2).
+    pub fn db_admin_of(&self, db: &str) -> bool {
+        Subject::request(request_door(false), &self.user, self.token.as_ref(), self.elevated()).db_admin_of(db)
+    }
+
+    /// True when this request is in admin mode of a person who administers some database.
+    pub fn db_admin_any(&self) -> bool {
+        self.user.db_admin.iter().any(|d| self.db_admin_of(d))
     }
 
     /// True when this request is in admin mode and holds `need` (a question, not a refusal).
@@ -883,7 +895,9 @@ impl Api {
         // falls through to the developer branch and keeps exactly the developer rights their grants give
         let in_admin_mode = {
             let i = ctx.ident.as_ref().expect("identified");
-            Subject::request(request_door(ctx.mcp), &i.user, i.token.as_ref(), i.elevated()).holds(auth::AdminNeed::All)
+            let s = Subject::request(request_door(ctx.mcp), &i.user, i.token.as_ref(), i.elevated());
+            // the administrator of THIS database takes the admin arm too, in a cookie session at the API door (authz-b2 F6, F14)
+            s.holds(auth::AdminNeed::All) || (doormap::db_admin_ok(route.id) && s.db_admin_of(ctx.param("db")))
         };
         match route.access {
             Access::Pending | Access::Active => Ok(()),
@@ -928,7 +942,17 @@ impl Api {
         let facts = facts::Facts::new(self);
         // (the database's existence is the last fact of `db.admin`: after the token, admin role and admin mode tests)
         // the door map names the privilege this door asks (authz-b1 B5); a door it does not name asks all twelve
-        decide(&subject, if in_db { Privilege::DbAdmin } else { Privilege::SystemAdmin }, &Object::db(ctx.param("db")).admin(doormap::need(route.id)), &facts)?;
+        let object = Object::db(ctx.param("db")).admin(doormap::need(route.id)).db_admin_ok(doormap::db_admin_ok(route.id));
+        let privilege = if in_db { Privilege::DbAdmin } else { Privilege::SystemAdmin };
+        match decide(&subject, privilege, &object, &facts) {
+            Ok(()) => {}
+            // a statement of the word form names its own database (R7): the door passes an administrator of any database that
+            // exists, and the handler judges the statement's database
+            Err(d) if route.id == "sayRights" && ident.user.db_admin.iter().any(|db| decide(&subject, Privilege::DbAdmin, &Object::db(db).admin(doormap::need(route.id)).db_admin_ok(true), &facts).is_ok()) => {
+                let _ = d;
+            }
+            Err(d) => return Err(d.into()),
+        }
         // (the live usage figures are polled every few seconds: they are not an act worth an audit entry each time)
         if route.id != "systemUsage" {
             self.sys

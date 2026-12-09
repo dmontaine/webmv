@@ -84,7 +84,7 @@ fn wants_admin(b: &Json) -> ApiResult<bool> {
 pub fn create_user(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
     let actor = actor_of(id);
-    let b = ctx.json_body()?;
+    let (b, step) = crate::stepup::take(ctx.json_body()?);
     let name = req_str(&b, "name")?;
     let admin = wants_admin(&b)?;
     // authz-b1 W6, W7: giving the admin role at creation is giving admin privileges; decided before anything is written
@@ -107,7 +107,14 @@ pub fn create_user(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(p) => (p.to_string(), false),
         None => (ctx.api.sys.generate_password(), true),
     };
+    // authz-b2 R2 b: the admin role through the web also takes a fresh second-factor code (after the body is judged, before the write)
+    if admin {
+        crate::stepup::require(ctx, &step)?;
+    }
     let u = ctx.api.sys.add_user_door(name, b.str("display").unwrap_or(""), &pw, admin, generated || b.boolean("must_change").unwrap_or(false), &actor, "api").map_err(|m| ApiError::new(422, "user.invalid", m))?;
+    if admin {
+        crate::stepup::notify_wide(ctx, name, "the admin role");
+    }
     let mut items = vec![("user", user_json(ctx, &u))];
     if generated {
         items.push(("one_time_password", jx::s(&pw)));
@@ -152,7 +159,7 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
     let actor = actor_of(ctx.ident()?);
     let me = ctx.ident()?.user.name.clone();
     let name = ctx.param("name").to_string();
-    let b = ctx.json_body()?;
+    let (b, step) = crate::stepup::take(ctx.json_body()?);
     // authz-b1 C22: the door asks any privilege; a body whose only member is `role` needs admin_grants_admin ALONE, any other member
     // needs users_admin (and the member's own privilege below)
     // (a `role` that is null counts as no role member, C25 f)
@@ -167,7 +174,7 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(Json::Str(t)) if t == "admin" || t == "none" => Some(t == "admin"),
         Some(_) => return Err(ApiError::new(422, "user.invalid", "The role is \"admin\" or \"none\". The roles in a database (developer, user) are set with a grant.").with("field", jx::s("role"))),
     };
-    let privileged = !target.admin_privileges.is_empty();
+    let privileged = target.is_privileged();
     let credential_act = b.boolean("locked").is_some() || b.boolean("ai").is_some() || b.boolean("api").is_some() || b.boolean("reset_admin_password") == Some(true) || b.boolean("reset_totp") == Some(true) || b.boolean("reset_password") == Some(true) || b.str("password").is_some();
     if want_role.is_some() || (privileged && credential_act) {
         ctx.ident()?.require_privilege(AdminNeed::One(AdminPrivilege::AdminGrantsAdmin), "")?;
@@ -175,6 +182,9 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
     // B11: nobody gives themself a privilege they lack
     if want_role == Some(true) && name == me && !target.admin_privileges.is_full() {
         return Err(self_widening());
+    }
+    if want_role == Some(true) && !target.admin_privileges.is_full() {
+        crate::stepup::puppet(ctx, &name)?;
     }
     {
         let mut after = target.clone();
@@ -226,6 +236,11 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
             sys.check_password(&name, p).map_err(fail)?;
         }
     }
+    // authz-b2 R2 b: giving the admin role through the web needs a fresh second-factor code, checked last (a refused body spends none)
+    let gives_admin = want_role == Some(true) && !target.admin_privileges.is_full();
+    if gives_admin {
+        crate::stepup::require(ctx, &step)?;
+    }
     // Handing a service user to another owner comes first, so one request may hand it over and unlock it.
     if let Some(v) = b.get("owner") {
         let Json::Str(o) = v else { return Err(ApiError::new(422, "user.invalid", "The owner is the name of a person. Send a name.").with("field", jx::s("owner"))) };
@@ -249,6 +264,9 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     if let Some(admin) = want_role {
         sys.set_admin_role_door(&name, admin, &actor, &ctx.client, "api").map_err(fail)?;
+        if gives_admin {
+            crate::stepup::notify_wide(ctx, &name, "the admin role");
+        }
     }
     if b.boolean("reset_admin_password") == Some(true) {
         sys.reset_admin_password(&name, &actor).map_err(fail)?;
@@ -318,7 +336,7 @@ pub fn remove_user(ctx: &mut Ctx) -> ApiResult<Response> {
     let name = ctx.param("name").to_string();
     let target = existing(ctx, &name)?;
     // authz-b1 W6: removing a privileged person is a credential act on them
-    if !target.admin_privileges.is_empty() {
+    if target.is_privileged() {
         ctx.ident()?.require_privilege(AdminNeed::One(AdminPrivilege::AdminGrantsAdmin), "")?;
     }
     let had = target.admin_privileges;
