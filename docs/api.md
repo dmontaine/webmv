@@ -297,6 +297,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 403 | `admin.denied` | The connecting user may not administer this server. Connect as root or the wmv user. |
 | 403 | `auth.csrf` | A state-changing request in a session needs the X-CSRF-Token header of the session. Send the session's token. |
 | 403 | `permission.denied` | You may not do this. The reason member says why: the role, the grant, the token's scope, admin mode, the row scope, an encrypted field, a closed gate or a sensitive database. |
+| 403 | `rights.self` | You hold this role, and this edit gives it more. Someone else widens a role you hold. |
 | 404 | `admin.unknown_command` | That command cannot be sent to a running server. Run it with the server stopped, or use the API. |
 | 404 | `ai.provider_not_found` | There is no such AI provider. List the providers first. |
 | 404 | `app.not_found` | There is no such app that you may use. |
@@ -309,6 +310,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 404 | `deployment.not_found` | There is no such kept version. A version is a whole number the list shows. |
 | 404 | `file.not_found` | There is no file {file} in this database. |
 | 404 | `form.not_found` | There is no such form in this app. |
+| 404 | `grant.not_found` | The person holds no grant in that database. |
 | 404 | `job.not_found` | There is no such job. |
 | 404 | `list.not_found` | There is no such saved list. |
 | 404 | `lock.not_found` | There is no such lock. |
@@ -323,6 +325,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 404 | `report.no_printer` | There is no such printer for this database. The detail lists its printers. |
 | 404 | `report.not_found` | There is no such report in the live deployment. |
 | 404 | `restore.not_found` | There is no prepared copy with that id for that database. Prepare one first (POST /api/v1/system/restores); an id is the 32 hexadecimal digits the prepare answered. |
+| 404 | `role.unknown` | There is no such role. Define it first, or name one that exists (a role named in a grant is a 422; a role in a role route's path is a 404). |
 | 404 | `route.not_found` | There is no such path. The API is under /api/v1; GET /api/v1/openapi.json lists every route. |
 | 404 | `route.retired` | This route does not exist any more. Use {route} under /api/v1 instead. |
 | 404 | `schema.not_found` | There is no such schema. The detail lists the schemas. |
@@ -374,6 +377,13 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 409 | `restore.gap` | The frames of the archive from {from} to {to} are not in any backup or in the live archive, or do not chain, so the restore cannot reach past them. |
 | 409 | `restore.ledger` | The erasure ledger cannot be read, so the restored copy is not opened. |
 | 409 | `restore.master_key` | The backup was made under a master key this machine does not have (master_key_id names it). Bring that master key or its recovery kit back first. |
+| 409 | `rights.grant_narrows` | A grant never takes rights away as a side effect, and this one would; the problem lists what. Say keeping decrypt or keeping os, or revoke what is to go. |
+| 409 | `rights.preview_stale` | The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives. |
+| 409 | `rights.revoke_too_wide` | Taking that right away would lose more than it names, because the person holds rights on every file. Name every file first (make the grant Custom). |
+| 409 | `rights.would_lose` | This change takes rights away; the problem lists what. Send allow_lost: true to make it anyway. |
+| 409 | `role.exists` | A role of that name exists already (a role name is unique across the system and every database). Choose another name. |
+| 409 | `role.in_use` | People still hold this role. Take it from them first; nothing is removed for you. |
+| 409 | `role.preset` | A preset (read_only, read_write, developer) is delivered with WebMV: it is never edited or removed, and never held beside a grant (a grant body that names one is a 422). |
 | 409 | `sys.program.broken` | The program is held and does not run: a catalog change broke it. The deployment's catalog_problems say why; correct the program or the catalog and it is released. |
 | 410 | `approval.expired` | This approval expired. The agent asks again. |
 | 410 | `bulk.plan_expired` | The plan expired. Plan again. |
@@ -381,6 +391,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 410 | `changes.gap` | The changes after that sequence number are no longer kept. Read the records again and start the feed from the newest sequence number. |
 | 410 | `restore.expired` | The prepared copy is more than 24 hours old: it was removed. Prepare a new one. |
 | 410 | `restore.replaced` | A later prepare replaced that prepared copy (there is one per database). Use the newer restore id from the backup status. |
+| 412 | `precondition.failed` | The record changed since you read it. Read it again and repeat the change. |
 | 412 | `record.conflict` | The record changed since you read it. Read it again, merge your change and retry; the problem holds the current record. |
 | 412 | `record.duplicate` | That record exists already. Use another id, or replace it with If-Match. |
 | 413 | `basic.too_large` | The source is too large to check. Check a smaller program. |
@@ -453,7 +464,15 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 422 | `restore.time_ambiguous` | A local time that happens twice, or not at all, when the clocks change cannot be restored to. Say the time with an offset. |
 | 422 | `restore.time_range` | There is no usable backup at or before that time, or the time is in the future. The detail names the oldest usable backup; GET /api/v1/system/backups lists them. |
 | 422 | `right.retired` | That right does not exist. The rights are read, create, update, delete and run; write is create and update, call is run. |
+| 422 | `rights.confirm` | This edit gives people more rights. Send confirm_name with the role's name to make it. |
+| 422 | `rights.say_invalid` | The sentence has a control character or is longer than 512 bytes. Say it in plain words on one line. |
+| 422 | `rights.say_not_held` | There is nothing to revoke: the person does not hold that role, preset or right there. |
+| 422 | `rights.say_unknown` | The sentence was not understood. The problem names the word: say grant or revoke, rights or a role, on, a file or database, in, to or from, and a person. |
+| 422 | `rights.wide` | Rights on files made later beside named files, or on every other file beyond a preset, come with authz-b. |
+| 422 | `role.invalid` | The role is not acceptable: a name of lower-case letters, digits and _ that is no word WebMV keeps, a level of user or developer, rights on files the database has; never decrypt, os or roles. |
+| 422 | `role.preset` | A preset (read_only, read_write, developer) is delivered with WebMV: it is never edited or removed, and never held beside a grant (a grant body that names one is a 422). |
 | 422 | `role.retired` | That role does not exist any more. A database is granted developer or user; admin is the person's own role. |
+| 422 | `role.unknown` | There is no such role. Define it first, or name one that exists (a role named in a grant is a 422; a role in a role route's path is a 404). |
 | 422 | `scope.retired` | That scope does not exist. The scopes are read, create, update, delete, run and deploy; write is create, update and delete, call is run. |
 | 422 | `settings.invalid` | The settings are not acceptable. Nothing was changed; read the detail and send them again. |
 | 422 | `table.break_needs_sort` | Break rows need the same field as the first sort key. Sort by the field you break on. |
@@ -1767,8 +1786,19 @@ The table below is generated from the routing table that also serves the API and
 | `createUser` | `POST /api/v1/system/users` | create | the admin role, in admin mode (elevated) | Create a user (role: admin gives the admin role). Without a password one is generated and shown once; it must be changed at the first sign-in. |
 | `updateUser` | `PATCH /api/v1/system/users/{name}` | update | the admin role, in admin mode (elevated) | Lock or unlock a user, reset the password (a new one-time password), switch AI access, give or take the admin role (role: admin or none), forget the admin password (reset_admin_password) or the second factor (reset_totp; the person's sessions end). |
 | `removeUser` | `DELETE /api/v1/system/users/{name}` | delete | the admin role, in admin mode (elevated) | Remove a user: the account is deactivated and its password, second factor, grants and tokens are deleted; the record stays so audit entries still resolve. |
-| `putGrant` | `PUT /api/v1/system/users/{name}/grants/{db}` | update | the admin role, in admin mode (elevated); the database must exist | Set a user's grant in a database: the role (developer or user), rights narrowed per file, and decrypt rights per file and field. The retired names reader, owner and admin are refused. |
-| `deleteGrant` | `DELETE /api/v1/system/users/{name}/grants/{db}` | delete | the admin role, in admin mode (elevated); the database must exist | Remove a user's grant in a database. |
+| `putGrant` | `PUT /api/v1/system/users/{name}/grants/{db}` | update | the admin role, in admin mode (elevated); the database must exist | Replace a user's grant in a database: level, rights per file, the rights on every other file and program, named roles, decrypt and os. ?preview=true writes nothing and shows gains and losses. A body of only role, files, decrypt, os replaces as always (a loss shows in the WebMV-Rights-Lost header). |
+| `getGrant` | `GET /api/v1/system/users/{name}/grants/{db}` | read | the admin role, in admin mode (elevated); the database must exist | A user's stored grant in a database, with its defaults made explicit, and its ETag. |
+| `deleteGrant` | `DELETE /api/v1/system/users/{name}/grants/{db}` | delete | the admin role, in admin mode (elevated); the database must exist | Remove a user's grant in a database (No access). ?preview=true lists what goes, decrypt and os included, and writes nothing. |
+| `getUserRights` | `GET /api/v1/system/users/{name}/rights` | read | the admin role, in admin mode (elevated) | What a person holds in one database - the grant's own part and every named role, merged - and where each right came from. |
+| `listRoles` | `GET /api/v1/system/roles` | read | the admin role, in admin mode (elevated) | The named roles every database may give: the three presets (read_only, read_write, developer) and the roles an administrator defined, each with its ETag. |
+| `createRole` | `POST /api/v1/system/roles` | create | the admin role, in admin mode (elevated) | Define a named role for every database: a level and the rights on named files. A role only adds rights; it never carries decrypt or os. |
+| `updateRole` | `PUT /api/v1/system/roles/{name}` | update | the admin role, in admin mode (elevated) | Replace a system role (If-Match required). ?preview=true lists the people reached and what each gains and loses, and writes nothing. A widening edit of a role in use needs confirm_name. |
+| `deleteRole` | `DELETE /api/v1/system/roles/{name}` | delete | the admin role, in admin mode (elevated) | Remove a system role nobody holds (If-Match required). A role in use is refused, naming the people who hold it. |
+| `listDbRoles` | `GET /api/v1/dbs/{db}/roles` | read | the admin role, in admin mode (elevated); the database must exist | The named roles defined in one database, each with its ETag. |
+| `createDbRole` | `POST /api/v1/dbs/{db}/roles` | create | the admin role, in admin mode (elevated); the database must exist | Define a named role in one database: a level and the rights on that database's own files and programs. |
+| `updateDbRole` | `PUT /api/v1/dbs/{db}/roles/{name}` | update | the admin role, in admin mode (elevated); the database must exist | Replace a database role (If-Match required). ?preview=true lists the people reached and what each gains and loses, and writes nothing. |
+| `deleteDbRole` | `DELETE /api/v1/dbs/{db}/roles/{name}` | delete | the admin role, in admin mode (elevated); the database must exist | Remove a database role nobody holds (If-Match required). |
+| `sayRights` | `POST /api/v1/system/rights/say` | create | the admin role, in admin mode (elevated) | Say a rights change in a sentence (grant read_only on main to pat): the answer is the preview of the request it becomes, with a digest; the same body with apply and that digest makes the change. |
 | `runQuery` | `POST /api/v1/dbs/{db}/query` | read | a developer, or a user when the database's users_read_raw is on | Run a query: a sentence (LIST ORDERS ... WHERE ...) or the JSON query tree, with parameters (:name) passed apart from the text. One snapshot; a sorted, grouped or large answer is held and paged. A file or field the caller may not read is an error naming it. |
 | `explainQuery` | `POST /api/v1/dbs/{db}/query/explain` | read | a developer, or a user when the database's users_read_raw is on | The plan of a query - which index, the capped count probes, the side of a relationship chosen - and the query as its canonical JSON tree, without running it. |
 | `querySentence` | `POST /api/v1/dbs/{db}/query/sentence` | read | a developer, or a user when the database's users_read_raw is on | The canonical sentence of a query tree (send {"tree": ...}), from the engine's own renderer: it parses back to the same tree. Nothing is run. A tree that is not a query, or has no sentence that reads back as itself, is refused with the reason. |

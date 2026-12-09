@@ -88,6 +88,23 @@ pub static PROBLEMS: &[Problem] = &[
     p("user.invalid", 422, "The user is not acceptable. Read the detail and correct the request.", &[]),
     p("user.not_found", 404, "There is no such user.", &["user"]),
     p("grant.invalid", 422, "The grant is not acceptable. A grant is a role (developer or user), the files with their rights, and the encrypted fields to read in clear.", &[]),
+    p("grant.not_found", 404, "The person holds no grant in that database.", &["user", "db"]),
+    p("role.unknown", 422, "There is no such role. Define it first, or name one that exists (a role named in a grant is a 422; a role in a role route's path is a 404).", &["role"]),
+    p("role.exists", 409, "A role of that name exists already (a role name is unique across the system and every database). Choose another name.", &[]),
+    p("role.preset", 409, "A preset (read_only, read_write, developer) is delivered with WebMV: it is never edited or removed, and never held beside a grant (a grant body that names one is a 422).", &["role"]),
+    p("role.in_use", 409, "People still hold this role. Take it from them first; nothing is removed for you.", &[]),
+    p("role.invalid", 422, "The role is not acceptable: a name of lower-case letters, digits and _ that is no word WebMV keeps, a level of user or developer, rights on files the database has; never decrypt, os or roles.", &[]),
+    p("rights.say_unknown", 422, "The sentence was not understood. The problem names the word: say grant or revoke, rights or a role, on, a file or database, in, to or from, and a person.", &["word"]),
+    p("rights.say_invalid", 422, "The sentence has a control character or is longer than 512 bytes. Say it in plain words on one line.", &[]),
+    p("rights.say_not_held", 422, "There is nothing to revoke: the person does not hold that role, preset or right there.", &["word"]),
+    p("rights.grant_narrows", 409, "A grant never takes rights away as a side effect, and this one would; the problem lists what. Say keeping decrypt or keeping os, or revoke what is to go.", &[]),
+    p("rights.revoke_too_wide", 409, "Taking that right away would lose more than it names, because the person holds rights on every file. Name every file first (make the grant Custom).", &[]),
+    p("rights.would_lose", 409, "This change takes rights away; the problem lists what. Send allow_lost: true to make it anyway.", &[]),
+    p("rights.wide", 422, "Rights on files made later beside named files, or on every other file beyond a preset, come with authz-b.", &[]),
+    p("rights.self", 403, "You hold this role, and this edit gives it more. Someone else widens a role you hold.", &["role"]),
+    p("rights.confirm", 422, "This edit gives people more rights. Send confirm_name with the role's name to make it.", &["role"]),
+    p("rights.preview_stale", 409, "The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives.", &[]),
+    p("precondition.failed", 412, "The record changed since you read it. Read it again and repeat the change.", &[]),
     p("audience.invalid", 422, "The audience names something that is not a role of the database or a person. Name user or developer, or a person.", &[]),
     p("audience.denied", 422, "The audience was not set: some member could not use the app. The problem lists what each could not use.", &["count"]),
     p("token.not_found", 404, "There is no such token.", &[]),
@@ -343,7 +360,7 @@ pub static OAUTH_PROBLEMS: &[OauthProblem] = &[
 
 /// Codes that are also answered with another status than the table's: a create-only write (`If-None-Match: *`) on a record
 /// that exists is a failed precondition (412), a create without that header is 409.
-pub const ALSO: &[(&str, u16)] = &[("record.duplicate", 412)];
+pub const ALSO: &[(&str, u16)] = &[("record.duplicate", 412), ("role.unknown", 404), ("role.preset", 422)];
 
 /// The problem of a code (the exact code, or the family `prefix.*` it belongs to).
 pub fn find(code: &str) -> Option<&'static Problem> {

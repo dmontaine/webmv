@@ -170,8 +170,15 @@ Deno.test('a grant is said in plain words: the role, what is narrowed, what is r
 
 Deno.test('a grant form sends only what is narrowed or ticked, and the plan says it in words with the exact request', () => {
   const body = lib.buildGrantBody({ role: 'user', narrowing: { ORDERS: ['read'], OPEN: ['read', 'create', 'update', 'delete', 'run'], LOG: ['run', 'read'] }, decrypt: { PAT: ['TAXID', 'DX', 'DX'], NONE: [] }, os: false });
-  assertEquals(body, { role: 'user', files: { ORDERS: ['read'], LOG: ['read', 'run'] }, decrypt: { PAT: ['DX', 'TAXID'] } });
-  assertEquals(lib.buildGrantBody({ role: 'developer', os: true }), { role: 'developer', files: {}, decrypt: {}, os: true });
+  const allRights = ['read', 'create', 'update', 'delete', 'run'];
+  // the console's PUT bodies always carry both defaults and the roles (C45 5), so they never fall into the old contract
+  assertEquals(body, { role: 'user', files: { ORDERS: ['read'], LOG: ['read', 'run'] }, decrypt: { PAT: ['DX', 'TAXID'] }, default_files: [], default_programs: allRights, roles: [] });
+  assertEquals(lib.buildGrantBody({ role: 'developer', os: true }), { role: 'developer', files: {}, decrypt: {}, default_files: allRights, default_programs: allRights, roles: [], os: true });
+  assertEquals(lib.buildGrantBody({ role: 'user', roles: ['clerk'] }).roles, ['clerk']);
+  for (const step of ['read_only', 'read_write', 'developer']) {
+    const pb = lib.presetBody(step, null);
+    assert('default_files' in pb && 'default_programs' in pb && 'roles' in pb, step);
+  }
   const p = lib.grantPlan({ user: 'ann', db: 'main', before: null, body });
   assertEquals([p.method, p.path], ['PUT', '/system/users/ann/grants/main']);
   assert(p.lines[0].startsWith('Give ann the role user in main'), p.lines[0]);
@@ -186,6 +193,31 @@ Deno.test('a grant form sends only what is narrowed or ticked, and the plan says
   const st = lib.grantState({ role: 'user', files: { ORDERS: ['read'] }, decrypt: { PAT: ['DX'] }, os: true }, [{ name: 'ORDERS' }, { name: 'PAT' }, { name: 'NEW' }]);
   const all = ['read', 'create', 'update', 'delete', 'run'];
   assertEquals(st, { role: 'user', narrowing: { ORDERS: ['read'], PAT: all, NEW: all }, decrypt: { ORDERS: [], PAT: ['DX'], NEW: [] }, os: true });
+});
+
+Deno.test('a grant plan lists what the server preview says is taken away, and then sends allow_lost; a change that loses nothing sends the body as it is', () => {
+  const body = { role: 'user', files: { ORDERS: ['read'] }, decrypt: {} };
+  const preview = { lost: [{ kind: 'file', name: '*', rights: ['read', 'update'] }, { kind: 'os', name: '', rights: [] }], level: { words: '' } };
+  const p = lib.grantPlan({ user: 'ann', db: 'main', before: { role: 'user' }, body, preview });
+  assert(p.lines.includes('This takes away: file every other (read, update).'), p.lines.join('|'));
+  assert(p.lines.includes('This takes away: the os grant.'), p.lines.join('|'));
+  assertEquals(p.body, { ...body, allow_lost: true });
+  const same = lib.grantPlan({ user: 'ann', db: 'main', before: { role: 'user' }, body, preview: { lost: [], level: { words: '' } } });
+  assertEquals(same.body, body);
+});
+
+Deno.test('the access ladder names the step a grant is and builds the body of a preset, keeping what the person chose to keep', () => {
+  const all = ['read', 'create', 'update', 'delete', 'run'];
+  assertEquals(lib.ladderOf(null), 'none');
+  assertEquals(lib.ladderOf({ role: 'user', files: {} }), 'read_write');
+  assertEquals(lib.ladderOf({ role: 'developer', files: {}, default_files: all, default_programs: all, roles: [] }), 'developer');
+  assertEquals(lib.ladderOf({ role: 'user', files: {}, default_files: ['read'], default_programs: [], roles: [] }), 'read_only');
+  assertEquals(lib.ladderOf({ role: 'user', files: { F: ['read'] } }), 'custom');
+  assertEquals(lib.ladderOf({ role: 'user', files: {}, roles: ['clerk'] }), 'custom');
+  const g = { role: 'user', files: {}, decrypt: { PAT: ['SSN'] }, os: true, roles: ['clerk'] };
+  assertEquals(lib.presetBody('read_only', g), { role: 'user', files: {}, default_files: ['read'], default_programs: [], roles: ['clerk'], decrypt: { PAT: ['SSN'] }, os: true });
+  assertEquals(lib.presetBody('developer', g, { decrypt: false, os: false }), { role: 'developer', files: {}, default_files: all, default_programs: all, roles: ['clerk'], decrypt: {} });
+  assertEquals(lib.lostWords({ kind: 'file', name: '*', rights: ['read'] }), 'file every other (read)');
 });
 
 Deno.test('every change to a person is a plan: Cancel-first words, the exact request, and the name typed for what cannot be undone or is wide', () => {

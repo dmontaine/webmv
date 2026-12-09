@@ -214,6 +214,13 @@ pub fn list(ctx: &mut Ctx) -> ApiResult<Response> {
 /// `GET /system/backups/status`: per database the newest backup and what needs attention, with its remedy; the schedule.
 pub fn status(ctx: &mut Ctx) -> ApiResult<Response> {
     ctx.ident()?.require_admin("The backup status is administration.")?;
-    let doc = ctx.api.sys.backup_status_json(names::ms_now());
+    let mut doc = ctx.api.sys.backup_status_json(names::ms_now());
+    // authz-a X13: a job whose owner lacks the run right of its program stands as a health entry until it is put right
+    let jobs = crate::progs::run_right_health(ctx.api);
+    if let Json::Obj(members) = &mut doc {
+        if let Some((_, Json::Arr(h))) = members.iter_mut().find(|(k, _)| k == "health") {
+            h.extend(jobs);
+        }
+    }
     Ok(Response::new(200).json(doc.to_text()))
 }

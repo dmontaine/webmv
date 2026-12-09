@@ -17,6 +17,7 @@ pub mod oauthcli;
 pub mod offsitecli;
 pub mod profilecli;
 pub mod progcli;
+pub mod rolecli;
 pub mod rotcli;
 
 use api::Api;

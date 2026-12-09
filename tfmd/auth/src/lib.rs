@@ -19,6 +19,7 @@ pub mod profile;
 pub mod redact;
 pub mod rekey;
 pub mod restores;
+pub mod rights;
 pub mod rotation;
 mod settings_io;
 mod system;

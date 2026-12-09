@@ -31,6 +31,11 @@ const SUBCOMMANDS: &[Subcommand] = &[
         run: server::admin::run_user,
     },
     Subcommand {
+        name: "role",
+        about: "named roles of rights: list, show, add, change, remove (for the whole system or one database)",
+        run: server::rolecli::run_role,
+    },
+    Subcommand {
         name: "token",
         about: "create, list and revoke API tokens",
         run: server::admin::run_token,
@@ -158,7 +163,7 @@ const SUBCOMMANDS: &[Subcommand] = &[
 ];
 
 /// The subcommands that go to the running server when there is one.
-const PROXIED: &[&str] = &["user", "token", "oauth", "db", "backup", "settings", "profile", "capacity", "dump", "audit", "query", "catalog", "project", "deployment", "trust", "job"];
+const PROXIED: &[&str] = &["user", "role", "token", "oauth", "db", "backup", "settings", "profile", "capacity", "dump", "audit", "query", "catalog", "project", "deployment", "trust", "job"];
 
 /// Commands of the old grammar, each refused (exit 2) naming the new form.
 const RETIRED: &[(&str, &str)] = &[

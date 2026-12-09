@@ -492,6 +492,47 @@ impl System {
             l_tokens.insert(t.id.clone(), t);
         }
         let mut batch = store::Batch::new();
+        // the named roles (authz-a X14): the live definitions win; a role only in the backup comes back only when no live role has its
+        // name; a restore never replaces a live role with another
+        let role_end = store::prefix_end(crate::rights::ROLES_PREFIX.as_bytes());
+        let r_rows: BTreeMap<Vec<u8>, Vec<u8>> = st.range(ks::ACTION_CONFIRMATIONS, Some(crate::rights::ROLES_PREFIX.as_bytes()), role_end.as_deref(), store::Direction::Forward, None).map_err(|e| e.to_string())?.into_iter().collect();
+        let l_rows: BTreeMap<Vec<u8>, Vec<u8>> = self.all_stored_roles().into_iter().collect();
+        let mut merged_roles: BTreeMap<String, crate::rights::Role> = BTreeMap::new();
+        let mut role_actions: Vec<(crate::rights::Role, &'static str)> = Vec::new();
+        for (k, v) in &l_rows {
+            if let Some(r) = crate::rights::Role::from_row(k, v) {
+                if r_rows.get(k).is_none_or(|x| x != v) {
+                    role_actions.push((r.clone(), "kept_live"));
+                }
+                merged_roles.insert(r.key(), r);
+            }
+        }
+        for (k, v) in &r_rows {
+            batch.delete(ks::ACTION_CONFIRMATIONS, k);
+            if l_rows.contains_key(k) {
+                continue;
+            }
+            let Some(r) = crate::rights::Role::from_row(k, v) else { continue };
+            if merged_roles.values().any(|m| m.name == r.name) {
+                role_actions.push((r, "not_brought_back"));
+            } else {
+                batch.put(ks::ACTION_CONFIRMATIONS, k, v);
+                merged_roles.insert(r.key(), r.clone());
+                role_actions.push((r, "brought_back"));
+            }
+        }
+        for (k, v) in &l_rows {
+            batch.put(ks::ACTION_CONFIRMATIONS, k, v);
+        }
+        let lookup_in = |db: &str, name: &str| -> Option<crate::rights::Role> {
+            merged_roles.values().find(|r| r.name == name && r.scope == crate::rights::Scope::Db(db.to_string())).or_else(|| merged_roles.values().find(|r| r.name == name && r.scope == crate::rights::Scope::System)).cloned()
+        };
+        let grant_entry = |name: &str, d: &str, g: &crate::Grant| -> Json {
+            let eff = crate::rights::effective_by(g, &|n| lookup_in(d, n));
+            let (effective, sources, _) = eff.json(&|_| false, None);
+            jx::obj(vec![("user", jx::s(name)), ("db", jx::s(d)), ("role", jx::s(eff.level.name())), ("preset", jx::s(g.preset())), ("effective", effective), ("sources", sources)])
+        };
+        let mut final_users: BTreeMap<String, crate::User> = BTreeMap::new();
         let (mut people, mut grants, mut tokens, mut set_diff) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut tokens_revoked, mut people_disabled, mut passwords, mut second_factors) = (0u64, 0u64, 0u64, 0u64);
         for (name, ru) in &r_users {
@@ -499,8 +540,9 @@ impl System {
                 None => {
                     people.push(jx::s(name));
                     for (d, g) in &ru.grants {
-                        grants.push(jx::obj(vec![("user", jx::s(name)), ("db", jx::s(d)), ("role", jx::s(g.role.name()))]));
+                        grants.push(grant_entry(name, d, g));
                     }
+                    final_users.insert(name.clone(), ru.clone());
                 }
                 Some(lu) => {
                     passwords += 1;
@@ -513,19 +555,41 @@ impl System {
                     let mut merged = lu.clone();
                     for (d, g) in &ru.grants {
                         if !lu.grants.contains_key(d) {
-                            grants.push(jx::obj(vec![("user", jx::s(name)), ("db", jx::s(d)), ("role", jx::s(g.role.name()))]));
+                            grants.push(grant_entry(name, d, g));
                             merged.grants.insert(d.clone(), g.clone());
                         }
                     }
                     batch.put(ks::USERS, name.as_bytes(), merged.to_json().to_text().as_bytes());
+                    final_users.insert(name.clone(), merged);
                 }
             }
         }
         for (name, lu) in &l_users {
             if !r_users.contains_key(name) {
                 batch.put(ks::USERS, name.as_bytes(), lu.to_json().to_text().as_bytes());
+                final_users.insert(name.clone(), lu.clone());
             }
         }
+        // the roles that differ, each with what the restore did and the people reached (their effective difference, live against merged)
+        let roles_diff: Vec<Json> = role_actions
+            .iter()
+            .map(|(r, action)| {
+                let mut reached = Vec::new();
+                for (pname, fu) in &final_users {
+                    for (d, g) in &fu.grants {
+                        let held = g.held_roles().iter().any(|x| *x == r.name) && (r.scope == crate::rights::Scope::System || r.scope == crate::rights::Scope::Db(d.clone()));
+                        if !held {
+                            continue;
+                        }
+                        let before = l_users.get(pname).and_then(|lu| lu.grants.get(d)).map(|lg| self.grant_effective(lg, d));
+                        let after = crate::rights::effective_by(g, &|n| lookup_in(d, n));
+                        let df = crate::rights::diff(before.as_ref(), Some(&after), &|_| false);
+                        reached.push(jx::obj(vec![("person", jx::s(pname)), ("db", jx::s(d)), ("gained", df.gained_json()), ("lost", df.lost_json())]));
+                    }
+                }
+                jx::obj(vec![("role", jx::s(&r.name)), ("scope", jx::s(r.scope.text())), ("action", jx::s(action)), ("reached", Json::Arr(reached))])
+            })
+            .collect();
         for (id, rt) in &r_tokens {
             match l_tokens.get(id) {
                 None if !rt.revoked => tokens.push(jx::s(id)),
@@ -609,6 +673,7 @@ impl System {
             ("people", Json::Arr(people)),
             ("grants", Json::Arr(grants)),
             ("tokens", Json::Arr(tokens)),
+            ("roles", Json::Arr(roles_diff)),
             ("settings", Json::Arr(set_diff)),
             (
                 "kept_live",

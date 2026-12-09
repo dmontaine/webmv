@@ -1229,6 +1229,62 @@ fn owner_principal(api: &Api, dbh: &DbHandle, owner: &str) -> Option<Principal> 
     Some(p)
 }
 
+/// The names of the programs of the live deployment (none when nothing is deployed): what a role or a grant may name besides files.
+pub(crate) fn program_names(dbh: &DbHandle) -> Vec<String> {
+    current(dbh).map(|(l, _)| l.infos.keys().cloned().collect()).unwrap_or_default()
+}
+
+/// X13: the job's owner does not hold the run right of the job's program (or has no standing in the database any more): the job fails at
+/// its next run (`jobs::execute` records it), and is marked in the jobs list and the health.
+pub(crate) fn owner_lacks_run_right(api: &Api, dbh: &DbHandle, job: &Job) -> bool {
+    match owner_principal(api, dbh, &job.owner) {
+        None => true,
+        Some(p) => decide(&Subject::of_principal(Door::Job, &p), Privilege::ProgramRun, &Object::db(&dbh.name).program(&job.program), &NoFacts).is_err(),
+    }
+}
+
+/// What `Prefer: respond-async` on runJob asks BEFORE the 202 (C35): the caller's run right (403) and the owner's (409 `job.cannot_run`, one
+/// recorded `error` run).  A refusal found only later is the recorded run alone.
+pub(crate) fn check_job_runnable(ctx: &mut Ctx) -> ApiResult<()> {
+    let dbh = ctx.dbh()?.clone();
+    let id = ctx.param("id").to_ascii_lowercase();
+    let Some(job) = jobs::get(dbh.db.store().as_ref(), &id).map_err(ApiError::internal)? else { return Ok(()) };
+    decide(&ctx.subject()?, Privilege::ProgramRun, &Object::db(&dbh.name).program(&job.program), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&job.program)))?;
+    if owner_lacks_run_right(ctx.api, &dbh, &job) && owner_principal(ctx.api, &dbh, &job.owner).is_some() {
+        let st = dbh.catalog_state()?;
+        let next = next_of(&st, &job.schedule, journal::audit::now_ms());
+        let by = format!("manual by {}", ctx.principal()?.user());
+        let _ = jobs::record_refused(&dbh.db, &job, &by, "job", &format!("job (owner {})", job.owner), next, jobs::REFUSED_CODE, "The job's owner may not run the program.");
+        return Err(ApiError::new(409, "job.cannot_run", format!("The job's owner {} may not run the program {}: the run right was taken away, and the refused run is recorded. An administrator gives it back, or the job is given to someone who holds it.", job.owner, job.program)).with("job", jx::s(&id)));
+    }
+    Ok(())
+}
+
+/// One health entry (`job.run_right_missing`) for each job, in every database, whose owner lacks the run right of its program.
+pub(crate) fn run_right_health(api: &Api) -> Vec<Json> {
+    let mut out = Vec::new();
+    for name in api.dbs.names() {
+        let Ok(Some(dbh)) = api.dbs.get(&name) else { continue };
+        for j in jobs::list(dbh.db.store().as_ref()).unwrap_or_default() {
+            if owner_lacks_run_right(api, &dbh, &j) {
+                let mut it = crate::capacity::item(
+                    "job.run_right_missing",
+                    None,
+                    "warning",
+                    &format!("the job {} in {} runs the program {} as {}, who does not hold its run right: the job fails at its next run", j.id, name, j.program, j.owner),
+                    "Give the owner the run right on the program, or make the job again as someone who holds it.",
+                );
+                if let Json::Obj(m) = &mut it {
+                    m.push(("db".into(), jx::s(&name)));
+                    m.push(("job".into(), jx::s(&j.id)));
+                }
+                out.push(it);
+            }
+        }
+    }
+    out
+}
+
 fn next_of(st: &catalog::State, s: &Schedule, now: u64) -> Option<u64> {
     s.next_after(now, &|t| st.tz.offset_at(t))
 }
@@ -1236,7 +1292,13 @@ fn next_of(st: &catalog::State, s: &Schedule, now: u64) -> Option<u64> {
 /// Runs the job once now, as its owner, and records the run.
 pub fn run_job_now(api: &Api, dbh: &Arc<DbHandle>, job: &Job, trigger: &str) -> Result<JobRun, String> {
     let st = dbh.catalog_state().map_err(|e| e.detail)?;
-    let p = owner_principal(api, dbh, &job.owner).ok_or_else(|| format!("the job's owner {} has no standing in {} any more", job.owner, dbh.name))?;
+    let Some(p) = owner_principal(api, dbh, &job.owner) else {
+        // X12: a run refused before `execute` because the owner has no standing is recorded too (it recorded nothing before)
+        let why = format!("the job's owner {} has no standing in {} any more", job.owner, dbh.name);
+        let next = next_of(&st, &job.schedule, journal::audit::now_ms());
+        let _ = jobs::record_refused(&dbh.db, job, trigger, "job", &format!("job (owner {})", job.owner), next, jobs::REFUSED_CODE, &why);
+        return Err(why);
+    };
     let cancel = dbh.running.begin(&job.id);
     // a job is heavy work of the jobs class: it waits for a slot as long as it takes, and holds one slot fewer than there are while a person waits
     let _slot = match api.heavy_slot(&job.owner, crate::heavy::Class::Job) {
@@ -1449,6 +1511,8 @@ pub fn create_job(ctx: &mut Ctx) -> ApiResult<Response> {
     let program = str_member(&b, "program")?.to_ascii_lowercase();
     let (l, st) = current(&dbh)?;
     check_program(&l, &program)?;
+    // Y10 (a): the definer must hold the program's run right, as a direct call does (403 grant)
+    decide(&ctx.subject()?, Privilege::ProgramRun, &Object::db(&dbh.name).program(&program), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&program)))?;
     let schedule = Schedule::from_json(b.get("schedule")).map_err(|m| job_invalid(sentence(&m)).with("field", jx::s("schedule")))?;
     let pol = policy_of(&b, Policy::default())?;
     let now = journal::audit::now_ms();
@@ -1484,6 +1548,8 @@ pub fn update_job(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(_) => return Err(ApiError::bad("The program member must be text. Send the name of a deployed program.").with("field", jx::s("program"))),
     };
     check_program(&l, &program)?;
+    // Y10 (a): updating re-owns the job, so the updater must hold the program's run right
+    decide(&ctx.subject()?, Privilege::ProgramRun, &Object::db(&dbh.name).program(&program), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&program)))?;
     let schedule = match b.get("schedule") {
         None => old.schedule.clone(),
         other => Schedule::from_json(other).map_err(|m| job_invalid(sentence(&m)).with("field", jx::s("schedule")))?,
@@ -1515,7 +1581,17 @@ pub fn get_job(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.param("id").to_ascii_lowercase();
     let job = jobs::get(dbh.db.store().as_ref(), &id).map_err(ApiError::internal)?.ok_or_else(|| job_not_found(&id))?;
     let st = dbh.catalog_state()?;
-    Ok(Response::new(200).json(job_json(&dbh, &st, &job)?.to_text()))
+    Ok(Response::new(200).json(marked(ctx.api, &dbh, &job, job_json(&dbh, &st, &job)?).to_text()))
+}
+
+/// The job as shown, with `run_right_missing: true` when its owner lacks the run right of its program (X13).
+fn marked(api: &Api, dbh: &DbHandle, job: &Job, mut shown: Json) -> Json {
+    if let Json::Obj(m) = &mut shown {
+        if owner_lacks_run_right(api, dbh, job) {
+            m.push(("run_right_missing".into(), Json::Bool(true)));
+        }
+    }
+    shown
 }
 
 /// `GET /dbs/{db}/jobs/{id}/next?count=&from=`: the next run times of the job's schedule (1 to 100, default 5), after
@@ -1542,7 +1618,7 @@ pub fn list_jobs(ctx: &mut Ctx) -> ApiResult<Response> {
     let dbh = ctx.dbh()?.clone();
     let st = dbh.catalog_state()?;
     let list = jobs::list(dbh.db.store().as_ref()).map_err(ApiError::internal)?;
-    let out = list.iter().map(|j| job_json(&dbh, &st, j)).collect::<ApiResult<Vec<Json>>>()?;
+    let out = list.iter().map(|j| job_json(&dbh, &st, j).map(|s| marked(ctx.api, &dbh, j, s))).collect::<ApiResult<Vec<Json>>>()?;
     paging::respond_list(ctx, out)
 }
 
@@ -1565,8 +1641,15 @@ pub fn run_job(ctx: &mut Ctx) -> ApiResult<Response> {
     if dbh.running.is_running(&id) {
         return Err(ApiError::new(409, "job.running", "The job is running now. Wait for it to finish.").with("job", jx::s(&id)));
     }
+    // Y10 (c): the CALLER must hold the program's run right before anything runs (403 grant): a developer narrowed out of P cannot run P
+    // through another person's job.  An owner who does not hold it is the 409 below (X12), never a 403 that is untrue of the caller.
+    decide(&ctx.subject()?, Privilege::ProgramRun, &Object::db(&dbh.name).program(&job.program), &NoFacts).map_err(|d| ApiError::from(d).with("program", jx::s(&job.program)))?;
     let by = format!("manual by {}", ctx.principal()?.user());
     let r = run_job_now(ctx.api, &dbh, &job, &by).map_err(|m| ApiError::new(409, "job.cannot_run", sentence(&m)).with("job", jx::s(&id)))?;
+    // the owner does not hold the run right: the run is recorded `error` (by `jobs::execute`), and the caller is told so
+    if r.status == "error" && owner_lacks_run_right(ctx.api, &dbh, &job) && r.error.as_deref().and_then(|e| text::json::parse(e).ok()).and_then(|e| e.str("code").map(str::to_string)).as_deref() == Some(jobs::REFUSED_CODE) {
+        return Err(ApiError::new(409, "job.cannot_run", format!("The job's owner {} may not run the program {}: the run right was taken away, and the refused run is recorded. An administrator gives it back, or the job is given to someone who holds it.", job.owner, job.program)).with("job", jx::s(&id)));
+    }
     Ok(Response::new(200).json(r.to_json(true).to_text()))
 }
 

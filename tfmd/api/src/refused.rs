@@ -103,6 +103,39 @@ pub(crate) fn note_route(ctx: &Ctx, route: &Route, e: &ApiError) {
     let _ = dbh.audit_append(&[entry(&dbh.name, &p.actor(), &ctx.client, door, &name, ks, &id, route.method == "DELETE", &e.code, e.status, &what)]);
 }
 
+/// The routes of the graded-rights doors (authz-a C33): a refusal by any of them leaves ONE entry.
+const RIGHTS_ROUTES: &[&str] = &["putGrant", "getGrant", "deleteGrant", "getUserRights", "listRoles", "createRole", "updateRole", "deleteRole", "listDbRoles", "createDbRole", "updateDbRole", "deleteDbRole", "sayRights"];
+
+/// Notes the refusal `e` of a graded-rights route (C33, C36, C38): one entry, outcome denied for every refusal, code the refusal's own,
+/// in the trail of the request's scope (`/system/...` the system audit, `/dbs/{db}/...` that database's, even when the gate refused before
+/// the database was opened).  Only an ANSWERED preview writes none, and an answer never reaches here.
+pub(crate) fn note_rights(ctx: &Ctx, route: &Route, e: &ApiError) {
+    if not_a_refusal(e) || !RIGHTS_ROUTES.contains(&route.id) {
+        return;
+    }
+    let Ok(id) = ctx.ident() else { return };
+    let actor = crate::users::actor_of(id);
+    let what = format!("{} {}", route.method, route.id);
+    let note = auth::Note::new(&e.code, e.detail.clone()).s("door", "api").s("refusal", &e.code).n("status", e.status as u64).s("what", &what);
+    if route.path.starts_with("/dbs/") {
+        let opened = match ctx.db.as_ref() {
+            Some(d) => Some(d.clone()),
+            None => ctx.api.dbs.get(ctx.param("db")).ok().flatten(),
+        };
+        if let Some(dbh) = opened {
+            let mut en = entry(&dbh.name, &actor, &ctx.client, "api", "", 0, b"", route.method == "DELETE", &e.code, e.status, &what);
+            en.after = Some(note.to_json().to_text().into_bytes());
+            en.outcome = Outcome::Denied;
+            let _ = dbh.audit_append(&[en]);
+            return;
+        }
+    }
+    let outcome = Outcome::Denied;
+    // C38: the viewer's members seq, at, actor, client, session, action, outcome, code, detail, params, file, id, fields - the refusal's code in `code`,
+    // the file null and the id empty (the request names no record)
+    let _ = ctx.api.sys.audit_note(&actor, &ctx.client, Action::Write, outcome, "", &note);
+}
+
 /// Notes one item of a non-atomic batch that was refused (the whole request answers 200 with the item's problem).
 pub(crate) fn note_item(ctx: &Ctx, dbh: &DbHandle, door: &str, file: &str, id: &str, delete: bool, e: &ApiError) {
     if not_a_refusal(e) {

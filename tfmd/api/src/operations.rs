@@ -290,6 +290,7 @@ pub(crate) fn maybe_start(ctx: &mut Ctx, route: &Route) -> ApiResult<Option<Resp
     // what can be checked before the work is checked before the 202 (the short wait below stays as a second net)
     match route.id {
         "bulkRun" => crate::bulk::check_plan_unused(ctx)?,
+        "runJob" => crate::progs::check_job_runnable(ctx)?,
         "createDeployment" => {
             let bad = |m: &str| ApiError::bad(m.to_string());
             let b = ctx.json_body()?;

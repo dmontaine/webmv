@@ -274,7 +274,7 @@ fn write_and_call_are_refused_as_scopes_and_rights_naming_their_replacements() {
             assert!(r.json().str("detail").unwrap().contains(n), "{}: {}", old, r.text());
         }
     }
-    let r = a.put("/api/v1/system/users/dev2/grants/main", &[], "{\"role\":\"developer\",\"files\":{\"F\":[\"read\",\"create\",\"update\",\"delete\",\"run\"]}}");
+    let r = a.put("/api/v1/system/users/dev2/grants/main", &[], "{\"role\":\"developer\",\"files\":{\"F\":[\"read\",\"create\",\"update\",\"delete\",\"run\"]},\"allow_lost\":true}");
     assert_eq!(r.status, 200, "{}", r.text());
     let rights: Vec<String> = r.json().get("files").unwrap().arr("F").unwrap().iter().map(|x| if let text::json::Json::Str(s) = x { s.clone() } else { String::new() }).collect();
     assert_eq!(rights, ["read", "create", "update", "delete", "run"], "{}", r.text());

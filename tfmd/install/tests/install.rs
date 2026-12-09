@@ -381,7 +381,7 @@ fn the_one_time_password_is_shown_once_and_stored_only_hashed() {
     let u = sys.user("alice").unwrap().expect("the first admin exists");
     assert!(u.admin);
     assert_eq!(u.grants.len(), 1);
-    assert_eq!(u.grants["main"].role, auth::Level::Developer);
+    assert_eq!(u.grants["main"].own_level(), auth::Level::Developer);
     assert_eq!(sys.users().unwrap().len(), 1, "one person, and only one");
     assert_eq!(u.state, auth::State::MustChange, "must change at first sign-in");
     assert!(u.totp.is_none(), "enrolment happens at first sign-in (required for the admin role)");

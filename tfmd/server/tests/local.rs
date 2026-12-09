@@ -303,14 +303,14 @@ fn local_administration_needs_no_admin_mode_and_resets_a_lost_admin_password() {
     // The role in one database: `wmv user role NAME DB developer|user`.
     let a = admin(&env, "user", &["role", "nobody", "developer", "--db", "main", "--data-dir", &d], "");
     assert_eq!(a.exit, 0, "{}", String::from_utf8_lossy(&a.stderr));
-    assert_eq!(env.sys().user("nobody").unwrap().unwrap().grants["main"].role, auth::Level::Developer);
+    assert_eq!(env.sys().user("nobody").unwrap().unwrap().grants["main"].own_level(), auth::Level::Developer);
     let a = admin(&env, "user", &["role", "nobody", "main", "reader", "--data-dir", &d], "");
     assert_ne!(a.exit, 0);
     env.sys().set_grant("nobody", "main", None, "test").unwrap();
     // `grant` to `developer` or `user`; the old names are refused, naming the new roles.
     let a = admin(&env, "user", &["role", "nobody", "user", "--db", "main", "--data-dir", &d], "");
     assert_eq!(a.exit, 0, "{}", String::from_utf8_lossy(&a.stderr));
-    assert_eq!(env.sys().user("nobody").unwrap().unwrap().grants["main"].role, auth::Level::User);
+    assert_eq!(env.sys().user("nobody").unwrap().unwrap().grants["main"].own_level(), auth::Level::User);
     for old in ["reader", "owner", "admin"] {
         let a = admin(&env, "user", &["role", "nobody", old, "--db", "main", "--data-dir", &d], "");
         let e = String::from_utf8_lossy(&a.stderr).into_owned();

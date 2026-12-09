@@ -79,6 +79,10 @@ impl FactSource for Facts<'_> {
         self.api.sys.developers_promote(db)
     }
 
+    fn level_in(&self, u: &User, db: &str) -> Option<auth::Level> {
+        self.api.sys.level_in(u, db)
+    }
+
     fn apps_enabled(&self, db: &str) -> bool {
         self.api.sys.apps_enabled(db)
     }
@@ -142,6 +146,7 @@ mod tests {
     /// Known differences the names table keeps: the offer's `level_in` (X11), the agent door's three orders (DF-61).
     const ADAPTERS: &[(&str, &str, &str)] = &[
         ("facts.rs", "self.api.sys.token_gate(user, db)", "the fact source reads the store's gate; `decide` asks it"),
+        ("facts.rs", "self.api.sys.level_in(u, db)", "the fact source reads the effective level (the grant's own and every role's); the consent gate asks it (X11)"),
         ("refused.rs", "let door = if ctx.mcp {", "the door a refusal is recorded for"),
         ("operations.rs", "|| ctx.mcp {", "an agent's call is never made a background job: a choice of mode, not a right"),
         ("doorway.rs", "let kind = if id.token.is_some()", "whoami shows what the caller is"),
@@ -172,11 +177,16 @@ mod tests {
         ("lib.rs", "&req.path, ctx.mcp)", "the door handed to the gate of an app's token"),
         ("lib.rs", "if ctx.mcp { p.for_agent() }", "an agent's principal loses decrypt, os and admin mode (X7): it is built that way"),
         ("lib.rs", "debug_assert!(ident.token.is_some()", "the identity's own invariant"),
+        ("rights.rs", "let old_shape = [", "the shape of a grant PUT body is judged by which members it names (C45 3): documentation of the body, not a reading of a grant"),
+        ("openapi.rs", "allow_lost?:boolean}", "the Grant schema's text names the members default_files and default_programs: documentation, not a reading"),
+        ("openapi.rs", "(\"Role\", \"{name:string", "the Role schema's text names default_files: documentation, not a reading"),
+        ("openapi.rs", "(\"RoleRequest\", \"{name?:string", "the RoleRequest schema's text names default_files: documentation, not a reading"),
+        ("users.rs", "jx::s(g.own_level().name())", "a grant's JSON shows the level the grant itself holds (the effective one is the `effective` member)"),
         ("lib.rs", "if ctx.mcp { None }", "an agent's act never carries admin mode: the identity is built without it"),
     ];
 
     /// The identity's readings that were a decision before `decide` and must not come back outside `ADAPTERS`.
-    const PATTERNS: &[&str] = &[".user.admin", "u.admin", "user.admin", ".user.ai", ".user.api", ".token.is_some()", ".token.is_none()", ".elevated()", "ctx.mcp", "sys.level_in(", "sys.token_gate("];
+    const PATTERNS: &[&str] = &[".user.admin", "u.admin", "user.admin", ".user.ai", ".user.api", ".token.is_some()", ".token.is_none()", ".elevated()", "ctx.mcp", "sys.level_in(", "sys.token_gate(", "own_level(", ".roles", "default_files", "default_programs"];
 
     /// A pattern ending in a word character does not match a longer word (`user.admin_hash` is not `user.admin`).
     fn hits(code: &str, pat: &str) -> bool {
@@ -237,7 +247,9 @@ mod tests {
         ("api/src/apps.rs", "=Door::App", 1, "`AppCtx::door`: an app's own acts are the app door"),
         ("api/src/progs.rs", "Subject::of_principal(Door::FormHandler, p)", 1, "a form handler's run right: the handler's own door (X12)"),
         ("api/src/progs.rs", "door: Door::FormHandler,", 1, "a form handler's run never reaches the operating system: its door says so (X12)"),
-        ("api/src/progs.rs", "Subject::of_principal(Door::Job, &p)", 1, "a job runs as its owner: the job door (`job.run_as`)"),
+        ("api/src/progs.rs", "Subject::of_principal(Door::Job, &p)", 2, "a job runs as its owner: the job door (`job.run_as`, and the owner's run right of the job's program, X13)"),
+        ("programs/src/jobs.rs", "Subject::of_principal(auth::authz::Door::Job, x.principal)", 1, "a job's run asks its owner's run right of the program at the job door (Y10 b)"),
+        ("server/src/progcli.rs", "Subject::of_principal(auth::authz::Door::Job, &p)", 1, "a job's definition and the list's mark ask the owner's run right at the job door (Y10 a, X13)"),
         ("api/src/reports.rs", "door == auth::authz::Door::Api &&", 1, "a person's own session: the agent door never takes it"),
         ("programs/src/jobs.rs", "door: auth::authz::Door::Job,", 1, "a job's run is the job door (X12)"),
         ("server/src/progcli.rs", "auth::authz::Door::Local", 1, "the command line's own door (`--user`): F8"),

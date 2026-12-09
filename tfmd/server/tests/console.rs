@@ -228,7 +228,7 @@ fn an_admin_in_admin_mode_manages_every_users_grants_and_nobody_else_does() {
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(r.json().get("decrypt").unwrap().to_text(), r#"{"f":["B"]}"#, "the grant is shown with names");
     let g = env.sys().user("nobody").unwrap().unwrap().grants["main"].clone();
-    assert_eq!(g.role, Level::Developer);
+    assert_eq!(g.own_level(), Level::Developer);
     assert_eq!(g.decrypt["f"], vec![2], "stored as the position");
     let r = a.put("/api/v1/system/users/nobody/grants/main", &[], "{\"role\":\"developer\",\"decrypt\":{\"f\":[\"NOSUCH\"]}}");
     assert_eq!((r.status, r.code()), (422, "field.unknown".to_string()), "{}", r.text());

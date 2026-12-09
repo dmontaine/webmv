@@ -209,7 +209,7 @@ fn enrolment_shows_a_valid_qr_code_and_an_admin_uses_audit_users_and_tokens() {
     // The person's role is shown; administration is greyed, with the plain reason, until admin mode is entered.
     assert_eq!(b.text("#role"), "admin");
     assert!(b.text("#mode").contains("your own rights"), "{}", b.text("#mode"));
-    assert_eq!(b.eval_str("[...document.querySelectorAll('#bar nav a.disabled')].map(a => a.textContent).join()"), "People,Activity,System");
+    assert_eq!(b.eval_str("[...document.querySelectorAll('#bar nav a.disabled')].map(a => a.textContent).join()"), "People,Roles,Activity,System");
     b.goto("#/users");
     b.wait_sel("#admin-locked");
     assert!(b.text("#admin-locked").contains("admin mode"), "{}", b.text("#admin-locked"));
@@ -250,7 +250,7 @@ fn enrolment_shows_a_valid_qr_code_and_an_admin_uses_audit_users_and_tokens() {
     b.click("#grant-save");
     b.wait_for("document.querySelector('#user-result .ok')", "the grant saved");
     let g = env.sys().user("nobody").unwrap().unwrap().grants["main"].clone();
-    assert_eq!(g.role, Level::User);
+    assert_eq!(g.own_level(), Level::User);
     assert_eq!(g.files["docs"], auth::Rights::of(&[auth::Right::Read]));
     // Settings: users may read raw records - off as delivered, changed here (and audited).
     b.goto("#/settings");

@@ -372,7 +372,7 @@ fn the_three_os_refusals_are_told_apart_by_a_typed_member_at_every_door() {
 fn a_definer_program_is_decided_by_its_approval_and_its_role_and_never_by_the_callers_grants() {
     // the caller's grants play no part: a principal with no rights at all, and one with all, answer the same
     let mut nothing = who(Level::User);
-    nothing.files.insert("F".into(), Rights::NONE);
+    nothing.name_file_for_test("F".into(), Rights::NONE);
     let all = who(Level::Developer);
     for p in [&nothing, &all] {
         let s = Subject::of_principal(Door::Api, p);
@@ -439,7 +439,7 @@ fn the_agent_definer_test_asserts_its_door() {
 #[test]
 fn the_local_door_decides_a_file_read_as_the_api_does() {
     let mut only = who(Level::User);
-    only.files.insert("A".into(), Rights::of(&[Right::Read]));
+    only.name_file_for_test("A".into(), Rights::of(&[Right::Read]));
     let s = Subject::of_principal(Door::Local, &only);
     assert!(decide(&s, Privilege::FileRead, &Object::db("main").file("A"), &NoFacts).is_ok());
     assert_eq!(reason(decide(&s, Privilege::FileRead, &Object::db("main").file("B"), &NoFacts)), Some("grant"));
@@ -471,7 +471,7 @@ fn the_agent_door_never_writes_and_a_job_made_through_it_is_refused_by_its_door(
 fn the_run_right_decides_file_run_on_its_own() {
     let u = user("ann", false, false, false);
     let mut p = who(Level::User);
-    p.files.insert("ORDERS".into(), Rights::of(&[Right::Run]));
+    p.name_file_for_test("ORDERS".into(), Rights::of(&[Right::Run]));
     let s = session_subject(&u, Some(&p), false);
     let spy = Spy::open();
     assert!(decide(&s, Privilege::FileRun, &Object::db("main").file("ORDERS"), &spy).is_ok());
@@ -499,7 +499,7 @@ fn the_refusals_say_what_they_said() {
     let d = decide(&session_subject(&u, None, false), Privilege::DbUse, &Object::db("zz"), &spy).unwrap_err();
     assert_eq!((d.status, d.code, d.reason, d.detail.as_str()), (404, "db.not_found", None, "There is no database zz that you may use."));
     let mut dev = who(Level::Developer);
-    dev.files.insert("F".into(), Rights::of(&[Right::Read]));
+    dev.name_file_for_test("F".into(), Rights::of(&[Right::Read]));
     let s = session_subject(&u, Some(&dev), false);
     let spy = Spy { file: Ok(false), ..Spy::open() };
     let d = decide(&s, Privilege::FileUpdate, &Object::db("main").file("G").exists(), &spy).unwrap_err();
@@ -597,14 +597,14 @@ fn pair(p: Privilege) -> (Result<(), Denied>, Result<(), Denied>) {
         Privilege::DbRawRead => (decide(&any_s(&rawp), p, &obj, &none), decide(&any_s(&usr), p, &obj, &none)),
         Privilege::FileRead | Privilege::FileCreate | Privilege::FileUpdate | Privilege::FileDelete | Privilege::FileRun => {
             let mut only = who(Level::Developer);
-            only.files.insert("F".into(), Rights::ALL);
+            only.name_file_for_test("F".into(), Rights::ALL);
             let mut nothing = who(Level::Developer);
-            nothing.files.insert("F".into(), Rights::NONE);
+            nothing.name_file_for_test("F".into(), Rights::NONE);
             (decide(&any_s(&only), p, &obj.clone().file("F").exists(), &open), decide(&any_s(&nothing), p, &obj.clone().file("F"), &open))
         }
         Privilege::ProgramRun => {
             let mut denied = who(Level::User);
-            denied.files.insert("prog".into(), Rights::NONE);
+            denied.name_file_for_test("prog".into(), Rights::NONE);
             (decide(&any_s(&usr), p, &obj.clone().program("prog"), &none), decide(&any_s(&denied), p, &obj.clone().program("prog"), &none))
         }
         Privilege::DbPromote => {
@@ -680,7 +680,7 @@ fn pair(p: Privilege) -> (Result<(), Denied>, Result<(), Denied>) {
         Privilege::CorsCookie => (decide(&any_s(&dev), p, &obj.clone().cross_cookie(false), &none), decide(&any_s(&dev), p, &obj.clone().cross_cookie(true), &none)),
         Privilege::ProgramWrite => {
             let mut ro = who(Level::Developer);
-            ro.files.insert("F".into(), Rights::of(&[Right::Read]));
+            ro.name_file_for_test("F".into(), Rights::of(&[Right::Read]));
             (decide(&any_s(&dev), p, &obj.clone().file("F"), &none), decide(&any_s(&ro), p, &obj.clone().file("F"), &none))
         }
         Privilege::ProgramFileEncrypted => (decide(&any_s(&dev), p, &obj.clone().encrypted(false), &none), decide(&any_s(&dev), p, &obj.clone().encrypted(true), &none)),
@@ -734,8 +734,8 @@ fn an_agent_principal_has_lost_decrypt_os_and_admin_mode_and_nothing_else() {
     p.os = true;
     p.elevated = true;
     p.raw_read = true;
-    p.files.insert("F".into(), Rights::of(&[Right::Read]));
+    p.name_file_for_test("F".into(), Rights::of(&[Right::Read]));
     let a = p.clone().for_agent();
     assert!(a.decrypt.is_empty() && !a.os && !a.elevated);
-    assert!(a.raw_read && a.level == Level::Developer && a.files == p.files && a.user == p.user);
+    assert!(a.raw_read && a.level == Level::Developer && a.parts == p.parts && a.user == p.user);
 }

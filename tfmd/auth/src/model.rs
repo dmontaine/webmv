@@ -146,10 +146,32 @@ pub fn narrowing_words(files: &BTreeMap<String, Rights>) -> Option<String> {
     Some(format!("only {}", parts.join(", ")))
 }
 
+/// One source of rights in a database: the grant's own part, or one named role.  Every default is explicit here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub(crate) files: BTreeMap<String, Rights>,
+    pub(crate) default_files: Rights,
+    pub(crate) default_programs: Rights,
+}
+
+impl Part {
+    /// The grant's own part, its defaults as it decides with them (Y1).
+    pub(crate) fn of_grant(g: &Grant) -> Part {
+        let (default_files, default_programs) = g.defaults();
+        Part { files: g.files.clone(), default_files, default_programs }
+    }
+
+    /// A part that gives everything (the administration of a database: never narrowed).
+    pub(crate) fn everything() -> Part {
+        Part { files: BTreeMap::new(), default_files: Rights::ALL, default_programs: Rights::ALL }
+    }
+}
+
 /// One user's standing in one database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
-    pub role: Level,
+    /// The grant's OWN level (`own_level()`): the person's effective level also counts the named roles held (`System::level_in`).
+    pub(crate) role: Level,
     /// Narrowing per file: the file's rights are the role's rights AND this set.
     pub files: BTreeMap<String, Rights>,
     /// Encrypted fields (by number) the user may see in clear, per file.
@@ -157,11 +179,91 @@ pub struct Grant {
     /// The `os` grant: programs the user runs may reach the operating system, but only those an
     /// administrator approved (by source hash), and only through the confined helper process.
     pub os: bool,
+    /// The rights on every file the grant does not name.  Absent in a STORED grant = today's rule (ALL when `files` is empty, NONE
+    /// once it names any file); `to_json` never fills it in (authz-a Y1).
+    pub(crate) default_files: Option<Rights>,
+    /// The rights on every program the grant does not name.  Absent = ALL, as today.
+    pub(crate) default_programs: Option<Rights>,
+    /// The named roles the person holds in this database besides the grant's own part.
+    pub(crate) roles: Vec<String>,
 }
 
 impl Grant {
     pub fn new(role: Level) -> Grant {
-        Grant { role, files: BTreeMap::new(), decrypt: BTreeMap::new(), os: false }
+        Grant { role, files: BTreeMap::new(), decrypt: BTreeMap::new(), os: false, default_files: None, default_programs: None, roles: Vec::new() }
+    }
+
+    /// The grant's own level (the level a named role gives is added by `System::level_in`: ask that for what a person IS).
+    pub fn own_level(&self) -> Level {
+        self.role
+    }
+
+    /// Sets the grant's own level (the command line's `wmv user role` sites).
+    pub fn set_own_level(&mut self, l: Level) {
+        self.role = l;
+    }
+
+    /// The named roles held.
+    pub fn held_roles(&self) -> &[String] {
+        &self.roles
+    }
+
+    /// The members a grant carries beyond today's four, as stored: the two defaults (when set) and the roles (when any).  What the API shows.
+    pub fn extra_members(&self) -> Vec<(String, Json)> {
+        let mut v = Vec::new();
+        if let Json::Obj(m) = self.to_json() {
+            v.extend(m.into_iter().filter(|(k, _)| k == "default_files" || k == "default_programs" || k == "roles"));
+        }
+        v
+    }
+
+    pub fn set_roles(&mut self, roles: Vec<String>) {
+        self.roles = roles;
+    }
+
+    /// The two defaults as the grant DECIDES with them (Y1): files ALL when the map is empty, else NONE; programs ALL.
+    pub fn defaults(&self) -> (Rights, Rights) {
+        (self.default_files.unwrap_or(if self.files.is_empty() { Rights::ALL } else { Rights::NONE }), self.default_programs.unwrap_or(Rights::ALL))
+    }
+
+    /// True when an old client could not have written this grant: it holds a role, or a stored default is not what Y1 derives from its files (C45 2).
+    pub fn beyond_old_shape(&self) -> bool {
+        let derived_files = if self.files.is_empty() { Rights::ALL } else { Rights::NONE };
+        !self.roles.is_empty() || self.default_files.is_some_and(|f| f != derived_files) || self.default_programs.is_some_and(|p| p != Rights::ALL)
+    }
+
+    /// The defaults as stored (None: absent, today's rule).
+    pub fn stored_defaults(&self) -> (Option<Rights>, Option<Rights>) {
+        (self.default_files, self.default_programs)
+    }
+
+    pub fn set_defaults(&mut self, files: Rights, programs: Rights) {
+        self.default_files = Some(files);
+        self.default_programs = Some(programs);
+    }
+
+    /// The same grant with its absent defaults turned into their explicit values (the same decisions: Y1, Y2).
+    pub fn made_explicit(&self) -> Grant {
+        let mut g = self.clone();
+        let (f, p) = g.defaults();
+        g.set_defaults(f, p);
+        g
+    }
+
+    /// `read_only`, `read_write`, `developer` when the grant is exactly that preset (no file named, no role, the preset's defaults and
+    /// level); `custom` otherwise.  `decrypt` and `os` do not change which step it is (a step keeps them).
+    pub fn preset(&self) -> &'static str {
+        let (df, dp) = self.defaults();
+        if !self.files.is_empty() || !self.roles.is_empty() {
+            return "custom";
+        }
+        let read = Rights::of(&[Right::Read]);
+        match (self.role, df, dp) {
+            (Level::User, d, p) if d == Rights::ALL && p == Rights::ALL => "read_write",
+            (Level::User, d, p) if d == read && p == Rights::NONE => "read_only",
+            (Level::Developer, d, p) if d == Rights::ALL && p == Rights::ALL => "developer",
+            _ => "custom",
+        }
     }
 
     pub fn to_json(&self) -> Json {
@@ -170,6 +272,15 @@ impl Grant {
         let mut items = vec![("role", jx::s(self.role.name())), ("files", files), ("decrypt", dec)];
         if self.os {
             items.push(("os", Json::Bool(true)));
+        }
+        if let Some(d) = self.default_files {
+            items.push(("default_files", jx::arr_s(d.names())));
+        }
+        if let Some(d) = self.default_programs {
+            items.push(("default_programs", jx::arr_s(d.names())));
+        }
+        if !self.roles.is_empty() {
+            items.push(("roles", jx::arr_s(self.roles.iter().map(|s| s.as_str()))));
         }
         jx::obj(items)
     }
@@ -207,6 +318,38 @@ impl Grant {
                 };
             }
             g.files.insert(f.clone(), r);
+        }
+        let rights_list = |key: &str| -> Result<Option<Rights>, ModelError> {
+            match j.get(key) {
+                None | Some(Json::Null) => Ok(None),
+                Some(Json::Arr(names)) => {
+                    let mut r = Rights::NONE;
+                    for n in names {
+                        let Json::Str(n) = n else { return Err(inv()) };
+                        match Right::parse(n) {
+                            Some(x) => r = Rights(r.0 | Rights::of(&[x]).0),
+                            None if strict => return Err(ModelError::RetiredRight(Right::refuse(n))),
+                            None => return Err(inv()),
+                        }
+                    }
+                    Ok(Some(r))
+                }
+                Some(_) => Err(inv()),
+            }
+        };
+        g.default_files = rights_list("default_files")?;
+        g.default_programs = rights_list("default_programs")?;
+        match j.get("roles") {
+            None | Some(Json::Null) => {}
+            Some(Json::Arr(names)) => {
+                for n in names {
+                    let Json::Str(n) = n else { return Err(inv()) };
+                    if !g.roles.contains(n) {
+                        g.roles.push(n.clone());
+                    }
+                }
+            }
+            Some(_) => return Err(inv()),
         }
         for (f, v) in j.object("decrypt").into_iter().flatten() {
             let Json::Arr(nums) = v else { return Err(inv()) };
@@ -612,8 +755,10 @@ impl Token {
 #[derive(Debug, Clone)]
 pub struct Principal {
     pub(crate) user: String,
+    /// The EFFECTIVE level (the grant's own and every role's, the highest; a token's role narrows it).
     pub(crate) level: Level,
-    pub(crate) files: BTreeMap<String, Rights>,
+    /// The merged rights: the grant's own part and each named role held; a right is held when ANY part gives it (union, authz-a A2).
+    pub(crate) parts: Vec<Part>,
     pub(crate) decrypt: BTreeMap<String, Vec<u32>>,
     /// The id of the API token, when the call came with one.
     pub(crate) token: Option<String>,
@@ -646,7 +791,20 @@ impl Principal {
     /// grants.  Only with the `test-support` feature (or in `auth`'s own tests): a release build does not have it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(user: &str, level: Level, files: BTreeMap<String, Rights>, decrypt: BTreeMap<String, Vec<u32>>) -> Principal {
-        Principal { user: user.to_string(), level, files, decrypt, token: None, ai: false, os: false, elevated: false, raw_read: false }
+        let mut g = Grant::new(level);
+        g.files = files;
+        Principal { user: user.to_string(), level, parts: vec![Part::of_grant(&g)], decrypt, token: None, ai: false, os: false, elevated: false, raw_read: false }
+    }
+
+    /// Names a file in the principal's grant with exactly these rights: as a grant that names a file does (a principal that named none has
+    /// every right on the files it does not name; once it names one, none).  Tests only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn name_file_for_test(&mut self, file: &str, r: Rights) {
+        let p = &mut self.parts[0];
+        if p.files.is_empty() && p.default_files == Rights::ALL {
+            p.default_files = Rights::NONE;
+        }
+        p.files.insert(file.to_string(), r);
     }
 
     /// The same principal holding the `os` grant (a person's grant in the database).  Only with the `test-support` feature (or in
@@ -677,29 +835,31 @@ impl Principal {
     /// on every file; once it names any file, the person reaches only the files it names, each with exactly the rights listed,
     /// and a file it does not name gives no rights at all.  Private to this crate: `authz::decide` is the one place that reads it.
     pub(crate) fn rights_for(&self, file: &str) -> Rights {
-        // (both roles have every right before the grant narrows it: said as `Rights::ALL`)
-        let base = Rights::ALL;
-        match self.files.get(file) {
-            Some(r) => base.and(*r),
-            None if self.files.is_empty() => base,
-            None => Rights::NONE,
-        }
+        // (a part that names the file gives exactly the rights it names, else its default; the parts add up)
+        self.parts.iter().fold(Rights::NONE, |a, p| Rights(a.0 | p.files.get(file).copied().unwrap_or(p.default_files).0))
     }
 
     /// The caller's rights on one deployed program (the `run` right).  A grant may name a program to narrow it, but the files
     /// rule does not reach it: a program the grant does not name keeps the role's rights, because whatever files the program
     /// touches are asked for under the caller's own grants (`rights_for`) when it runs.
     pub(crate) fn rights_for_program(&self, name: &str) -> Rights {
-        let base = Rights::ALL;
-        match self.files.get(name) {
-            Some(r) => base.and(*r),
-            None => base,
-        }
+        self.parts.iter().fold(Rights::NONE, |a, p| Rights(a.0 | p.files.get(name).copied().unwrap_or(p.default_programs).0))
     }
 
-    /// The narrowing in words, for the person and the administrator: `None` when the grant names no file.
+    /// The narrowing in words, for the person and the administrator: `None` when the grant names no file (or the rights on the files it
+    /// does not name are not none).
     pub fn narrowing_text(&self) -> Option<String> {
-        narrowing_words(&self.files)
+        if self.parts.iter().any(|p| p.default_files != Rights::NONE) {
+            return None;
+        }
+        let mut named: BTreeMap<String, Rights> = BTreeMap::new();
+        for p in &self.parts {
+            for (f, r) in &p.files {
+                let e = named.entry(f.clone()).or_insert(Rights::NONE);
+                *e = Rights(e.0 | r.0);
+            }
+        }
+        narrowing_words(&named)
     }
 
     pub(crate) fn can_decrypt(&self, file: &str, field: u32) -> bool {

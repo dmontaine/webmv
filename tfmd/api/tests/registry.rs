@@ -288,6 +288,7 @@ fn registry_status(code: &str) -> Option<u16> {
 const DYNAMIC: &[(&str, &str)] = &[
     ("api/src/progs.rs", "deploy.compile_errors / deploy.project_errors (a parameter of the diagnostics helper), and a BASIC run-time error's own code (ApiError::dynamic)"),
     ("api/src/signin.rs", "role.retired / scope.retired (a helper that takes the code)"),
+    ("api/src/rights.rs", "the codes of a refusal the auth crate made (auth::rights::Refusal carries its own registered status and code)"),
     ("api/src/reports.rs", "the report.* codes of a printer or report failure (a helper that takes the code)"),
     ("api/src/queries.rs", "the query crate's own codes (QueryError::code), all of the query.* family"),
     ("api/src/mcp.rs", "the refusals of the agent door take their error from ApiError::gate / denied (no dynamic code)"),
@@ -370,7 +371,7 @@ fn the_codes_made_at_run_time_belong_to_registry_families() {
     let families: std::collections::BTreeSet<&str> = PROBLEMS.iter().filter_map(|p| p.code.split('.').next()).collect();
     // An audit action, a note kind, a file name or a code that is turned into another before it is answered (the query crate's
     // `query.permission` becomes `permission.denied` with reason grant) that looks like a code but is not a problem's.
-    const NOT_PROBLEMS: &[&str] = &["query.permission", "program.bas", "report.run", "report.print", "report.check", "report.printed", "report.printers", "call.run", "deploy.promoted", "deploy.made", "deploy.candidate", "role.set", "role.removed", "format.unknown_key", "catalog.program_affected"];
+    const NOT_PROBLEMS: &[&str] = &["query.permission", "program.bas", "report.run", "report.print", "report.check", "report.printed", "report.printers", "call.run", "deploy.promoted", "deploy.made", "deploy.candidate", "role.set", "role.removed", "format.unknown_key", "catalog.program_affected", "job.run_right_missing"];
     let mut bad = Vec::new();
     for (file, text) in sources(&["api"]) {
         if !DYNAMIC.iter().any(|(f, _)| *f == file) {

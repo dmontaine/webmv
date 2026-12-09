@@ -59,6 +59,8 @@ fn renamed_in_handler(route_id: &str, member: &str) -> bool {
         "putTrust" => matches!(member, "hash" | "paths"),
         "createJob" | "updateJob" => matches!(member, "time_ms" | "retry_wait_secs" | "retry_wait_ms" | "next" | "created"),
         "batch" => member == "ops",
+        // a named role holds neither decrypt nor os nor other roles: the handler says so in `role.invalid`
+        "createRole" | "createDbRole" | "updateRole" | "updateDbRole" => matches!(member, "decrypt" | "os" | "roles"),
         // a file is never made with encrypted fields: the handler says so in `file.invalid` (an administrator names them once the file exists)
         "createFile" => member == "encrypted",
         _ => false,

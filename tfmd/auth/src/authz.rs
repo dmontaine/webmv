@@ -492,6 +492,11 @@ pub trait FactSource {
     fn developers_promote(&self, _db: &str) -> bool {
         false
     }
+    /// The person's EFFECTIVE level in the database (`System::level_in`: the grant's own level and every named role's).  A source that
+    /// carries no roles answers the grant's own level.
+    fn level_in(&self, u: &User, db: &str) -> Option<Level> {
+        u.grants.get(db).map(|g| g.own_level())
+    }
     fn apps_enabled(&self, _db: &str) -> bool {
         false
     }
@@ -1106,7 +1111,7 @@ pub fn consent(subject: &Subject, object: &Object, facts: &dyn FactSource) -> Re
     if !object.people.is_empty() && !object.people.iter().any(|p| *p == u.name) {
         return Err(Denied::closed("people", "This app is limited to certain people, and you are not one of them."));
     }
-    let Some(level) = u.grants.get(db).map(|g| g.role) else {
+    let Some(level) = facts.level_in(u, db) else {
         return Err(Denied::closed("role", format!("You have no role in {}, so there is nothing you could give an app there.", db)));
     };
     if let Err(r) = facts.token_gate(u, db) {

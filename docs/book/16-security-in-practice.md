@@ -133,6 +133,7 @@ wmv token create --user rita --db shop --role user --days 30 --data-dir data 2>/
 {"file":"ORDERS","keyspace":41,"catalog_version":5,"affected_programs":[]}
 {"file":"ORDERS","field":"CUSTOMER","id":1,"pos":1,"catalog_version":6,"affected_programs":[]}
 {"file":"ORDERS","field":"STATUS","id":2,"pos":2,"catalog_version":7,"affected_programs":[]}
+wmv user: this takes rights away: file every other (read, create, update, delete, run); file CUSTOMERS (delete, run); file ORDERS (create, update, delete, run).
 dan is developer of shop
 ```
 
@@ -154,6 +155,20 @@ Content-Type: application/problem+json
 {"type":"urn:webmv:problem:permission.denied","title":"Forbidden","status":403,"code":"permission.denied","detail":"You may not create the file ORDERS. An administrator may give you that right.","instance":"req_...","reason":"grant"}
 {"id":"C1001","fields":{"NAME":"Zürich Bikes","STATE":"CA","TAX_ID":"12-3456789"}}
 ```
+
+A grant **replaces** what the person held: dan held every right on every file, and this grant takes most of them away. That is why the command
+printed the line that begins `wmv user: this takes rights away` before it said dan is a developer: it names what was taken away (on the error
+output: `file every other (read, create, update, delete, run)` and so on). With a web call, `?preview=true` shows the
+same list before you change anything, and the answer says `WebMV-Rights-Lost: true` when rights went. The newer flags (`--default-files`,
+`--default-programs`, `--role`) and a body that names `default_files`, `default_programs` or `roles` are stricter: a change that takes rights away
+is refused until you say `--allow-lost` (`allow_lost: true`).
+
+**Presets and roles.** You rarely need to list files. Three presets are delivered: `read_only` (read every file, run no program), `read_write`
+(every right on every file and program) and `developer`. A grant can also hold a **named role**, a set of rights an administrator defines once
+(`wmv role add clerk --level user --file ORDERS=read,update`) and gives to many (`wmv user grant NAME --db DB --role clerk`). Rights only add
+up: a person holds what their own grant gives plus what each role gives, and reading encrypted fields and the operating system never come
+from a role. `wmv user list --format json` shows the preset a grant is (`read_write`, `read_only`, `developer` or `custom`), and My access in the studio says where each right
+comes from. A job needs the run right on its program, as a person calling the program does (chapter 17).
 
 Dan may change customers and not orders. Rita is a **user**. A user gets to the data **only through applications** (chapters 8 and 15). The
 raw record routes are refused:
@@ -278,6 +293,7 @@ wmv token create --user webshop --db shop --role developer --scopes read,create,
 created service user webshop owned by alice; it has no password and never signs in
 next: give it a grant (`wmv user grant`), turn on its api flag (`wmv user api webshop on`), then make its token (`wmv token create --user webshop ...`)
 webshop is developer of shop
+wmv user: this takes rights away: file every other (read, create, update, delete, run); file ORDERS (delete, run).
 webshop is developer of shop
 api access of webshop is on
 alice	active	admin(no-admin-password)	no-totp	shop=developer	person	-	no-api

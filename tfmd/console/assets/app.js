@@ -23,6 +23,7 @@ import { dashboardListPage, dashboardPage } from './dashboard.js';
 import { approvalCount, approvalsPage, canHaveApprovals, onApprovalChange, startApprovalWatch, stopApprovalWatch } from './approvals.js';
 import { barCount } from './approvalslib.js';
 import { peoplePage, personPage } from './people.js';
+import { rolesPage } from './roles.js';
 import { accessPage } from './access.js';
 import { activityPage } from './activity.js';
 import { systemPage } from './system.js';
@@ -72,6 +73,7 @@ function renderBar() {
       h('a', { href: '#/ai', id: 'nav-ai' }, t('nav.ai')),
       h('a', { href: '#/access', id: 'nav-access' }, t('nav.access')),
       adminLink('#/people', t('nav.people')),
+      adminLink('#/roles', t('nav.roles')),
       adminLink('#/activity', t('nav.activity')),      adminLink('#/system', t('nav.system'))));
     const role = isAdmin() ? 'admin' : isDeveloperSomewhere() ? 'developer' : 'user';
     items.push(h('span', { class: 'who' }, session.user, h('span', { class: 'tag', id: 'role' }, t(`rolename.${role}`))));
@@ -167,6 +169,7 @@ async function route() {
     if (parts[0] === 'apps') { title(t('page.apps')); return await appsPage(main); }
     if (parts.length === 0) { title(t('page.databases')); return await databasesPage(main); }
     if (parts[0] === 'elevate') { title(t('page.elevate')); return elevatePage(main, '#/'); }
+    if (parts[0] === 'roles') { title(t('page.roles')); return await rolesPage(main); }
     if (parts[0] === 'people') { title(t('page.people')); return await (parts[1] ? personPage(main, parts[1]) : peoplePage(main)); }
     if (parts[0] === 'access') { title(t('page.access')); return await accessPage(main); }
     if (parts[0] === 'activity') { title(t('page.activity')); return await activityPage(main); }

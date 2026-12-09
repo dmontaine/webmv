@@ -526,6 +526,11 @@ pub fn execute(job: &Job, x: Exec, next: Option<u64>) -> Result<JobRun, String> 
         limits.output = o as usize;
     }
     let actor = x.principal.actor();
+    // authz-a Y10 (b): the OWNER must hold the run right of the program at every run (a right taken since the job was made stops it here);
+    // a refused run is recorded `error` with `sys.permission.denied` naming the program.
+    if auth::authz::decide(&auth::authz::Subject::of_principal(auth::authz::Door::Job, x.principal), auth::authz::Privilege::ProgramRun, &auth::authz::Object::db(x.db.name()).program(&job.program), &auth::authz::NoFacts).is_err() {
+        return record_refused(x.db, job, x.trigger, x.client, &actor, next, REFUSED_CODE, &format!("The job's owner {} may not run the program {}: the run right was taken away. An administrator gives it back, or the job is given to someone who holds it.", x.principal.user(), job.program));
+    }
     let (status, output, error) = match runner::run(RunRequest {
         db: x.db,
         loaded,
@@ -547,14 +552,31 @@ pub fn execute(job: &Job, x: Exec, next: Option<u64>) -> Result<JobRun, String> 
         Err(RunFailure::Vm(e)) => (if e.code == TIME_LIMIT_CODE { "timeout" } else { "error" }, String::new(), Some(e.to_json())),
         Err(RunFailure::Start(m)) => ("error", String::new(), Some(jx::obj(vec![("code", jx::s("job.start")), ("title", jx::s(&m))]).to_text())),
     };
-    let n = next_run_number(x.db.store().as_ref(), &job.id)?;
+    finish(x.db, job, started, status, output, error, x.trigger, x.client, actor, next, true)
+}
+
+/// The error code of a run the owner's missing run right refused (the code a program is given when a file is refused, too).
+pub const REFUSED_CODE: &str = "sys.permission.denied";
+
+/// Records a run that was not started: the owner has no standing in the database or does not hold the program's run right (X12).  The run
+/// is `error`, its error says `code` and `title`.
+#[allow(clippy::too_many_arguments)]
+pub fn record_refused(db: &db::Database, job: &Job, trigger: &str, client: &str, actor: &str, next: Option<u64>, code: &str, title: &str) -> Result<JobRun, String> {
+    let error = Some(jx::obj(vec![("code", jx::s(code)), ("title", jx::s(title)), ("program", jx::s(&job.program))]).to_text());
+    // C37: a refusal is not transient, so the policy's retries are not used; the next scheduled run asks again
+    finish(db, job, now_ms(), "error", String::new(), error, trigger, client, actor.to_string(), next, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(db: &db::Database, job: &Job, started: u64, status: &'static str, output: String, error: Option<String>, trigger: &str, client: &str, actor: String, next: Option<u64>, may_retry: bool) -> Result<JobRun, String> {
+    let n = next_run_number(db.store().as_ref(), &job.id)?;
     let finished = now_ms();
-    let pol = policy(x.db.store().as_ref(), &job.id)?;
-    let scheduled = x.trigger.starts_with("schedule");
-    let attempt = if scheduled { pol.attempt + 1 } else { 1 };
-    let (next, attempt_after) = if scheduled { after_run(&pol, status != "ok", finished, next) } else { (next, None) };
-    let run = JobRun { n, job: job.id.clone(), program: job.program.clone(), started, finished, status, attempt, output, error, trigger: x.trigger.to_string(), actor };
-    record_with(x.db, job, &run, next, attempt_after, x.client)?;
+    let pol = policy(db.store().as_ref(), &job.id)?;
+    let scheduled = trigger.starts_with("schedule");
+    let attempt = if scheduled && may_retry { pol.attempt + 1 } else { 1 };
+    let (next, attempt_after) = if scheduled { after_run(&pol, may_retry && status != "ok", finished, next) } else { (next, None) };
+    let run = JobRun { n, job: job.id.clone(), program: job.program.clone(), started, finished, status, attempt, output, error, trigger: trigger.to_string(), actor };
+    record_with(db, job, &run, next, attempt_after, client)?;
     Ok(run)
 }
 

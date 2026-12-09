@@ -1016,7 +1016,7 @@ fn an_admin_gives_narrows_and_revokes_access_then_ends_a_session_frees_a_lock_re
     b.goto("#/people");
     b.wait_sel("#admin-locked");
     assert!(b.text("main").contains("Administration works only in admin mode") && b.count("#elevate-form") == 1 && b.count("#people-table") == 0);
-    assert_eq!(b.eval_str("[...document.querySelectorAll('#bar nav a.disabled')].map(a => a.textContent).join()"), "People,Activity,System");
+    assert_eq!(b.eval_str("[...document.querySelectorAll('#bar nav a.disabled')].map(a => a.textContent).join()"), "People,Roles,Activity,System");
     // in admin mode (from the form on the page itself) the people appear, with the elevation state shown
     b.set("#elevate-password", ADMIN_PW);
     b.set("#elevate-code", &code_now("admin2"));
@@ -1048,7 +1048,7 @@ fn an_admin_gives_narrows_and_revokes_access_then_ends_a_session_frees_a_lock_re
     until("the grant saved", || env.sys().user("nobody").unwrap().unwrap().grants.contains_key("main"));
     b.wait_for("document.querySelector('#person-status')?.textContent.includes('was saved')", "the page says so");
     let g = env.sys().user("nobody").unwrap().unwrap().grants["main"].clone();
-    assert_eq!((g.role, g.files.get("ORDERS").copied(), g.files.len()), (Level::Developer, Some(auth::Rights::of(&[auth::Right::Read])), 1));
+    assert_eq!((g.own_level(), g.files.get("ORDERS").copied(), g.files.len()), (Level::Developer, Some(auth::Rights::of(&[auth::Right::Read])), 1));
     assert_eq!(g.decrypt.get("PAT"), Some(&vec![2u32]));
     // it is in words on the page, and revoking asks first
     b.wait_for("document.querySelector('tr[data-db=main]')?.textContent.includes('only read')", "the access in words");
@@ -1256,7 +1256,7 @@ fn a_person_who_is_no_admin_sees_the_admin_pages_greyed_with_the_reason_and_read
     b.navigate(&url);
     sign_in_ui(&mut b, "dev1", PW);
     b.wait_for("document.querySelector('main h1')?.textContent === 'Databases'", "databases");
-    assert_eq!(b.eval_str("[...document.querySelectorAll('#bar nav a.disabled')].map(a => a.textContent).join()"), "People,Activity,System", "shown, greyed, not hidden");
+    assert_eq!(b.eval_str("[...document.querySelectorAll('#bar nav a.disabled')].map(a => a.textContent).join()"), "People,Roles,Activity,System", "shown, greyed, not hidden");
     assert!(b.eval_str("document.querySelector('#bar nav a.disabled').getAttribute('title')").contains("do not hold the admin role"));
     assert_eq!(b.eval_str("document.querySelector('#bar nav a.disabled').getAttribute('aria-disabled')"), "true");
     for hash in ["#/people", "#/people/user1", "#/activity", "#/system"] {

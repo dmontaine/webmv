@@ -404,10 +404,21 @@ sign-in. **Add a person** gives a one-time password, shown once. Open a person t
   rights *read*, *create*, *update*, *delete*, *run* (all five ticked means the file is not narrowed; untick to narrow it, for example only
   read), and, for each encrypted field, whether they read it in clear. *Review and save* shows the plan; *Take access away* removes the
   role in that database altogether.
+  *Review and save* asks the server first what the change would do: the plan lists what the person gains and what is **taken away**
+  (rights, reading encrypted fields in clear, the operating system, a level), and saving then sends `allow_lost`. Cancel is the default.
+  My access shows, for each database, where each right comes from (the grant itself or a named role).
 - **The person**: lock or unlock (a locked person is signed out at once), a new one-time password, reset the authenticator (a lost
   phone; they set up a new one at the next sign-in), forget the admin password, give or take the admin role, turn the `ai` flag
   (whether AI agents may use their tokens - off as delivered) on or off, remove (deactivates; the name stays in the audit trail).
 - **Their tokens**: the name, database, role, scopes and when each ends, and *Revoke*.
+
+### Roles
+
+A **role** is a named set of rights a person can hold beside their own: a level (user or developer) and rights on named files. It only adds
+rights; it never lets anyone read encrypted fields or reach the operating system. The page lists the three presets (`read_only`,
+`read_write`, `developer`: delivered, never changed), the roles for every database and the roles of each database. *Define a role* shows
+what it gives before it is made; *Remove* needs the role's name typed and works only when nobody holds the role. Editing a role in use,
+and giving it to people, are done through the API (`wmv role change`), which previews the people reached.
 
 ### Activity
 

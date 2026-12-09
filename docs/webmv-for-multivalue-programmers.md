@@ -1541,6 +1541,7 @@ A **user** reaches the data only through published applications and programs wri
 
 ```text
 $ wmv user grant ann --db shop --file CUSTOMERS=read
+wmv user: this takes rights away: file every other (read, create, update, delete, run); file CUSTOMERS (create, update, delete, run).
 ann is user of shop
 $ wmv user list
 ann	active	-	no-totp	shop=user (only CUSTOMERS (read))	person	-	no-api

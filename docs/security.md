@@ -329,7 +329,22 @@ A grant that names no file keeps the role's rights on every file. Decrypt grants
 everywhere a grant is read - the API (records, queries, bulk, tables, reports, apps), a program run by hand, a **job** (it runs as the
 person who last defined it, with that person's grants as they stand when it runs), MCP and the AI helper's queries - because they all
 ask the same function. `GET /system/session/access` shows the narrowing in words (`"narrowing":"only CUSTOMERS (read)"`) and `wmv user list`
-prints it beside the role (`main=user (only CUSTOMERS (read))`). Every refusal for a grant is `403 permission.denied` with `reason: "grant"`.
+prints it beside the role, with the preset word (`main=user (only CUSTOMERS (read))`). Every refusal for a grant is `403 permission.denied` with `reason: "grant"`.
+
+**Graded rights: presets, roles, and what a change takes away.** A grant also says the rights on every file and program it does not name
+(`default_files`, `default_programs`; when a grant leaves them out, the rule above applies - every file when it names none, none when it names
+some, every program) and may hold **named roles**. A role is a level and rights on named files (`wmv role`, `/system/roles`, `/dbs/{db}/roles`);
+it only **adds**: what a person may do is the union of the grant's own rights and each role's, the level is the highest, and reading encrypted
+fields (`decrypt`) and the operating system (`os`) come only from the grant itself, never from a role. A role that does not exist gives nothing
+and is shown as missing. Three presets are delivered and never edited or removed: `read_only` (read every file, run no program), `read_write`
+(every right on every file and program) and `developer`. A grant that is exactly one reads as that word in `wmv user list --format json`; anything else is
+custom. **Previewed, and refused unless said, for the new forms**: `?preview=true` lists what is gained and lost and writes nothing. A grant PUT
+whose body has only today's members (`role`, `files`, `decrypt`, `os`) replaces as it always did - the answer is today's and says `WebMV-Rights-Lost:
+true` in a header when rights went (`wmv user grant` with only `--file`, `--decrypt`, `--os` tells the losses on the error output) - unless the stored
+grant holds a role or a default such a body could not have made. A body with `default_files`, `default_programs`, `roles` or `allow_lost` (and
+`wmv user grant` with `--default-files`, `--default-programs` or `--role`) is `409 rights.would_lose` until it says `allow_lost: true` (`--allow-lost`); a role edit
+that gives people more needs the role's name typed (`confirm_name`), and a person never widens a role they hold themselves. A **job** needs the
+run right on its program: asked when the job is made, at every run for its owner, and of the person who starts it by hand.
 
 **Administering from the studio.** The studio's administration pages (People, Activity, System; [studio.md](studio.md)) are the API's
 administration routes with a face: a page adds no access, the server is the wall, and every one of them works only in admin mode

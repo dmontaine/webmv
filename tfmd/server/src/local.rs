@@ -53,6 +53,7 @@ pub fn register_commands(list: &[(&str, CommandFn)]) {
 pub fn builtin_commands() -> Vec<(&'static str, CommandFn)> {
     vec![
         ("user", crate::admin::run_user as CommandFn),
+        ("role", crate::rolecli::run_role),
         ("token", crate::admin::run_token),
         ("oauth", crate::oauthcli::run_oauth),
         ("db", crate::admin::run_db),

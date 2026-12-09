@@ -465,7 +465,7 @@ fn the_old_role_names_are_refused_loudly_in_a_stored_system_database_and_nothing
     drop(sys);
     let sys = System::open(&dir, &master, auth::Config::default()).unwrap();
     assert!(sys.user("boss").unwrap().unwrap().admin);
-    assert_eq!(sys.user("ada").unwrap().unwrap().grants["main"].role, Level::Developer);
+    assert_eq!(sys.user("ada").unwrap().unwrap().grants["main"].own_level(), Level::Developer);
     drop(sys);
     let _ = std::fs::remove_dir_all(&dir);
 }

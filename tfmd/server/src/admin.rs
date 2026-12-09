@@ -43,8 +43,10 @@ const USER_USAGE: &str = "Usage:
   wmv user role NAME developer|user --db DB   (the role in one database; keeps the files, encrypted fields and os of an existing grant)
   wmv user admin-password-reset NAME   (forgets the admin password; the person sets a new one at the next sign-in)
   wmv user grant NAME --db DB [--file FILE=read,create,update,...]... [--decrypt FILE=FIELD,FIELD...]... [--os]
-        (narrows the role the person has in DB - refused if there is none; the rights are read, create, update, delete and run;
-         a grant that names a file reaches only the files it names)
+                              [--default-files RIGHTS] [--default-programs RIGHTS] [--role NAME]... [--allow-lost]
+        (replaces the grant the person has in DB - refused if there is none; the rights are read, create, update, delete and run, RIGHTS a
+         comma list or `none`; a grant that names a file reaches only the files it names; --role holds a named role (`wmv role list`);
+         a change that takes rights away is listed and refused without --allow-lost)
   wmv user revoke NAME --db DB
   wmv user ai NAME on|off
   wmv user api NAME on|off   (may hold API tokens; off as delivered; the database's `wmv db api` switch is also needed)
@@ -378,7 +380,7 @@ pub(crate) fn open_system(a: &Args, create: bool) -> Result<(Arc<System>, Secret
 /// As `open_system`, for the commands that reassign: a stored role from before the three roles
 /// does not stop the database opening (it is dropped from view and reported), so the operator can
 /// grant, revoke or change the role of the person who held it.
-fn open_system_with(a: &Args, create: bool, repair: bool) -> Result<(Arc<System>, SecretKey), String> {
+pub(crate) fn open_system_with(a: &Args, create: bool, repair: bool) -> Result<(Arc<System>, SecretKey), String> {
     let dir = a.data_dir();
     if create {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), master::reason(&e)))?;
@@ -1511,7 +1513,7 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
             }
             let user = sys.user(name)?.ok_or_else(|| format!("There is no user {}. Name an existing user.", name))?;
             let mut g = user.grants.get(db_name).cloned().unwrap_or_else(|| Grant::new(level));
-            g.role = level;
+            g.set_own_level(level);
             sys.set_grant(name, db_name, Some(g), &actor())?;
             oslayer::outln!("{} is {} of {}", name, level.name(), db_name);
         }
@@ -1586,7 +1588,7 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
             let Some(existing) = user.grants.get(db_name).cloned() else {
                 return Err(format!("{} has no role in {}: give one first with `wmv user role {} developer|user --db {}`", name, db_name, name, db_name));
             };
-            let level = existing.role;
+            let level = existing.own_level();
             let role = level.name();
             let mut g = Grant::new(level);
             for f in a.opts.get("file").into_iter().flatten() {
@@ -1609,6 +1611,33 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
             }
             g.decrypt = dec;
             g.os = a.flag("os");
+            // the roles held, and the rights on every other file and program (RIGHTS is a comma list, or `none`); a grant rebuilt from its flags
+            // carries what the flags say, today's rule applied to them where they say nothing (authz-a X1), and always both defaults (Y2)
+            g.set_roles(a.opts.get("role").cloned().unwrap_or_default());
+            let (mut df, mut dp) = g.defaults();
+            let rights_list = |s: &str| if s == "none" { Ok(Rights::NONE) } else { parse_rights(s) };
+            if let Some(s) = a.opt("default-files") {
+                df = rights_list(s)?;
+            }
+            if let Some(s) = a.opt("default-programs") {
+                dp = rights_list(s)?;
+            }
+            g.set_defaults(df, dp);
+            sys.check_grant_roles(&g, db_name).map_err(|r| r.detail)?;
+            auth::rights::check_defaults(&g).map_err(|r| r.detail)?;
+            // what the change takes away: told, and refused without --allow-lost (a tightening for operators, authz-a C4)
+            let diff = auth::rights::diff_named(Some(&sys.grant_effective(&existing, db_name)), Some(&sys.grant_effective(&g, db_name)), &|_| false, &sys.field_namer(db_name));
+            // today's flags (--file, --decrypt, --os) replace as they always did, and the losses are told on stderr; a new flag, or a stored grant an old
+            // client could not have written, follows C4: refused unless --allow-lost (C45 2, 3)
+            let new_flags = a.opt("default-files").is_some() || a.opt("default-programs").is_some() || a.opts.contains_key("role") || a.flag("allow-lost");
+            let old_contract = !new_flags && !existing.beyond_old_shape();
+            if !diff.nothing_lost() {
+                if old_contract {
+                    oslayer::errln!("wmv user: this takes rights away: {}.", diff.lost_words());
+                } else if !a.flag("allow-lost") {
+                    return Err(format!("this takes rights away: {}. Say --allow-lost to make the change anyway.", diff.lost_words()));
+                }
+            }
             sys.set_grant(name, db_name, Some(g), &actor())?;
             oslayer::outln!("{} is {} of {}{}", name, role, db_name, if a.flag("os") { " with the os grant (programs an administrator trusted may reach the operating system, in their trusted paths)" } else { "" });
         }
@@ -1626,7 +1655,7 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
                     .users()?
                     .iter()
                     .map(|u| {
-                        let grants: Vec<text::json::Json> = u.grants.iter().map(|(d, g)| auth::jx::obj(vec![("db", auth::jx::s(d)), ("role", auth::jx::s(g.role.name()))])).collect();
+                        let grants: Vec<text::json::Json> = u.grants.iter().map(|(d, g)| auth::jx::obj(vec![("db", auth::jx::s(d)), ("role", auth::jx::s(sys.level_in(u, d).unwrap_or(g.own_level()).name())), ("preset", auth::jx::s(g.preset()))])).collect();
                         auth::jx::obj(vec![
                             ("name", auth::jx::s(&u.name)),
                             ("state", auth::jx::s(u.state.name())),
@@ -1647,9 +1676,12 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
                 let grants: Vec<String> = u
                     .grants
                     .iter()
-                    .map(|(d, g)| match auth::model::narrowing_words(&g.files) {
-                        Some(n) => format!("{}={} ({})", d, g.role.name(), n),
-                        None => format!("{}={}", d, g.role.name()),
+                    .map(|(d, g)| {
+                        let level = sys.level_in(&u, d).unwrap_or(g.own_level());
+                        match auth::model::narrowing_words(&g.files) {
+                            Some(n) => format!("{}={} ({})", d, level.name(), n),
+                            None => format!("{}={}", d, level.name()),
+                        }
                     })
                     .collect();
                 let admin = match (u.admin, u.admin_hash.is_some()) {
@@ -1672,8 +1704,8 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
 pub fn run_user(raw: &[Vec<u8>]) -> i32 {
     let a = match Args::parse(
         raw,
-        &["data-dir", "key-file", "display", "password-file", "file", "decrypt", "owner", "db", "format"],
-        &["admin", "service", "generate-password", "password-stdin", "must-change", "os"],
+        &["data-dir", "key-file", "display", "password-file", "file", "decrypt", "owner", "db", "format", "role", "default-files", "default-programs"],
+        &["admin", "service", "generate-password", "password-stdin", "must-change", "os", "allow-lost"],
     ) {
         Ok(a) => a,
         Err(m) => return usage("user", &format!("{}\n{}", m, USER_USAGE)),

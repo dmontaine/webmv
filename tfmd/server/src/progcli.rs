@@ -834,6 +834,14 @@ pub fn run_trust(raw: &[Vec<u8>]) -> i32 {
     }
 }
 
+/// The person lacks the run right of the program in the database (or has no standing there): the question of a job's definition (Y10 a)
+/// and of the mark in `wmv job list` (X13).  Asked of `decide`, as the job door asks it at every run.
+fn lacks_run_right(sys: &auth::System, db_name: &str, user: &str, program: &str) -> bool {
+    let Ok(Some(u)) = sys.user(user) else { return true };
+    let Some(p) = sys.principal(&u, db_name, None, false) else { return true };
+    auth::authz::decide(&auth::authz::Subject::of_principal(auth::authz::Door::Job, &p), auth::authz::Privilege::ProgramRun, &auth::authz::Object::db(db_name).program(program), &auth::authz::NoFacts).is_err()
+}
+
 pub fn run_job(raw: &[Vec<u8>]) -> i32 {
     let a = match Args::parse(raw, &["data-dir", "key-file", "db", "user", "every", "daily", "arg", "time-seconds", "output-bytes", "schedule", "missed", "retries", "retry-wait", "count", "from", "format"], &[]) {
         Ok(a) => a,
@@ -912,6 +920,10 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
             match sys.user(user) {
                 Ok(Some(u)) if sys.principal(&u, &db_name, None, false).is_some() => {}
                 _ => return fail("job", &format!("{} has no standing in {}", user, db_name)),
+            }
+            // authz-a Y10 (a): the owner must hold the program's run right, as a direct call asks it
+            if lacks_run_right(&sys, &db_name, user, &program.to_ascii_lowercase()) {
+                return fail("job", &format!("{} may not run the program {}: the run right on it is not theirs. An administrator gives it, or name someone who holds it.", user, program));
             }
             let id = id.to_ascii_lowercase();
             if !jobs::valid_id(&id) {
@@ -1046,6 +1058,7 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
                         ("user", auth::jx::s(&j.owner)),
                         ("schedule", auth::jx::s(&j.schedule.describe())),
                         ("next_at", j.next.map_or(text::json::Json::Null, |n| auth::jx::s(&http::timefmt::iso8601(n)))),
+                        ("run_right_missing", text::json::Json::Bool(lacks_run_right(&sys, &db_name, &j.owner, &j.program))),
                     ])
                 })
                 .collect();
@@ -1056,7 +1069,9 @@ pub fn run_job(raw: &[Vec<u8>]) -> i32 {
             for j in jobs::list(d.store().as_ref()).unwrap_or_default() {
                 let pol = jobs::policy(d.store().as_ref(), &j.id).unwrap_or_default();
                 let rules = format!("missed {}, retries {}", if pol.missed == jobs::Missed::RunOnce { "run once" } else { "skip" }, pol.retries);
-                oslayer::outln!("{}\t{}\t{}\t{}\tnext {}\t{}", j.id, j.program, j.owner, j.schedule.describe(), j.next.map_or("-".to_string(), |n| schedule::format_local((n / 1000) as i64, &|t| st.tz.offset_at(t))), rules);
+                // X13: a job whose owner lacks the run right of its program fails at its next run: marked here
+                let mark = if lacks_run_right(&sys, &db_name, &j.owner, &j.program) { "\t(run right missing: the owner may not run this program)" } else { "" };
+                oslayer::outln!("{}\t{}\t{}\t{}\tnext {}\t{}{}", j.id, j.program, j.owner, j.schedule.describe(), j.next.map_or("-".to_string(), |n| schedule::format_local((n / 1000) as i64, &|t| st.tz.offset_at(t))), rules, mark);
             }
             0
         }

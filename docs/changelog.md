@@ -6,6 +6,27 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## Graded rights: roles, presets, previews and what a change takes away (authz-a, 8 Dec 2026)
+
+**Added:** a grant may hold named roles (`roles`) and may say the rights on every other file and program (`default_files`,
+`default_programs`); the rights a person holds are the union of the grant's own and each role's, shown as `effective` and `sources` in
+My access and in `GET /system/users/{name}/rights`. Three presets (`read_only`, `read_write`, `developer`) are delivered and never edited.
+Roles are made with `/system/roles` and `/dbs/{db}/roles` (and `wmv role`). `?preview=true` on a grant or role change says what is gained
+and lost and writes nothing. `POST /system/rights/say` takes a sentence (`grant read_only on main to pat`). `wmv user list` shows the preset
+word; `grant.changed` audit entries carry `gained` and `lost`.
+**Unchanged for today's forms:** a grant PUT whose body has only `role`, `files`, `decrypt` and `os` replaces as it always did, and its answer is
+today's; a new header `WebMV-Rights-Lost: true` says when rights went (`wmv user grant` with only `--file`, `--decrypt`, `--os` prints the losses
+on the error output). `wmv user list`'s text is as before; the preset is in `--format json`.
+**New and stricter (only for the new forms):** a grant PUT with `default_files`, `default_programs`, `roles` or `allow_lost`, and `wmv user grant`
+with `--default-files`, `--default-programs` or `--role`, are refused with 409 `rights.would_lose`, listing what, unless they say `allow_lost: true`
+(`--allow-lost`); so is an old-shape body when the stored grant holds a role or a default such a body could not have made. Every stored grant decides
+exactly as before; a door that writes a grant now stores both defaults explicitly.
+**Changed (tightening, jobs):** a job needs the run right on its program: asked when the job is made or changed (`wmv job schedule` too), at
+every run for its owner (a refused run is recorded `error`, `sys.permission.denied`, and is not retried), and for the person who runs it by
+hand (403 `grant`); an owner without the right is 409 `job.cannot_run`; the job list marks such a job `run_right_missing`.
+**Changed:** deleting a role answers 200 with the role removed; a restore of the system keeps live roles and brings back only a role no
+live role has the name of.
+
 ## The programs' side asks the same function: no visible change (authz-0b, 8 Dec 2026)
 
 **Changed (internal):** what a program may read, write, delete or reach of the operating system, whose definer rights it runs with, the

@@ -38,7 +38,21 @@ fn user_json(ctx: &Ctx, u: &auth::User) -> Json {
 }
 
 /// A grant as the API shows it: `{role, files: {FILE: [rights]}, decrypt: {FILE: [field names]}, os}`.
-fn grant_json(dbh: Option<&crate::DbHandle>, g: &Grant) -> Json {
+pub(crate) fn grant_json(dbh: Option<&crate::DbHandle>, g: &Grant) -> Json {
+    let mut j = grant_json_plain(dbh, g);
+    // the defaults and the roles, when the grant carries them (a grant stored before authz-a carries none, and is shown as it was)
+    if let Json::Obj(m) = &mut j {
+        m.extend(g.extra_members());
+        // a grant a door wrote (it carries both defaults) always shows its roles, `[]` when it holds none (X1, X2)
+        if g.stored_defaults().0.is_some() && !m.iter().any(|(k, _)| k == "roles") {
+            m.push(("roles".into(), Json::Arr(vec![])));
+        }
+    }
+    j
+}
+
+/// A grant in today's shape, with no member added by authz-a: what an old-shape PUT answers (C45 7).
+pub(crate) fn grant_json_plain(dbh: Option<&crate::DbHandle>, g: &Grant) -> Json {
     let files = Json::Obj(g.files.iter().map(|(f, r)| (f.clone(), jx::arr_s(r.names()))).collect());
     let decrypt = Json::Obj(
         g.decrypt
@@ -46,7 +60,7 @@ fn grant_json(dbh: Option<&crate::DbHandle>, g: &Grant) -> Json {
             .map(|(f, v)| (f.clone(), Json::Arr(v.iter().map(|n| jx::s(&dbh.and_then(|h| field_name(h, f, *n)).unwrap_or_else(|| format!("F{}", n)))).collect())))
             .collect(),
     );
-    jx::obj(vec![("role", jx::s(g.role.name())), ("files", files), ("decrypt", decrypt), ("os", jx::b(g.os))])
+    jx::obj(vec![("role", jx::s(g.own_level().name())), ("files", files), ("decrypt", decrypt), ("os", jx::b(g.os))])
 }
 
 pub fn list_users(ctx: &mut Ctx) -> ApiResult<Response> {
@@ -124,7 +138,7 @@ pub fn set_preferences(ctx: &mut Ctx) -> ApiResult<Response> {
     Ok(Response::new(200).json(body.to_text()))
 }
 
-fn existing(ctx: &Ctx, name: &str) -> ApiResult<auth::User> {
+pub(crate) fn existing(ctx: &Ctx, name: &str) -> ApiResult<auth::User> {
     ctx.api.sys.user(name)?.filter(|u| u.state != auth::State::Removed).ok_or_else(|| ApiError::new(404, "user.not_found", format!("There is no user {}. Name an existing user.", name)).with("user", jx::s(name)))
 }
 
@@ -218,7 +232,7 @@ fn field_pos(dbh: &crate::DbHandle, file: &str, name: &str) -> Option<u32> {
 
 /// A grant body with its `decrypt` field NAMES turned into the positions a grant stores.  A name the file has no field for is
 /// `field.unknown`; a number is refused (fields are named everywhere).
-fn decrypt_by_position(ctx: &Ctx, db: &str, body: &Json) -> ApiResult<Json> {
+pub(crate) fn decrypt_by_position(ctx: &Ctx, db: &str, body: &Json) -> ApiResult<Json> {
     let Json::Obj(members) = body else { return Ok(body.clone()) };
     let mut out = Vec::new();
     for (k, v) in members {
@@ -248,28 +262,8 @@ fn decrypt_by_position(ctx: &Ctx, db: &str, body: &Json) -> ApiResult<Json> {
     Ok(Json::Obj(out))
 }
 
-/// `PUT /system/users/{name}/grants/{db}`: `{role, files: {FILE: [rights]}, decrypt: {FILE: [field...]}, os}`.
-pub fn put_grant(ctx: &mut Ctx) -> ApiResult<Response> {
-    let actor = actor_of(ctx.ident()?);
-    let (name, db) = (ctx.param("name").to_string(), ctx.param("db").to_string());
-    existing(ctx, &name)?;
-    let b = ctx.json_body()?;
-    let b = decrypt_by_position(ctx, &db, &b)?;
-    let g = Grant::from_input(&b).map_err(role_error)?;
-    ctx.api.sys.set_grant(&name, &db, Some(g.clone()), &actor).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
-    Ok(Response::new(200).json(grant_json(ctx.api.dbs.get(&db).ok().flatten().as_deref(), &g).to_text()))
-}
-
-pub fn delete_grant(ctx: &mut Ctx) -> ApiResult<Response> {
-    let actor = actor_of(ctx.ident()?);
-    let (name, db) = (ctx.param("name").to_string(), ctx.param("db").to_string());
-    existing(ctx, &name)?;
-    ctx.api.sys.set_grant(&name, &db, None, &actor).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
-    Ok(Response::new(204))
-}
-
 /// The name the catalog gives a field of a file, when it has one (a file nobody defined has none).
-fn field_name(dbh: &crate::DbHandle, file: &str, pos: u32) -> Option<String> {
+pub(crate) fn field_name(dbh: &crate::DbHandle, file: &str, pos: u32) -> Option<String> {
     let st = dbh.catalog_state().ok()?;
     st.files.get(file)?.def.as_ref()?.field_at(pos).map(|f| f.name.clone())
 }
@@ -296,13 +290,20 @@ pub fn my_access(ctx: &mut Ctx) -> ApiResult<Response> {
                 .map(|(f, v)| (f.clone(), Json::Arr(v.iter().map(|n| field_ref(dbh.as_deref(), f, *n)).collect())))
                 .collect(),
         );
+        // authz-a: what the person holds (the grant's own part and every named role, merged) and where each right came from
+        let names = crate::rights::Names::of(ctx.api, &name);
+        let eff = sys.grant_effective(g, &name);
+        let (effective, sources, missing) = eff.json(&|n| names.is_program(n), Some(&|n: &str| names.has_file(n)));
         dbs.push(jx::obj(vec![
             ("name", jx::s(&name)),
-            ("role", jx::s(g.role.name())),
+            ("role", jx::s(eff.level.name())),
             ("files", files),
             ("narrowing", auth::model::narrowing_words(&g.files).map_or(Json::Null, |t| jx::s(&t))),
             ("decrypt", decrypt),
             ("os", jx::b(g.os)),
+            ("effective", effective),
+            ("sources", sources),
+            ("missing", missing),
             ("users_read_raw", jx::b(sys.users_read_raw(&name))),
             ("apps_enabled", jx::b(sys.apps_enabled(&name))),
             ("ai_enabled", jx::b(sys.ai_enabled(&name))),

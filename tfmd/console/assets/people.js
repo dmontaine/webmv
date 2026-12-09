@@ -15,7 +15,7 @@ import { t } from './i18n.js';
 import { useTable } from './actionui.js';
 import { requireAdmin } from './admin.js';
 import { elevationNote, helpBubble, onRoute, runPlan, say, sayResult } from './adminui.js';
-import { RIGHTS, buildGrantBody, createUserPlan, grantLines, grantPlan, grantShort, grantState, isLocked, revokePlan, rightName, roleName, signInState, sortUsers, tokenPlan, userLine, userPlan } from './adminlib.js';
+import { LADDER, RIGHTS, buildGrantBody, createUserPlan, grantLines, grantPlan, grantShort, grantState, isLocked, ladderOf, presetBody, revokePlan, rightName, roleName, signInState, sortUsers, sourceLines, tokenPlan, userLine, userPlan } from './adminlib.js';
 import { PEOPLE, PERSON } from './tables.js';
 
 // ---- the list of people ---------------------------------------------------------------------------------------
@@ -159,7 +159,24 @@ async function personBody(main, name) {
       f.encrypted.length ? h('div', { class: 'rights' }, f.encrypted.map((e) => h('label', { class: 'check' },
         h('input', { type: 'checkbox', 'data-file': f.name, 'data-decrypt': e, checked: state.decrypt[f.name].includes(e), 'aria-label': t('ppl.editor.read_aria', { file: f.name, field: e }) }),
         ` ${t('ppl.editor.read', { field: e })}`))) : null));
+    // the ladder (authz-a): No access, Read only, Read and write, Developer, Custom (the matrix below); Database admin is greyed
+    const rr = g ? await call('GET', `/system/users/${enc(name)}/rights?db=${enc(db)}`) : null;
+    const where = rr && rr.ok ? sourceLines({ effective: rr.data.effective, sources: rr.data.sources, missing: rr.data.missing }) : [];
+    const ladder = h('select', { id: 'grant-ladder', 'aria-label': t('ppl.ladder.label') },
+      LADDER.map((o) => h('option', { value: o }, t(`ppl.ladder.${o}`))),
+      h('option', { value: 'admin', disabled: true }, t('ppl.ladder.admin')));
+    // the editor opens on Custom (the matrix below, exactly the grant as it is); the step the grant is now is said beside it
+    ladder.value = 'custom';
+    const now = t(`ppl.ladder.${ladderOf(g)}`);
+    const keepDec = h('input', { type: 'checkbox', id: 'keep-decrypt', checked: true, 'aria-label': t('ppl.ladder.keep_decrypt') });
+    const keepOs = h('input', { type: 'checkbox', id: 'keep-os', checked: true, 'aria-label': t('ppl.ladder.keep_os') });
     const review = async () => {
+      if (ladder.value === 'none') return act(revokePlan({ user: name, db, before: g }), t('ppl.access.taken', { name, db }));
+      if (ladder.value !== 'custom') {
+        const pbody = presetBody(ladder.value, g, { decrypt: keepDec.checked, os: keepOs.checked });
+        const ppv = await call('PUT', `/system/users/${enc(name)}/grants/${enc(db)}?preview=true`, pbody);
+        return act(grantPlan({ user: name, db, before: g, body: pbody, preview: ppv && ppv.ok ? ppv.data : null }), t('ppl.editor.saved', { name, db }));
+      }
       const narrowing = {};
       const decrypt = {};
       for (const f of files) {
@@ -169,11 +186,17 @@ async function personBody(main, name) {
       // A narrowing or a decrypt the form did not list (a file gone from the database) is kept as it was.
       for (const [f, rs] of Object.entries(state.narrowing)) if (!files.some((x) => x.name === f)) narrowing[f] = rs;
       for (const [f, v] of Object.entries(state.decrypt)) if (!files.some((x) => x.name === f)) decrypt[f] = v;
-      const body = buildGrantBody({ role: role.value, narrowing, decrypt, os: state.os });
-      await act(grantPlan({ user: name, db, before: g, body }), t('ppl.editor.saved', { name, db }));
+      const body = buildGrantBody({ role: role.value, narrowing, decrypt, os: state.os, roles: (g && g.roles) || [] });
+      // the server's preview first: what the change gains and takes away is listed in the confirmation, Cancel the default
+      const pv = await call('PUT', `/system/users/${enc(name)}/grants/${enc(db)}?preview=true`, body);
+      await act(grantPlan({ user: name, db, before: g, body, preview: pv && pv.ok ? pv.data : null }), t('ppl.editor.saved', { name, db }));
     };
     mount(editor, h('form', { class: 'card', id: 'grant-form', onsubmit: (e) => { e.preventDefault(); review(); } },
       h('h2', {}, t('ppl.editor.title', { name, db })),
+      field('grant-ladder-field', t('ppl.ladder.label'), ladder, t('ppl.ladder.now', { step: now })),
+      h('p', {}, keepDec, ' ', h('label', { for: 'keep-decrypt' }, t('ppl.ladder.keep_decrypt'))),
+      h('p', {}, keepOs, ' ', h('label', { for: 'keep-os' }, t('ppl.ladder.keep_os'))),
+      where.length ? h('ul', { id: 'grant-sources', class: 'plain' }, where.map((l) => h('li', {}, l))) : null,
       field('grant-role-field', t('adm.users.f.role'), role, t('adm.users.f.role_hint')),
       h('p', {}, t('ppl.editor.intro')),
       fileSets.length ? fileSets : h('p', {}, t('ppl.editor.no_files', { db })),

@@ -322,7 +322,34 @@ const SPECS: &[(&str, &str)] = &[
     ),
     ("OauthAuthorizations", "{items:[OauthAuthorization], next:string|null}"),
     ("OauthRevoked", "{revoked:integer}"),
-    ("Grant", "{role:(developer|user), files?:map<[(read|create|update|delete|run)]>, decrypt?:map<[string]>, os?:boolean}"),
+    (
+        "Grant",
+        "{role:(developer|user), files?:map<[(read|create|update|delete|run)]>, decrypt?:map<[string]>, os?:boolean, default_files?:[(read|create|update|delete|run)], default_programs?:[(read|create|update|delete|run)], roles?:[string], allow_lost?:boolean}",
+    ),
+    ("RightsEffective", "{level:(developer|user), files:map<[string]>, every_other_file:[string], programs:map<[string]>, every_other_program:[string]}"),
+    ("RightsItem", "{kind:(file|program|level|decrypt|os), name:string, rights:[string]}"),
+    ("RightsOverride", "{file:string, role:string}"),
+    ("RightsLevel", "{before:string|null, after:string|null, words:string}"),
+    (
+        "GrantPreview",
+        "{user:string, db:string, before:RightsEffective|null, after:RightsEffective|null, sources:object, missing:[object], gained:[RightsItem], lost:[RightsItem], overridden_by:[RightsOverride], level:RightsLevel, etag:string}",
+    ),
+    (
+        "UserRights",
+        "{user:string, db:string, grant:boolean, preset?:(read_only|read_write|developer|custom), effective:RightsEffective|null, sources:object, missing:[object]}",
+    ),
+    ("Role", "{name:string, title:string, level:(developer|user), preset:boolean, default_files:[string], default_programs:[string], files:map<[string]>, scope:string, etag?:string}"),
+    ("Roles", "{items:[Role], next:string|null}"),
+    ("RoleRequest", "{name?:string, title?:string, level:(developer|user), files?:map<[(read|create|update|delete|run)]>, default_files?:[string], default_programs?:[string], confirm_name?:string}"),
+    ("RoleReached", "{person:string, db:string, gained:[RightsItem], lost:[RightsItem]}"),
+    ("RoleRemoved", "{removed:boolean, role:Role, reached:[RoleReached]}"),
+    ("RolePreview","{role:Role, reached:[RoleReached], widens:boolean, in_use:boolean, needs_confirm_name:boolean}"),
+    ("SayRequest", "{say:string, apply?:boolean, digest?:string}"),
+    ("SayShownRequest", "{method:(PUT|DELETE), path:string, body:Grant|null}"),
+    (
+        "SayAnswer",
+        "{say:string, request:SayShownRequest, digest:string, user:string, db:string, before:RightsEffective|null, after:RightsEffective|null, sources:object, missing:[object], gained:[RightsItem], lost:[RightsItem], overridden_by:[RightsOverride], level:RightsLevel, etag:string, applied?:boolean}",
+    ),
     (
         "User",
         "{name:string, display:string, state:string, role:(admin|none), totp_enrolled:boolean, admin_password_set:boolean, created_at:date-time, last_signin_at:date-time|null, ai:boolean, api:boolean, kind:(person|service), owner:string|null, unlocks_at:date-time|null, language?:string|null, locale?:string|null, grants:map<Grant>}",
@@ -432,7 +459,7 @@ const SPECS: &[(&str, &str)] = &[
     ("JobNextRun", "{at:date-time, local:string}"),
     (
         "Job",
-        "{id:string, program:string, args:[string], owner:string, schedule:JobSchedule, schedule_text?:string, time_seconds:number|null, output_bytes:integer|null, created_at:date-time, next_at:date-time|null, last_run_at:date-time|null, running:boolean, timezone?:string, next_runs?:[JobNextRun], policy:JobPolicy}",
+        "{id:string, program:string, args:[string], owner:string, schedule:JobSchedule, schedule_text?:string, time_seconds:number|null, output_bytes:integer|null, created_at:date-time, next_at:date-time|null, last_run_at:date-time|null, running:boolean, timezone?:string, next_runs?:[JobNextRun], policy:JobPolicy, run_right_missing?:boolean}",
     ),
     ("Jobs", "{items:[Job], next:string|null}"),
     (
@@ -561,7 +588,7 @@ const SPECS: &[(&str, &str)] = &[
     ("AiBasic", "{feature:(basic), code:string, clean:boolean, diagnostics:[object], rounds:integer, diff:string|null, saved:boolean, usage:AiUsage, provider:AiProviderTerms}"),
     (
         "GrantedDatabase",
-        "{name:string, role:(developer|user), files:object, narrowing:string|null, decrypt:object, os:boolean, users_read_raw:boolean, apps_enabled:boolean, ai_enabled:boolean, api_enabled:boolean}",
+        "{name:string, role:(developer|user), files:object, narrowing:string|null, decrypt:object, os:boolean, effective:RightsEffective, sources:object, missing:[object], users_read_raw:boolean, apps_enabled:boolean, ai_enabled:boolean, api_enabled:boolean}",
     ),
     (
         "MyAccess",
@@ -1231,6 +1258,7 @@ pub fn path_param_description(path: &str, name: &str) -> String {
         ("id", "bulk") => "The undo id a bulk run returned.",
         ("name", "users") => "The user's name.",
         ("name", "clients") => "The OAuth client's name (or its client_id).",
+        ("name", "roles") => "The role's name (a-z, 0-9 and _, starting with a letter).",
         ("id", "authorizations") => "The authorization's id.",
         ("id", "restores") => "The restore id a prepare answered (32 hexadecimal digits).",
         ("name", "programs") | ("name", "call") => "The program name.",

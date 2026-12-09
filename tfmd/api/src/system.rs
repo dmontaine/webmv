@@ -266,5 +266,7 @@ pub fn get_health(ctx: &mut Ctx) -> ApiResult<Response> {
             "Repair it as root at the machine: `wmv profile set standard` (it lists what loosens and asks for the name typed).",
         ));
     }
+    // authz-a X13: a job whose owner lacks the run right of its program stands as a health item, naming the job, until it is put right
+    items.extend(crate::progs::run_right_health(ctx.api));
     Ok(Response::new(200).json(jx::obj(vec![("items", Json::Arr(items)), ("next", Json::Null)]).to_text()))
 }

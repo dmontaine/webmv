@@ -170,7 +170,7 @@ export function createUserPlan({ name, display, admin }) {
 }
 
 /** What a grant form holds as the body the server takes; only a narrowed file and a ticked field (by name) are sent. */
-export function buildGrantBody({ role, narrowing = {}, decrypt = {}, os = false }) {
+export function buildGrantBody({ role, narrowing = {}, decrypt = {}, os = false, roles = [] }) {
   const files = {};
   for (const [f, rs] of Object.entries(narrowing)) {
     const have = RIGHTS.filter((r) => (rs || []).includes(r));
@@ -181,8 +181,35 @@ export function buildGrantBody({ role, narrowing = {}, decrypt = {}, os = false 
     const list = [...new Set((ps || []).map(String))].sort();
     if (list.length) dec[f] = list;
   }
-  const body = { role, files, decrypt: dec };
+  // the console always sends both defaults and the roles (authz-a C45 5): a grant that names a file reaches only the files it names, as before
+  const body = { role, files, decrypt: dec, default_files: Object.keys(files).length ? [] : [...RIGHTS], default_programs: [...RIGHTS], roles: [...roles] };
   if (os) body.os = true;
+  return body;
+}
+
+/** The steps of the access ladder, lowest first; `admin` (database admin) is shown greyed: it comes with a later round. */
+export const LADDER = ['none', 'read_only', 'read_write', 'developer', 'custom'];
+
+/** Which step of the ladder a stored grant is (`none` for no grant, `custom` for anything that is not exactly a preset). */
+export function ladderOf(g) {
+  if (!g) return 'none';
+  if ((g.roles || []).length || Object.keys(g.files || {}).length) return 'custom';
+  const df = g.default_files === undefined ? RIGHTS : g.default_files;
+  const dp = g.default_programs === undefined ? RIGHTS : g.default_programs;
+  const same = (a, b) => a.length === b.length && b.every((x) => a.includes(x));
+  if (g.role === 'developer') return same(df, RIGHTS) && same(dp, RIGHTS) ? 'developer' : 'custom';
+  if (same(df, RIGHTS) && same(dp, RIGHTS)) return 'read_write';
+  if (same(df, ['read']) && dp.length === 0) return 'read_only';
+  return 'custom';
+}
+
+/** The body of a preset step; `keep` says whether the encrypted fields read in clear and the os grant stay (the person's choice, ticked as delivered). */
+export function presetBody(step, g, keep = { decrypt: true, os: true }) {
+  const all = [...RIGHTS];
+  const level = step === 'developer' ? 'developer' : 'user';
+  const body = { role: level, files: {}, default_files: step === 'read_only' ? ['read'] : all, default_programs: step === 'read_only' ? [] : all, roles: [...((g && g.roles) || [])] };
+  body.decrypt = keep.decrypt && g && g.decrypt ? g.decrypt : {};
+  if (keep.os && g && g.os) body.os = true;
   return body;
 }
 
@@ -201,7 +228,7 @@ export function grantState(g, targets) {
 }
 
 /** The plan of giving or changing a person's grant in one database. `before` is the grant they hold (or null). */
-export function grantPlan({ user, db, before, body }) {
+export function grantPlan({ user, db, before, body, preview = null }) {
   const lines = [];
   const words = roleWords(body.role);
   if (!before) lines.push(t('admin.plan.grant.give', { user, role: roleName(body.role), db, words }));
@@ -214,8 +241,39 @@ export function grantPlan({ user, db, before, body }) {
   if (dl.length) for (const [f, v] of dl) lines.push(t('admin.plan.grant.mayread', { file: f, fields: comma(v.map(fieldWords)) }));
   else lines.push(t('admin.plan.grant.masked'));
   if (body.os) lines.push(t('admin.plan.grant.os'));
+  // what the server's preview says the change takes away (authz-a): shown before anything is sent; saving then says allow_lost
+  const lost = (preview && preview.lost) || [];
+  for (const l of lost) lines.push(t('admin.plan.grant.lost', { what: lostWords(l) }));
+  if (preview && preview.level && preview.level.words) lines.push(preview.level.words);
+  const sent = lost.length ? { ...body, allow_lost: true } : body;
   const path = `/system/users/${enc(user)}/grants/${enc(db)}`;
-  return plan(t(before ? 'admin.plan.grant.title_change' : 'admin.plan.grant.title_give', { user, db }), lines, 'PUT', path, body, t('admin.plan.grant.confirm'), null);
+  return plan(t(before ? 'admin.plan.grant.title_change' : 'admin.plan.grant.title_give', { user, db }), lines, 'PUT', path, sent, t('admin.plan.grant.confirm'), null);
+}
+
+/** One item of a preview's `lost` in words: `file orders (read, update)`, `file every other (read)`, `os`. */
+export function lostWords(l) {
+  if (l.kind === 'os') return t('admin.grant.lost.os');
+  if (l.kind === 'decrypt') return t('admin.grant.lost.decrypt', { name: l.name });
+  if (l.kind === 'level') return t('admin.grant.lost.level', { name: l.name });
+  const name = l.name === '*' ? t('admin.grant.every_other') : l.name;
+  return `${l.kind} ${name} (${(l.rights || []).join(', ')})`;
+}
+
+/** What a stored grant means for one database: the level, the preset word and where each right came from (`effective`, `sources`). */
+export function sourceLines(access) {
+  const out = [];
+  if (!access || !access.effective) return out;
+  const word = (s) => (s.startsWith('role ') ? t('ppl.src.role', { name: s.slice(5) }) : t('ppl.src.grant'));
+  for (const [key, from] of Object.entries(access.sources || {})) {
+    const what = from.map(word).join(t('sep.comma'));
+    if (key === '*file') out.push(t('ppl.src.every_file', { from: what }));
+    else if (key === '*program') out.push(t('ppl.src.every_program', { from: what }));
+    else if (key === 'level') out.push(t('ppl.src.level', { from: what }));
+    else if (key.startsWith('program:')) out.push(t('ppl.src.program', { name: key.slice(8), from: what }));
+    else if (key.startsWith('file:')) out.push(t('ppl.src.file', { name: key.slice(5), from: what }));
+  }
+  for (const m of access.missing || []) out.push(t('ppl.missing_role', { name: m }));
+  return out;
 }
 
 /** The plan of taking a person's role in one database away. */
@@ -445,6 +503,7 @@ export function accessSections(a, tokens, zone, now = Date.now()) {
   if (!dbs.length) out.push({ id: 'none', title: t('access.section.databases'), lines: [a.role === 'admin' ? t('access.nodb.admin') : t('access.nodb.user')] });
   for (const d of dbs) {
     const lines = grantLines(d);
+    lines.push(...sourceLines(d));
     if (d.role === 'user') lines.push(d.users_read_raw ? t('access.db.raw_on') : t('access.db.raw_off'));
     lines.push(d.apps_enabled ? t('access.db.apps_on') : t('access.db.apps_off'));
     if (!a.api) lines.push(t('access.db.api_flag_off'));

@@ -50,8 +50,10 @@ mod records;
 mod refused;
 mod registry;
 mod reports;
+mod rights;
 mod route_codes;
 mod routes;
+mod say;
 mod sessions;
 mod settings;
 mod signin;
@@ -675,6 +677,7 @@ impl Api {
         // a refused write of a record leaves its entry in the audit trail, whatever the reason and wherever it was refused
         if let Err(e) = &authorised {
             refused::note_route(&ctx, route, e);
+            refused::note_rights(&ctx, route, e);
         }
         authorised?;
         // who this request is from, for the heavy slots (a computed field marked heavy asks for one deep inside a read)
@@ -736,6 +739,7 @@ impl Api {
         }
         if let Err(e) = &result {
             refused::note_route(&ctx, route, e);
+            refused::note_rights(&ctx, route, e);
         }
         match pending {
             None => result,

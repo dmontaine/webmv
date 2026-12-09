@@ -15,7 +15,7 @@ use db::Database;
 use journal::audit::{self, Action, Entry, Outcome};
 use settings::state::{self as sstate, Lock, LockKind};
 use settings::{Change, Overrides, Scope, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use store::ks;
@@ -834,12 +834,35 @@ impl System {
         Ok(())
     }
 
+    /// A function naming the encrypted field at a position of a file of `db_name` (None: the catalog does not describe it).
+    pub fn field_namer(&self, db_name: &str) -> impl Fn(&str, u32) -> Option<String> {
+        let state = self.open_database(db_name).ok().flatten().map(|d| d.catalog().state());
+        move |file: &str, pos: u32| state.as_ref()?.files.get(file)?.def.as_ref()?.field_at(pos).map(|f| f.name.clone())
+    }
+
     /// Sets (replaces) a user's grant in one database; `None` removes it.
     pub fn set_grant(&self, name: &str, db_name: &str, grant: Option<Grant>, actor: &str) -> Result<(), String> {
-        let detail = match &grant {
-            Some(g) => Note::new("grant.changed", format!("grant {} on {}", g.role.name(), db_name)).s("role", g.role.name()).s("db", db_name),
+        self.set_grant_said(name, db_name, grant, actor, &|_| false, None)
+    }
+
+    /// As `set_grant`, naming which entries are programs (the audit's `gained` / `lost` say `program` for those) and, for the word form,
+    /// the sentence (`said`).
+    pub fn set_grant_said(&self, name: &str, db_name: &str, grant: Option<Grant>, actor: &str, is_program: &dyn Fn(&str) -> bool, said: Option<&str>) -> Result<(), String> {
+        let before = self.user(name)?.and_then(|u| self.effective_of(&u, db_name));
+        let after = grant.as_ref().map(|g| self.grant_effective(g, db_name));
+        let d = crate::rights::diff_named(before.as_ref(), after.as_ref(), is_program, &self.field_namer(db_name));
+        let mut detail = match &grant {
+            Some(g) => Note::new("grant.changed", format!("grant {} on {}", self.grant_effective(g, db_name).level.name(), db_name)).s("role", g.own_level().name()).s("db", db_name),
             None => Note::new("grant.removed", format!("grant removed on {}", db_name)).s("db", db_name),
         };
+        if grant.is_some() {
+            detail.params.push(("gained".into(), d.gained_json()));
+            detail.params.push(("lost".into(), d.lost_json()));
+            detail.params.push(("overridden_by".into(), d.overridden_json()));
+        }
+        if let Some(s) = said {
+            detail = detail.s("said", s);
+        }
         self.update_user(name, actor, |u| {
             match grant {
                 Some(g) => u.grants.insert(db_name.to_string(), g),
@@ -1301,8 +1324,11 @@ impl System {
 
     /// The user's role in a database: the grant's role. The admin role is not a database role:
     /// holding it gives nothing here, even elevated.
+    ///
+    /// The EFFECTIVE level (authz-a X11): the highest of the grant's own level and the level of every named role held.  Every reader of
+    /// "what level is this person" asks this; the grant's own level (`Grant::own_level`) is only a part of it.
     pub fn level_in(&self, u: &User, db_name: &str) -> Option<Level> {
-        u.grants.get(db_name).map(|g| g.role)
+        u.grants.get(db_name).map(|g| if g.held_roles().is_empty() { g.own_level() } else { self.grant_effective(g, db_name).level })
     }
 
     /// The caller's standing in a database, or None (no access, or the user is locked). A token
@@ -1315,18 +1341,20 @@ impl System {
         if locked {
             return None;
         }
-        let mut level = self.level_in(u, db_name)?;
+        let g = u.grants.get(db_name)?;
+        let eff = self.grant_effective(g, db_name);
+        let mut level = eff.level;
         if let Some(t) = token {
             if t.db != db_name {
                 return None;
             }
             level = level.min(t.role);
         }
-        let g = u.grants.get(db_name);
+        let g = Some(g);
         Some(Principal {
             user: u.name.clone(),
             level,
-            files: g.map(|g| g.files.clone()).unwrap_or_default(),
+            parts: eff.parts.into_iter().map(|(_, p, _)| p).collect(),
             decrypt: g.map(|g| g.decrypt.clone()).unwrap_or_default(),
             token: token.map(|t| t.id.clone()),
             ai: u.ai,
@@ -1344,7 +1372,7 @@ impl System {
         Principal {
             user: u.name.clone(),
             level: Level::Developer,
-            files: BTreeMap::new(),
+            parts: vec![crate::model::Part::everything()],
             decrypt: u.grants.get(db_name).map(|g| g.decrypt.clone()).unwrap_or_default(),
             token: None,
             ai: u.ai,

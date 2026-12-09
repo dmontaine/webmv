@@ -44,6 +44,7 @@ pub static ASSETS: &[Asset] = &[
     asset!("adminlib.js", JS, "../assets/adminlib.js"),
     asset!("adminui.js", JS, "../assets/adminui.js"),
     asset!("people.js", JS, "../assets/people.js"),
+    asset!("roles.js", JS, "../assets/roles.js"),
     asset!("access.js", JS, "../assets/access.js"),
     asset!("oauth.js", JS, "../assets/oauth.js"),
     asset!("activity.js", JS, "../assets/activity.js"),
