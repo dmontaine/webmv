@@ -220,6 +220,30 @@ Deno.test('the access ladder names the step a grant is and builds the body of a 
   assertEquals(lib.lostWords({ kind: 'file', name: '*', rights: ['read'] }), 'file every other (read)');
 });
 
+Deno.test('admin privileges: a set is shown as its preset, else custom, none when empty; the plan says gained and lost and sends If-Match', () => {
+  assertEquals(lib.ADMIN_PRIVILEGES.length, 12);
+  assertEquals(lib.privilegePreset([]), 'none');
+  assertEquals(lib.privilegePreset(['audit_read']), 'auditor');
+  assertEquals(lib.privilegePreset(['backup_make']), 'operator');
+  assertEquals(lib.privilegePreset(lib.ADMIN_PRIVILEGES), 'full_admin');
+  assertEquals(lib.privilegePreset(['audit_read', 'backup_make']), 'custom');
+  assertEquals(lib.presetPrivileges('auditor'), ['audit_read']);
+  assertEquals(lib.presetPrivileges('nope'), []);
+  const p = lib.privilegesPlan({ user: 'ann', before: [], after: ['audit_read'], preview: null, etag: '"v1"' });
+  assertEquals(p.method, 'PUT');
+  assertEquals(p.path, '/system/users/ann/admin-privileges');
+  assertEquals(p.body, { privileges: ['audit_read'] });
+  assertEquals(p.headers, { 'If-Match': '"v1"' });
+  assertEquals(p.typed, null);
+  assert(p.title.endsWith('?') && p.lines.length >= 2, p.title);
+  // the privilege that gives privileges, and an emptying, ask for the name
+  assertEquals(lib.privilegesPlan({ user: 'ann', before: [], after: ['admin_grants_admin'] }).typed, 'ann');
+  assertEquals(lib.privilegesPlan({ user: 'ann', before: ['audit_read'], after: [] }).typed, 'ann');
+  // the server's foreseen refusal is said
+  const r = lib.privilegesPlan({ user: 'ann', before: lib.ADMIN_PRIVILEGES, after: [], preview: { would_refuse: 'admin.last_holder' } });
+  assert(r.lines.some((l) => l.includes('admin.last_holder')));
+});
+
 Deno.test('every change to a person is a plan: Cancel-first words, the exact request, and the name typed for what cannot be undone or is wide', () => {
   const u = { name: 'ann' };
   const kinds = ['lock', 'unlock', 'reset.password', 'reset.totp', 'reset.admin', 'adminrole.give', 'adminrole.take', 'ai.on', 'ai.off', 'remove'];

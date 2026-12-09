@@ -6,6 +6,19 @@ What changed between releases, for the people and programs that use WebMV (calle
 **old** words are written down: every other page speaks only the current API. Each entry lists the changes as *old -> new*, so that a
 program or a note written for an earlier release can be brought up to date by reading down the list.
 
+## The admin role split into twelve admin privileges (authz-b1, 8 Dec 2026)
+
+**Added:** `admin_privileges` (a list of the twelve names) on a person in `GET /system/users`, `GET /system/session`, whoami (sessions only) and
+`wmv user list --format json`; `GET` and `PUT /system/users/{name}/admin-privileges` (If-Match, `?preview=true`); the sentences `grant admin NAMES to
+pat` and `revoke PRESET from pat`; `wmv user admin NAME --privileges a,b | --all | --none`; `x-webmv-admin-privilege` on each admin door in the OpenAPI
+document; the refusal reason `privilege` (403 `permission.denied`; the detail names the privilege); 409 `admin.last_holder`; 422 `admin.privilege_unknown`
+and `admin.service_user`; audit entries `admin.privileges_changed`, `admin.loosen`, `admin.self_widened`.
+**Unchanged:** a person holding all twelve, a person holding none and every token answer every route as before; `role: admin` and `role: none` mean
+all twelve and none. A stored administrator reads as holding all twelve; opening the store writes nothing, and the set is written with the person's next change.
+**New and stricter (for a partial administrator only):** see security.md section 4. **Stricter for everyone:** a change that would leave no usable
+holder of `admin_grants_admin` is refused (409 `admin.last_holder`); a restore of the system keeps live people as they are and brings a person
+who is absent back with no admin privileges and no admin password.
+
 ## Graded rights: roles, presets, previews and what a change takes away (authz-a, 8 Dec 2026)
 
 **Added:** a grant may hold named roles (`roles`) and may say the rights on every other file and program (`default_files`,

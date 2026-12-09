@@ -37,6 +37,7 @@
 //! after the admin, developer and token tests, break glass only on a decrypt miss.  A fact that errors gives today's answer (a 500
 //! with the store's own words), and no read error can appear where a refusal appeared before.
 
+use crate::adminpriv::{AdminNeed, AdminPrivilege, AdminSet};
 use crate::model::{Level, Principal, Right, Token, User};
 use crate::oauth::Client;
 use crate::system::TokenRefusal;
@@ -311,6 +312,19 @@ impl<'a> Subject<'a> {
         !self.has_token() && self.is_admin() && self.elevated
     }
 
+    /// The admin privileges the person holds now (the user record the door read for this request, or the principal's live set).
+    fn privs(&self) -> AdminSet {
+        match self.user {
+            Some(u) => u.admin_privileges,
+            None => self.principal.map_or(AdminSet::NONE, |p| p.privs),
+        }
+    }
+
+    /// Admin mode, no token, and a privilege set that meets `need` (authz-b1 W1: the inner checks name what they ask).
+    pub fn holds(&self, need: AdminNeed) -> bool {
+        self.in_admin_mode() && need.met_by(self.privs())
+    }
+
     /// The role the person stands on in the database (the principal's); None when the door found no standing.
     fn standing_level(&self) -> Option<Level> {
         self.principal.map(|p| p.level)
@@ -335,9 +349,10 @@ pub fn os_door_refused(door: Door) -> bool {
     }
 }
 
-/// `DevOrAdmin` and `Promote` routes: an admin in admin mode is decided as `db.admin`, anyone else as `otherwise`.
+/// `DevOrAdmin` and `Promote` routes: an admin in admin mode who holds ALL twelve privileges is decided as `db.admin`, anyone else as
+/// `otherwise` (authz-b1 W2: a partial administrator keeps exactly the developer rights their grants give).
 pub fn admin_or(subject: &Subject, otherwise: Privilege) -> Privilege {
-    if subject.in_admin_mode() {
+    if subject.holds(AdminNeed::All) {
         Privilege::DbAdmin
     } else {
         otherwise
@@ -373,6 +388,8 @@ pub struct Object<'a> {
     pub people: &'a [String],
     /// The audience an app's token was made for (`oauth.consent`): `api` or `mcp`.
     pub audience_name: &'a str,
+    /// `system.admin` / `db.admin`: what the door asks of the person's admin privileges (the door map); the closed default is all twelve.
+    pub admin_need: AdminNeed,
     /// A subroutine declares `runs_as` (definer rights).  None is a fault where a decision needs it, never a quiet "no".
     pub runs_as: Option<bool>,
     /// Whether an operation needs admin mode (`catalog.admin_op`): Some when the door already knows, None to ask the facts, lazily.
@@ -473,6 +490,10 @@ impl<'a> Object<'a> {
         self.audience_name = name;
         self
     }
+    pub fn admin(mut self, need: AdminNeed) -> Object<'a> {
+        self.admin_need = need;
+        self
+    }
 }
 
 /// What a decision may read from the world, asked only when the decision reaches it.  A read that fails answers its words (the
@@ -556,6 +577,8 @@ pub struct Denied {
     /// `file.run` of a program's own access are refused by their grant and say so by their `reason`).  The program side maps it back to
     /// the words a program has always seen, from its own data, never from `detail`.
     pub refusal: Option<ProgramRefusal>,
+    /// A refusal by reason `privilege`: the admin privilege it names (`all` for Full administrator), for the problem and the audit entry.
+    pub privilege: Option<&'static str>,
 }
 
 /// Why the program side refused (F3): the typed discriminator the trait boundary of the `programs` crate matches on.
@@ -577,7 +600,20 @@ pub enum ProgramRefusal {
 
 impl Denied {
     fn new(status: u16, code: &'static str, reason: Option<&'static str>, detail: impl Into<String>) -> Denied {
-        Denied { status, code, reason, gate: None, detail: detail.into(), headers: Vec::new(), note: None, refusal: None }
+        Denied { status, code, reason, gate: None, detail: detail.into(), headers: Vec::new(), note: None, refusal: None, privilege: None }
+    }
+
+    /// The refusal of a person who holds some admin privileges, in admin mode, but not what the door needs (authz-b1 B6, C1, C3):
+    /// 403, reason `privilege`, the privilege named in the detail and in `privilege`.
+    pub fn privilege(need: AdminNeed) -> Denied {
+        let detail = match need {
+            AdminNeed::All => "This needs every admin privilege (Full administrator).".to_string(),
+            AdminNeed::One(p) => format!("This needs the admin privilege {}.", p.name()),
+            AdminNeed::Any => "This needs an admin privilege.".to_string(),
+        };
+        let mut d = Denied::new(403, "permission.denied", Some("privilege"), detail);
+        d.privilege = Some(need.name());
+        d
     }
 
     /// The program side's own kind of refusal (F3).
@@ -745,9 +781,9 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
             }
             Ok(())
         }
-        Privilege::SystemAdmin => admin_mode(subject),
+        Privilege::SystemAdmin => admin_mode(subject, object.admin_need),
         Privilege::DbAdmin => {
-            admin_mode(subject)?;
+            admin_mode(subject, object.admin_need)?;
             match facts.db_exists(object.db) {
                 Err(e) => Err(Denied::fault(e)),
                 Ok(false) => Err(no_db(object.db)),
@@ -824,16 +860,21 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
         Privilege::OauthGate => oauth_gate(subject, object, facts),
         Privilege::OauthConsent => consent(subject, object, facts).map(|_| ()),
         Privilege::OpsAll => {
-            if subject.in_admin_mode() {
+            if subject.holds(AdminNeed::All) {
                 Ok(())
+            } else if subject.in_admin_mode() {
+                Err(Denied::privilege(AdminNeed::All))
             } else {
                 Err(Denied::denied("admin_mode", "Every lock of the database is an admin's to see, in admin mode. Enter admin mode first."))
             }
         }
         Privilege::BulkCancel => {
             let p = standing(subject, object)?;
-            if object.owner == Some(p.user.as_str()) || p.elevated {
+            if object.owner == Some(p.user.as_str()) || (p.elevated && AdminNeed::All.met_by(p.privs)) {
                 Ok(())
+            } else if p.elevated && !p.privs.is_empty() {
+                // a partial administrator in admin mode: the privilege is what is missing (W1, C3)
+                Err(Denied::privilege(AdminNeed::All))
             } else {
                 Err(Denied::denied("role", "Only the person who ran this update, or an admin in admin mode, may undo it."))
             }
@@ -848,7 +889,7 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
         }
         Privilege::ApprovalSee => {
             let user = subject.user.map(|u| u.name.as_str());
-            if object.owner.is_some() && object.owner == user || subject.in_admin_mode() {
+            if object.owner.is_some() && object.owner == user || subject.holds(AdminNeed::One(AdminPrivilege::TrustAdmin)) {
                 Ok(())
             } else {
                 Err(Denied::not_found("approval.not_found", "There is no such approval."))
@@ -874,7 +915,7 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
         }
         Privilege::CatalogAdminOp => {
             let p = standing(subject, object)?;
-            if p.elevated {
+            if p.elevated && AdminNeed::All.met_by(p.privs) {
                 return Ok(());
             }
             // asked only when the caller is not in admin mode (the inline test short-circuited the same way)
@@ -882,7 +923,10 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
                 Some(b) => b,
                 None => facts.admin_only_op().map_err(Denied::fault)?,
             };
-            if needs {
+            if needs && p.elevated && !p.privs.is_empty() {
+                // in admin mode with some privileges, not all twelve: the privilege is what is missing (W1, C3)
+                Err(Denied::privilege(AdminNeed::All))
+            } else if needs {
                 Err(Denied::denied("admin_mode", "This change needs admin mode: an administrator enters it first."))
             } else {
                 Ok(())
@@ -890,10 +934,12 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
         }
         Privilege::BreakGlass => {
             let p = standing(subject, object)?;
-            if p.elevated {
+            if !p.elevated {
+                Err(Denied::denied("admin_mode", "Break glass needs admin mode. Enter admin mode first."))
+            } else if AdminNeed::One(AdminPrivilege::Breakglass).met_by(p.privs) {
                 Ok(())
             } else {
-                Err(Denied::denied("admin_mode", "Break glass needs admin mode. Enter admin mode first."))
+                Err(Denied::privilege(AdminNeed::One(AdminPrivilege::Breakglass)))
             }
         }
         Privilege::FieldDecrypt => {
@@ -902,7 +948,7 @@ pub fn decide(subject: &Subject, privilege: Privilege, object: &Object, facts: &
                 return Ok(());
             }
             // Break glass is an admin's, and only while the session is in admin mode.
-            if p.elevated && facts.break_glass(&p.user, object.file, object.field) {
+            if p.elevated && AdminNeed::One(AdminPrivilege::Breakglass).met_by(p.privs) && facts.break_glass(&p.user, object.file, object.field) {
                 return Ok(());
             }
             Err(Denied::denied("field", "This field is encrypted and you may not read it in clear."))
@@ -1026,7 +1072,8 @@ fn db_level(subject: &Subject, min: Level, object: &Object) -> Result<(), Denied
 }
 
 /// The admin role's rule: no token, the admin role, admin mode.
-fn admin_mode(subject: &Subject) -> Result<(), Denied> {
+/// The order (authz-b1 B6): token, any admin privilege, admin mode, then the door's own privilege.
+fn admin_mode(subject: &Subject, need: AdminNeed) -> Result<(), Denied> {
     if subject.has_token() {
         return Err(Denied::denied("role", "An API token never carries admin rights. Administer from a signed-in session in admin mode."));
     }
@@ -1035,6 +1082,9 @@ fn admin_mode(subject: &Subject) -> Result<(), Denied> {
     }
     if !subject.elevated {
         return Err(Denied::denied("admin_mode", "This is administration. Enter admin mode first with POST /api/v1/system/session/elevate, the admin password and a second-factor code."));
+    }
+    if !need.met_by(subject.privs()) {
+        return Err(Denied::privilege(need));
     }
     Ok(())
 }

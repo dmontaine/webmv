@@ -484,6 +484,56 @@ fn a_misspelt_name_and_a_value_out_of_range_are_refused_changing_nothing_and_a_c
     assert!(entries[2].contains("elevate_window_seconds 900 (was 300)") && entries[2].contains("looser"), "{}", entries[2]);
 }
 
+/// authz-b1 B3 as amended by C26: the fixture's `ann` is an administrator stored with no `admin_privileges` member; she reads as
+/// holding all twelve, and no open path writes the member or an entry - after the move has settled, every command that opens the
+/// system database leaves every file as it was, however often it runs.
+#[test]
+fn an_administrator_stored_before_the_privileges_reads_as_full_and_no_open_writes_anything() {
+    let Some(c) = Copy::new() else { return };
+    c.main_without_its_refusal();
+    for n in ["system", "main"] {
+        let o = c.run(&["db", "migrate", n], &[]);
+        assert_eq!(o.status.code(), Some(0), "{}{}", text(&o.stdout), text(&o.stderr));
+    }
+    let key = c.key_file();
+    let paths: Vec<Vec<String>> = vec![
+        vec!["user".into(), "list".into()],
+        vec!["settings".into(), "export".into()],
+        vec!["token".into(), "list".into()],
+        vec!["catalog".into(), "show".into(), "--db".into(), "main".into()],
+        vec!["db".into(), "migrate".into(), "system".into()],
+        vec!["db".into(), "migrate".into(), "main".into()],
+    ];
+    let run_all = |c: &Copy| {
+        for p in &paths {
+            let a: Vec<&str> = p.iter().map(String::as_str).collect();
+            let o = c.run(&a, &[]);
+            assert_eq!(o.status.code(), Some(0), "{:?}: {}{}", p, text(&o.stdout), text(&o.stderr));
+        }
+        let o = Command::new(BIN).args(["dump", "--catalog", "--key-file"]).arg(&key).arg(c.data().join("system")).output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "dump: {}", text(&o.stderr));
+    };
+    // the first pass may write what the move of the fixture writes (the old keys' settlement); it never writes the member
+    run_all(&c);
+    let ann = c.get("system", store::ks::USERS, b"ann").expect("the fixture's ann");
+    let ann = String::from_utf8_lossy(&ann).into_owned();
+    assert!(ann.contains("\"admin\":true"), "{}", ann);
+    assert!(!ann.contains("admin_privileges"), "an open wrote the member: {}", ann);
+    let listed = text(&c.run(&["user", "list"], &[]).stdout);
+    assert!(listed.lines().any(|l| l.starts_with("ann\t") && l.contains("admin")), "{}", listed);
+    let after_first = c.snapshot();
+    run_all(&c);
+    run_all(&c);
+    let after_more = c.snapshot();
+    let changed: Vec<&String> = after_first.iter().filter(|(k, v)| after_more.get(*k) != Some(*v)).map(|(k, _)| k).collect();
+    assert!(changed.is_empty() && after_first.len() == after_more.len(), "a later open wrote: {:?}", changed);
+    for (name, bytes) in &after_more {
+        if name.ends_with(".audit") {
+            assert!(!String::from_utf8_lossy(bytes).contains("privileges_upgraded"));
+        }
+    }
+}
+
 #[test]
 fn an_export_applies_to_nothing_and_a_changed_file_shows_its_plan_and_applies_only_with_apply() {
     let Some(c) = Copy::new() else { return };

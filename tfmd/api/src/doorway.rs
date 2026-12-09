@@ -112,6 +112,10 @@ pub fn whoami(ctx: &mut Ctx) -> ApiResult<Response> {
         ("gates", gates),
         ("quotas", quotas),
     ]);
+    // authz-b1 W12: a session says which admin privileges the person holds (a token answers exactly as before)
+    if let (Json::Obj(m), None) = (&mut body, &id.token) {
+        m.push(("admin_privileges".to_string(), jx::arr_s(id.user.admin_privileges.names())));
+    }
     // an app's token also says what it is for: its audience, its client and its authorization
     if let (Json::Obj(m), Some(t)) = (&mut body, &id.token) {
         m.extend(crate::oauth::whoami_members(t).into_iter().map(|(k, v)| (k.to_string(), v)));

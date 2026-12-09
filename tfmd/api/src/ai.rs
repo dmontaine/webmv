@@ -116,6 +116,8 @@ pub fn list_providers(ctx: &mut Ctx) -> ApiResult<Response> {
 }
 
 pub fn put_provider(ctx: &mut Ctx) -> ApiResult<Response> {
+    // authz-b1 W4: an AI provider's address is a door through which data leaves: admin_grants_admin as well
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     let b = ctx.json_body()?;
     let name = ctx.param("provider").to_string();
     let text = |k: &str| -> ApiResult<Option<String>> {
@@ -151,6 +153,22 @@ pub fn get_limits(ctx: &mut Ctx) -> ApiResult<Response> {
 
 pub fn patch_limits(ctx: &mut Ctx) -> ApiResult<Response> {
     let b = ctx.json_body()?;
+    // authz-b1 C25 g: the door asks settings_admin; raising a limit loosens (more may go to the provider), and the egress base is data
+    // leaving: both need admin_grants_admin as well; lowering a limit is settings_admin alone
+    {
+        let now = ctx.api.sys.ai_limits();
+        let loosens = match &b {
+            Json::Obj(members) => members.iter().any(|(k, v)| match (k.as_str(), v) {
+                ("egress_base", _) => true,
+                (name, Json::Num(n)) => n.parse::<u64>().ok().zip(now.get(name)).is_some_and(|(new, old)| new > old),
+                _ => false,
+            }),
+            _ => false,
+        };
+        if loosens {
+            ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+        }
+    }
     let actor = actor_of(ctx.ident()?);
     let l = ctx.api.sys.ai_patch_limits(&b, &actor, &ctx.client).map_err(from_ai)?;
     Ok(Response::new(200).json(limits_json(&l).to_text()))
@@ -235,6 +253,10 @@ pub fn get_db(ctx: &mut Ctx) -> ApiResult<Response> {
 
 pub fn patch_db(ctx: &mut Ctx) -> ApiResult<Response> {
     let b = ctx.json_body()?;
+    // authz-b1 W4 amended: turning the helper on, naming its provider and allowing an outside one are loosening: admin_grants_admin as well
+    if ["enabled", "provider", "allow_outside"].iter().any(|k| b.get(k).is_some()) {
+        ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
     let flag = |k: &str| -> ApiResult<Option<bool>> {
         match b.get(k) {
             None => Ok(None),

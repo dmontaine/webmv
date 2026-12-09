@@ -110,13 +110,18 @@ const RIGHTS_ROUTES: &[&str] = &["putGrant", "getGrant", "deleteGrant", "getUser
 /// in the trail of the request's scope (`/system/...` the system audit, `/dbs/{db}/...` that database's, even when the gate refused before
 /// the database was opened).  Only an ANSWERED preview writes none, and an answer never reaches here.
 pub(crate) fn note_rights(ctx: &Ctx, route: &Route, e: &ApiError) {
-    if not_a_refusal(e) || !RIGHTS_ROUTES.contains(&route.id) {
+    // authz-b1 W14: a refusal by privilege (or by the last-holder guard) of ANY admin door is audited the same way
+    let by_privilege = e.reason() == Some("privilege") || e.code == "admin.last_holder" || e.code == "rights.self" || e.code == "admin.privilege_unknown";
+    if not_a_refusal(e) || !(RIGHTS_ROUTES.contains(&route.id) || by_privilege) {
         return;
     }
     let Ok(id) = ctx.ident() else { return };
     let actor = crate::users::actor_of(id);
     let what = format!("{} {}", route.method, route.id);
-    let note = auth::Note::new(&e.code, e.detail.clone()).s("door", "api").s("refusal", &e.code).n("status", e.status as u64).s("what", &what);
+    let mut note = auth::Note::new(&e.code, e.detail.clone()).s("door", "api").s("refusal", &e.code).n("status", e.status as u64).s("what", &what);
+    if let Some(p) = e.privilege {
+        note = note.s("privilege", p);
+    }
     if route.path.starts_with("/dbs/") {
         let opened = match ctx.db.as_ref() {
             Some(d) => Some(d.clone()),

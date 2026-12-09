@@ -30,7 +30,7 @@ pub struct Problem {
 }
 
 /// The values of `reason` on the one 403.
-pub const REASONS: &[&str] = &["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine"];
+pub const REASONS: &[&str] = &["role", "grant", "scope", "admin_mode", "row_scope", "field", "gate", "sensitive", "machine", "privilege"];
 
 const fn p(code: &'static str, status: u16, message: &'static str, params: &'static [&'static str]) -> Problem {
     Problem { code, status, message, params, reasons: &[] }
@@ -101,7 +101,10 @@ pub static PROBLEMS: &[Problem] = &[
     p("rights.revoke_too_wide", 409, "Taking that right away would lose more than it names, because the person holds rights on every file. Name every file first (make the grant Custom).", &[]),
     p("rights.would_lose", 409, "This change takes rights away; the problem lists what. Send allow_lost: true to make it anyway.", &[]),
     p("rights.wide", 422, "Rights on files made later beside named files, or on every other file beyond a preset, come with authz-b.", &[]),
-    p("rights.self", 403, "You hold this role, and this edit gives it more. Someone else widens a role you hold.", &["role"]),
+    p("admin.privilege_unknown", 422, "That is not an admin privilege. The problem names it; the privileges are users_admin, grants_admin, admin_grants_admin, settings_admin, keys_admin, audit_read, backup_make, backup_restore, db_create_drop, trust_admin, breakglass and agents_admin.", &["privilege"]),
+    p("admin.service_user", 422, "A service user never holds an admin privilege. Choose a person.", &[]),
+    p("admin.last_holder", 409, "This would leave nobody who can give and take admin privileges (a person, not locked, with an admin password and a second factor). Give another person admin_grants_admin first; nothing was changed.", &[]),
+    p("rights.self", 403,"You hold this role, and this edit gives it more. Someone else widens a role you hold.", &["role"]),
     p("rights.confirm", 422, "This edit gives people more rights. Send confirm_name with the role's name to make it.", &["role"]),
     p("rights.preview_stale", 409, "The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives.", &[]),
     p("precondition.failed", 412, "The record changed since you read it. Read it again and repeat the change.", &[]),

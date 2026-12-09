@@ -5,6 +5,7 @@
 //! Users, roles, grants, API tokens, passwords and TOTP, kept in the system database (server
 //! design section 2). Sessions (cookies) live in the `api` crate, which owns what a session holds.
 
+pub mod adminpriv;
 pub mod ai;
 pub mod authz;
 pub mod backups;
@@ -28,8 +29,9 @@ pub mod sysseal;
 pub mod theft;
 pub mod totp;
 
+pub use adminpriv::{AdminNeed, AdminPrivilege, AdminSet};
 pub use model::{normalise_scopes, refuse_scope, valid_tag,Grant, Level, ModelError, OauthRef, Principal, Right, Rights, State, Token, User, SCOPES, SERVICE_TOKEN_MAX_DAYS, ROLES, TOKEN_MAX_DAYS};
-pub use system::{AuthError, Note, Config, ElevateError, System, TokenRefusal, ELEVATE_WINDOW_DEFAULT_SECS};
+pub use system::{LAST_HOLDER, AuthError, Note, Config, ElevateError, System, TokenRefusal, ELEVATE_WINDOW_DEFAULT_SECS};
 
 /// The keyspace of the API tokens in the system database.
 pub fn system_tokens_ks() -> u32 {

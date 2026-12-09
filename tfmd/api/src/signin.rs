@@ -33,12 +33,21 @@ fn state_name(p: &Pending) -> &'static str {
 pub fn get_session(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
     // what the person is owed to be told: an app's sign-in revoked after an old refresh token was used (oauth.rs)
-    let notices: Vec<Json> = ctx
-        .api
-        .sys
-        .oauth_notices(&id.user.name)?
+    let mut owed = ctx.api.sys.oauth_notices(&id.user.name)?.into_iter().filter(|n| n.str("kind") != Some("credential.changed")).collect::<Vec<_>>();
+    // credential notices are told once: taking them is the seeing (a token's session answer does not carry them)
+    // (and only for a session whose every sign-in step is done: a pending one - password only - is told nothing, C25 a)
+    let active = state_name(&id.session.pending.lock().unwrap_or_else(|e| e.into_inner()).clone()) == "active";
+    if id.cookie_id.is_some() && active {
+        let mut cred = ctx.api.sys.credential_notices_take(&id.user.name)?;
+        cred.reverse();
+        owed.splice(0..0, cred);
+    }
+    let notices: Vec<Json> = owed
         .into_iter()
-        .map(|n| jx::obj(vec![("code", jx::s(n.str("code").unwrap_or(""))), ("text", jx::s(n.str("text").unwrap_or(""))), ("at", jx::s(&http::timefmt::iso8601(n.num("at").unwrap_or(0)))), ("client", jx::s(n.str("client").unwrap_or(""))), ("authorization", jx::s(n.str("authorization").unwrap_or("")))]))
+        .map(|n| if n.str("kind") == Some("credential.changed") {
+            // authz-b1 W17, C13: what was done to a privileged person's credentials, by whom, when
+            jx::obj(vec![("kind", jx::s("credential.changed")), ("what", jx::s(n.str("what").unwrap_or(""))), ("by", jx::s(n.str("by").unwrap_or(""))), ("at", jx::s(&http::timefmt::iso8601(n.num("at").unwrap_or(0))))])
+        } else { jx::obj(vec![("code", jx::s(n.str("code").unwrap_or(""))), ("text", jx::s(n.str("text").unwrap_or(""))), ("at", jx::s(&http::timefmt::iso8601(n.num("at").unwrap_or(0)))), ("client", jx::s(n.str("client").unwrap_or(""))), ("authorization", jx::s(n.str("authorization").unwrap_or("")))]) })
         .collect();
     Ok(Response::new(200).json(session_body(&id.user, &id.session, vec![("notices", Json::Arr(notices))])))
 }
@@ -59,6 +68,10 @@ fn session_body(user: &User, s: &ApiSession, extra: Vec<(&str, Json)>) -> String
     ];
     // The person's interface preferences, once signed in (null: follow the browser).
     let active = state_name(&p) == "active";
+    // the admin privileges are shown only once every sign-in step is done (C25 a): a pending session learns nothing of them
+    if active {
+        items.insert(3, ("admin_privileges", jx::arr_s(user.admin_privileges.names())));
+    }
     items.push(("language", if active { user.language.as_deref().map_or(Json::Null, jx::s) } else { Json::Null }));
     items.push(("locale", if active { user.locale.as_deref().map_or(Json::Null, jx::s) } else { Json::Null }));
     items.extend(extra);
@@ -357,10 +370,14 @@ pub fn create_token(ctx: &mut Ctx) -> ApiResult<Response> {
     };
     let target = b.str("user").unwrap_or(&me.name).to_string();
     if target != me.name {
-        id.require_admin("Only an admin in admin mode may create a token for another user.")?;
+        id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::UsersAdmin), "Only an admin in admin mode may create a token for another user.")?;
     }
     // A person's token lasts up to a year, a service user's up to two.
     let target_user = if target == me.name { Some(me.clone()) } else { ctx.api.sys.user(&target)? };
+    // authz-b1 W6: a token FOR a privileged person is a credential act on them
+    if target != me.name && target_user.as_ref().is_some_and(|u| !u.admin_privileges.is_empty()) {
+        id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
     let max = target_user.as_ref().map_or(auth::TOKEN_MAX_DAYS, |u| u.max_token_days());
     if !(1..=max).contains(&days) {
         return Err(not_acceptable("days", format!("A token lasts 1 to {} days. Ask for a number of days in that range.", max)));
@@ -390,6 +407,10 @@ pub fn create_token(ctx: &mut Ctx) -> ApiResult<Response> {
     }
     let expires = Api::now() + days * 86_400_000;
     let (t, text) = ctx.api.sys.create_token(&target, db, role, &wanted, name, expires, &actor, &ctx.client).map_err(|m| ApiError::new(422, "token.not_acceptable", m))?;
+    // authz-b1 W17, C25 h: a privileged person for whom another person made a token is told
+    if target != me.name && target_user.as_ref().is_some_and(|u| !u.admin_privileges.is_empty()) {
+        let _ = ctx.api.sys.credential_notice(&target, "a token was made for you", &me.name);
+    }
     let mut members = vec![("token".to_string(), jx::s(&text))];
     if let Json::Obj(shown) = t.public_json() {
         members.extend(shown);
@@ -414,7 +435,7 @@ pub fn list_tokens(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
     let all = query_bool(ctx, "all")?;
     if all {
-        id.require_admin("Only an admin in admin mode may list every token.")?;
+        id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::UsersAdmin), "Only an admin in admin mode may list every token.")?;
     }
     let me = id.user.name.clone();
     let list: Vec<Json> = ctx.api.sys.tokens()?.iter().filter(|t| t.oauth.is_none() && (all || t.user == me)).map(|t| t.public_json()).collect();
@@ -428,11 +449,19 @@ pub fn revoke_token(ctx: &mut Ctx) -> ApiResult<Response> {
         return Err(ApiError::new(404, "token.not_found", "There is no such token."));
     };
     let me = id.user.clone();
-    let may = t.user == me.name || id.require_admin("").is_ok();
+    let may = t.user == me.name || id.holds(auth::AdminNeed::One(auth::AdminPrivilege::UsersAdmin));
     if !may || (id.token.is_some() && t.user != me.name) {
         return Err(ApiError::new(404, "token.not_found", "There is no such token."));
     }
+    // authz-b1 W6: revoking a privileged person's token is a credential act on them
+    if t.user != me.name && ctx.api.sys.user(&t.user)?.is_some_and(|u| !u.admin_privileges.is_empty()) {
+        id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
+    let privileged_other = t.user != me.name && ctx.api.sys.user(&t.user)?.is_some_and(|u| !u.admin_privileges.is_empty());
     ctx.api.sys.revoke_token(&tid, &actor_of(id), &ctx.client).map_err(ApiError::internal)?;
     ctx.api.sessions.remove_token(&tid);
+    if privileged_other {
+        let _ = ctx.api.sys.credential_notice(&t.user, "a token of yours was revoked", &me.name);
+    }
     Ok(Response::new(204))
 }

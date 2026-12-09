@@ -6,6 +6,7 @@
 //! OpenAPI 3.1 document), authentication by session cookie or bearer token, CSRF, rate limits,
 //! the permission check of every endpoint, and the handlers.
 
+mod adminprivs;
 mod agent_writes;
 mod ai;
 mod ai_client;
@@ -27,6 +28,7 @@ mod mcp_tools;
 mod batch;
 mod changes;
 mod cors;
+pub mod doormap;
 mod doorway;
 mod exports;
 mod facts;
@@ -281,12 +283,28 @@ impl Ident {
     /// Ok when this request is an admin's, in admin mode: `auth.forbidden` for a token or a
     /// person without the admin role, `auth.elevation_required` for an admin not in admin mode.
     pub fn require_admin(&self, what: &str) -> ApiResult<()> {
+        self.require_privilege(auth::AdminNeed::All, what)
+    }
+
+    /// As `require_admin`, asking the admin privilege `need` (authz-b1: the door map, W1): a person with no privilege, or a token, is
+    /// refused as before (reason `role`), one not in admin mode likewise, one who holds some privileges but not this one: reason
+    /// `privilege` naming it.
+    pub fn require_privilege(&self, need: auth::AdminNeed, what: &str) -> ApiResult<()> {
         let subject = Subject::request(auth::authz::Door::Api, &self.user, self.token.as_ref(), self.elevated());
-        decide(&subject, Privilege::SystemAdmin, &Object::db(""), &auth::authz::NoFacts).map_err(|d| {
+        decide(&subject, Privilege::SystemAdmin, &Object::db("").admin(need), &auth::authz::NoFacts).map_err(|d| {
             // (the handler's own sentence for a token or a person without the role, and the short sentence for admin mode)
-            let text = if d.reason == Some("role") { if what.is_empty() { "This needs the admin role." } else { what }.to_string() } else { "This is administration. Enter admin mode first with POST /api/v1/system/session/elevate.".to_string() };
+            let text = match d.reason {
+                Some("role") => if what.is_empty() { "This needs the admin role." } else { what }.to_string(),
+                Some("privilege") => d.detail.clone(),
+                _ => "This is administration. Enter admin mode first with POST /api/v1/system/session/elevate.".to_string(),
+            };
             ApiError::from(d.says(text))
         })
+    }
+
+    /// True when this request is in admin mode and holds `need` (a question, not a refusal).
+    pub fn holds(&self, need: auth::AdminNeed) -> bool {
+        self.require_privilege(need, "").is_ok()
     }
 }
 
@@ -861,9 +879,11 @@ impl Api {
                 .map_err(|d| ApiError::from(d.says(format!("This token's scopes ({}) do not include {}, which this route needs. Make a token with that scope.", t.scopes.join(", "), need))))?;
         }
         ctx.ident = Some(ident);
+        // the admin arm of `Promote` and `DevOrAdmin` is taken only by Full administrator (authz-b1 W2); a partial administrator
+        // falls through to the developer branch and keeps exactly the developer rights their grants give
         let in_admin_mode = {
             let i = ctx.ident.as_ref().expect("identified");
-            Subject::request(request_door(ctx.mcp), &i.user, i.token.as_ref(), i.elevated()).in_admin_mode()
+            Subject::request(request_door(ctx.mcp), &i.user, i.token.as_ref(), i.elevated()).holds(auth::AdminNeed::All)
         };
         match route.access {
             Access::Pending | Access::Active => Ok(()),
@@ -907,7 +927,8 @@ impl Api {
         let subject = Subject::request(request_door(ctx.mcp), &ident.user, ident.token.as_ref(), ident.elevated());
         let facts = facts::Facts::new(self);
         // (the database's existence is the last fact of `db.admin`: after the token, admin role and admin mode tests)
-        decide(&subject, if in_db { Privilege::DbAdmin } else { Privilege::SystemAdmin }, &Object::db(ctx.param("db")), &facts)?;
+        // the door map names the privilege this door asks (authz-b1 B5); a door it does not name asks all twelve
+        decide(&subject, if in_db { Privilege::DbAdmin } else { Privilege::SystemAdmin }, &Object::db(ctx.param("db")).admin(doormap::need(route.id)), &facts)?;
         // (the live usage figures are polled every few seconds: they are not an act worth an audit entry each time)
         if route.id != "systemUsage" {
             self.sys

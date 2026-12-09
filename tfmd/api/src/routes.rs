@@ -6,7 +6,7 @@
 //! drift: a route that is not in this table does not exist, and one that is, is documented.
 
 use crate::err::{ApiError, ApiResult};
-use crate::{ai, apps, approvals, audience, backups, batch, bulk, changes, doorway, files, openapi, operations, ops, progs, queries, records, reports, rights, settings, signin, system, table, users, Ctx};
+use crate::{adminprivs, ai, apps, approvals, audience, backups, batch, bulk, changes, doorway, files, openapi, operations, ops, progs, queries, records, reports, rights, settings, signin, system, table, users, Ctx};
 use auth::{Level, Right};
 use http::Response;
 
@@ -1043,6 +1043,8 @@ pub static ROUTES: &[Route] = &[
         handler: rights::delete_grant,
     },
     route!("getUserRights", "GET", "/system/users/{name}/rights", Access::Admin, "What a person holds in one database - the grant's own part and every named role, merged - and where each right came from.", &[("db", "The database to show.")], None, &[(200, "The effective rights and their sources.", Some("UserRights")), (404, "No such user or database.", Some("Problem"))], rights::user_rights),
+    route!("getAdminPrivileges", "GET", "/system/users/{name}/admin-privileges", Access::Admin, "The admin privileges a person holds (users_admin, grants_admin, admin_grants_admin, settings_admin, keys_admin, audit_read, backup_make, backup_restore, db_create_drop, trust_admin, breakglass, agents_admin), the preset the set equals (full_admin, operator, auditor, custom, none) and its ETag.", &[], None, &[(200, "The privileges and the preset.", None), (404, "No such user.", Some("Problem"))], adminprivs::get),
+    route!("putAdminPrivileges", "PUT", "/system/users/{name}/admin-privileges", Access::Admin, "Replace the whole set of admin privileges of a person ({\"privileges\": [...]}); If-Match is required. ?preview=true answers what would be gained and lost and stores nothing. Nobody gives themself a privilege they lack; the last usable holder of admin_grants_admin stays.", &[("preview", "true: answer what the change would do and store nothing.")], Some("AdminPrivilegesRequest"), &[(200, "The privileges now (or the preview).", None), (403, "A person may not give themself a privilege.", Some("Problem")), (409, "This would leave nobody who can give and take admin privileges.", Some("Problem")), (412, "The record changed.", Some("Problem")), (422, "An unknown privilege, or a service user.", Some("Problem")), (428, "If-Match is required.", Some("Problem"))], adminprivs::put),
     route!("listRoles", "GET", "/system/roles", Access::Admin, "The named roles every database may give: the three presets (read_only, read_write, developer) and the roles an administrator defined, each with its ETag.", &[], None, &[(200, "The roles.", Some("Roles"))], rights::list_roles),
     route!("createRole", "POST", "/system/roles", Access::Admin, "Define a named role for every database: a level and the rights on named files. A role only adds rights; it never carries decrypt or os.", &[], Some("RoleRequest"), &[(201, "The role.", Some("Role")), (409, "The name is taken.", Some("Problem")), (422, "Not acceptable.", Some("Problem"))], rights::create_role),
     Route {

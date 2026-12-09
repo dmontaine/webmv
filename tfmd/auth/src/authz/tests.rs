@@ -21,6 +21,7 @@ fn user(name: &str, admin: bool, ai: bool, api: bool) -> User {
         created: 0,
         last_signin: 0,
         admin,
+        admin_privileges: if admin { crate::AdminSet::FULL } else { crate::AdminSet::NONE },
         admin_hash: None,
         ai,
         api,
@@ -267,6 +268,7 @@ fn a_fact_that_errors_gives_the_store_s_words_as_a_500_and_never_a_refusal_befor
     // an operation that needs admin mode, asked of an elevated caller, is never read
     let mut el = who(Level::Developer);
     el.elevated = true;
+    el.privs = crate::AdminSet::FULL;
     let s = Subject::of_principal(Door::Api, &el);
     assert!(decide(&s, Privilege::CatalogAdminOp, &Object::db("main"), &broken).is_ok());
     let s = Subject::of_principal(Door::Api, &dev);
@@ -576,6 +578,7 @@ fn pair(p: Privilege) -> (Result<(), Denied>, Result<(), Denied>) {
     let dev = who(Level::Developer);
     let mut elev = who(Level::Developer);
     elev.elevated = true;
+    elev.privs = crate::AdminSet::FULL;
     let mut rawp = who(Level::User);
     rawp.raw_read = true;
     let mut aip = who(Level::Developer);

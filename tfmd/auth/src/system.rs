@@ -7,6 +7,7 @@
 //! transaction layer (so it is journaled like any write) and the security events (sign-ins,
 //! failures, lock-outs, token and grant changes) are audit entries of their own.
 
+use crate::adminpriv::{AdminPrivilege, AdminSet};
 use crate::jx::{self, Get};
 use crate::model::{Grant, Level, ModelError, Principal, State, Token, User};
 use crate::totp;
@@ -79,6 +80,9 @@ impl Note {
         Some(Note { code, params: params.clone(), text })
     }
 }
+
+/// The code a refusal by the last-holder guard starts with (authz-b1 B13): a store error string `admin.last_holder: ...`.
+pub const LAST_HOLDER: &str = "admin.last_holder";
 
 /// Keyspace of the API tokens in the system database.
 pub const TOKENS_KS: u32 = ks::TOKENS;
@@ -277,10 +281,86 @@ impl System {
         sys.register_recovery_k();
         if !sys.cfg.repair {
             sys.verify_stored()?;
+            sys.upgrade_admin_privileges()?;
+            sys.replay_restore_audit()?;
         }
         // The old switches of a database that has moved since are not held any longer.
         sys.release_moved_holdings();
         Ok(sys)
+    }
+
+    /// Opening writes nothing of the admin privileges (authz-b1 B3 as amended by C26): a stored person with the admin role and no
+    /// `admin_privileges` member IS a full administrator when read (`User::from_json`), and the member is written the next time that
+    /// person's record is written (a change of their admin set has `old` = all twelve in its entry).  The one thing an open may do
+    /// is apply a LATER release of the privileges (W9, C25 d), and it writes only together with a change it makes: there is one
+    /// release today, so nothing is ever written here.
+    fn upgrade_admin_privileges(&self) -> Result<(), String> {
+        let releases = crate::adminpriv::RELEASES;
+        let applied = self.db.store().get(ks::ACTION_CONFIRMATIONS, Self::ADMIN_RELEASE_KEY.as_bytes()).map_err(|e| e.to_string())?.and_then(|v| std::str::from_utf8(&v).ok().and_then(|t| t.trim().parse::<usize>().ok())).unwrap_or(1);
+        if applied >= releases.len() {
+            return Ok(());
+        }
+        let _g = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = self.db.store().range(ks::USERS, None, None, store::Direction::Forward, None).map_err(|e| e.to_string())?;
+        let mut changed = false;
+        for (_, v) in &rows {
+            let Ok(text) = std::str::from_utf8(v) else { continue };
+            let Ok(j) = json::parse(text) else { continue };
+            // a privilege a later release added goes to every holder of all the earlier ones (a record with no member reads as all
+            // of them already)
+            let u = User::from_json(&j, false).map_err(|e| format!("{:?}", e))?;
+            let later = u.admin_privileges.with_later_releases(applied, releases);
+            if later != u.admin_privileges {
+                let mut n = u.clone();
+                n.admin_privileges = later;
+                self.put_user(&n, "wmv")?;
+                self.audit_privileges_changed(&u.name, u.admin_privileges, later, "wmv", "local", "upgrade", None)?;
+                changed = true;
+            }
+        }
+        if changed {
+            let mut s = self.db.session();
+            s.set_identity("wmv", "local");
+            s.write(ks::ACTION_CONFIRMATIONS, Self::ADMIN_RELEASE_KEY.as_bytes(), releases.len().to_string().as_bytes()).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The row that records the release of the admin privileges the store last applied (a number; absent means the first release).
+    const ADMIN_RELEASE_KEY: &'static str = "admin-release";
+
+    /// The prefix of the rows a system restore leaves in the swapped-in store for the first open to turn into audit entries (authz-b1
+    /// W5, C8): the swap replaces the live store, so the entries are written by the open that finds them - only a swap that happened
+    /// leaves such a row, an aborted one writes nothing.
+    pub(crate) const RESTORE_AUDIT_PREFIX: &'static str = "restore-audit/";
+
+    /// Writes the `admin.privileges_changed` entries (door `restore`) a system restore left rows for, then removes the rows.
+    fn replay_restore_audit(&self) -> Result<(), String> {
+        let end = store::prefix_end(Self::RESTORE_AUDIT_PREFIX.as_bytes());
+        let rows = self.db.store().range(ks::ACTION_CONFIRMATIONS, Some(Self::RESTORE_AUDIT_PREFIX.as_bytes()), end.as_deref(), store::Direction::Forward, None).map_err(|e| e.to_string())?;
+        if rows.is_empty() {
+            return Ok(()); // nothing was left by a restore: an open writes nothing
+        }
+        for (k, v) in rows {
+            let Some(j) = std::str::from_utf8(&v).ok().and_then(|t| json::parse(t).ok()) else { continue };
+            let names: Vec<&str> = match j.get("privileges") {
+                Some(Json::Arr(a)) => a.iter().filter_map(|x| if let Json::Str(s) = x { Some(s.as_str()) } else { None }).collect(),
+                _ => Vec::new(),
+            };
+            // the actor and client are fixed here, never read from the row (C25 e)
+            if let Some(person) = j.str("person") {
+                let old = AdminSet::from_names(names).unwrap_or_default();
+                self.audit_privileges_changed(person, old, AdminSet::NONE, "restore", "local", "restore", None)?;
+            }
+            let mut s = self.db.session();
+            s.set_identity("wmv", "local");
+            s.delete(ks::ACTION_CONFIRMATIONS, &k).map_err(|e| e.to_string())?;
+        }
+        // the merged store has nobody who can give admin privileges: said once in the trail (beside the health item)
+        if self.usable_holders()?.is_empty() {
+            self.audit_note("restore", "local", Action::PermissionChange, Outcome::Success, "system", &Note::new("admin.no_holder", "after the restore no person can give admin privileges: nobody holds admin_grants_admin with an admin password and a second factor. Give it as root with `wmv user admin NAME --all`."))?;
+        }
+        Ok(())
     }
 
     /// Reads every stored user and token; Err lists each record from before the three roles.
@@ -451,9 +531,36 @@ impl System {
         if u.state == State::Removed {
             return Err(format!("User {} was removed. Choose another user.", name));
         }
+        let before = u.clone();
         f(&mut u)?;
+        self.guard_last_holder(&before, &u)?;
         self.put_user(&u, actor)?;
         Ok(u)
+    }
+
+    /// A usable holder of `admin_grants_admin` (authz-b1 W8): a human, `Active` or `MustChange`, with an admin password and a second
+    /// factor, holding the privilege.
+    pub fn is_usable_holder(u: &User) -> bool {
+        !u.service && matches!(u.state, State::Active | State::MustChange) && u.admin_hash.is_some() && u.totp.is_some() && u.admin_privileges.has(AdminPrivilege::AdminGrantsAdmin)
+    }
+
+    /// Every usable holder now (the health check and the guard).  Caller holds the write lock when it matters.
+    pub fn usable_holders(&self) -> Result<Vec<String>, String> {
+        Ok(self.users()?.into_iter().filter(|u| System::is_usable_holder(u)).map(|u| u.name).collect())
+    }
+
+    /// The guard of authz-b1 W8: a change that takes the count of usable holders from one or more to none is refused with a message
+    /// that starts `admin.last_holder`.  Called under the write lock, before the change is stored, so the check and the change are one
+    /// step.  A store with no usable holder is not frozen: nothing is refused when none was there before.
+    pub fn guard_last_holder(&self, before: &User, after: &User) -> Result<(), String> {
+        if !System::is_usable_holder(before) || System::is_usable_holder(after) {
+            return Ok(());
+        }
+        let others = self.users()?.into_iter().any(|o| o.name != before.name && System::is_usable_holder(&o));
+        if others {
+            return Ok(());
+        }
+        Err(format!("{}: {} is the last person who can give and take admin privileges (a human, not locked, with an admin password and a second factor). Give another person the admin_grants_admin privilege first; nothing was changed.", LAST_HOLDER, before.name))
     }
 
     /// A password the system accepts: at least `password_min_length` characters (the setting, read now; 12 as
@@ -476,6 +583,13 @@ impl System {
     /// Makes a user. `admin` gives the admin role (it still needs the admin password and a second
     /// factor, both set at the first sign-in, before it can elevate).
     pub fn add_user(&self, name: &str, display: &str, password: &str, admin: bool, must_change: bool, actor: &str) -> Result<User, String> {
+        self.add_user_door(name, display, password, admin, must_change, actor, "local")
+    }
+
+    /// As `add_user`, saying which door made the person (`api`, `local`): a person made with the admin role gets the
+    /// `admin.privileges_changed` entry of their twelve privileges (authz-b1 C7, B14).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_user_door(&self, name: &str, display: &str, password: &str, admin: bool, must_change: bool, actor: &str, door: &str) -> Result<User, String> {
         if !crate::valid_name(name) {
             return Err("A user name has 1 to 64 characters: lower-case letters, digits, _, - and . only. Choose another name.".into());
         }
@@ -493,6 +607,7 @@ impl System {
             created: audit::now_ms(),
             last_signin: 0,
             admin,
+            admin_privileges: if admin { AdminSet::FULL } else { AdminSet::NONE },
             admin_hash: None,
             ai: false,
             api: false,
@@ -506,6 +621,9 @@ impl System {
         };
         self.put_user(&u, actor)?;
         self.audit_note(actor, "local", Action::PermissionChange, Outcome::Success, name, &Note::new("user.created", if admin { "user created (admin role)" } else { "user created" }).b("admin", admin))?;
+        if admin {
+            self.audit_privileges_changed(name, AdminSet::NONE, AdminSet::FULL, actor, "local", door, None)?;
+        }
         Ok(u)
     }
 
@@ -540,6 +658,7 @@ impl System {
             created: audit::now_ms(),
             last_signin: 0,
             admin: false,
+            admin_privileges: AdminSet::NONE,
             admin_hash: None,
             ai: false,
             api: false,
@@ -606,15 +725,18 @@ impl System {
         if u.state == State::Removed {
             return Err(format!("User {} is removed already.", name));
         }
+        let before = u.clone();
         u.state = State::Removed;
         u.hash = String::new();
         u.admin = false;
+        u.admin_privileges = AdminSet::NONE;
         u.admin_hash = None;
         u.totp = None;
         u.grants.clear();
         u.ai = false;
         u.api = false;
         u.locked_until = 0;
+        self.guard_last_holder(&before, &u)?;
         self.put_user(&u, actor)?;
         let mut n = 0;
         for t in self.tokens()?.into_iter().filter(|t| t.user == name && !t.revoked) {
@@ -715,18 +837,52 @@ impl System {
     }
 
     /// Gives or takes the admin role. Taking it also forgets the admin password.
+    /// Today's form (authz-b1 B10): the admin role is all twelve privileges, none takes them all.
     pub fn set_admin_role(&self, name: &str, admin: bool, actor: &str) -> Result<(), String> {
+        self.set_admin_role_door(name, admin, actor, "local", "local")
+    }
+
+    /// As `set_admin_role`, saying which door the change came through (`api`, `local`, `say`) in its `admin.privileges_changed` entry.
+    pub fn set_admin_role_door(&self, name: &str, admin: bool, actor: &str, client: &str, door: &str) -> Result<(), String> {
+        self.set_admin_privileges(name, if admin { AdminSet::FULL } else { AdminSet::NONE }, actor, client, door, None)?;
+        // the existing entry answers as it always did: its client is "local" (C27; the new privileges entry carries the request's)
+        self.audit_note(actor, "local", Action::PermissionChange, Outcome::Success, name, &Note::new("user.role", if admin { "admin role given" } else { "admin role taken" }).b("admin", admin))
+    }
+
+    /// Sets the whole set of admin privileges of a person (authz-b1 B9).  The last-holder guard runs in the same step under the
+    /// store's lock; an emptied set also forgets the admin password (as taking the role did).  Returns the set before and after; a
+    /// change writes one `admin.privileges_changed` entry (old, new, gained, lost, door, and the kernel uid of a local change).
+    pub fn set_admin_privileges(&self, name: &str, set: AdminSet, actor: &str, client: &str, door: &str, uid: Option<u32>) -> Result<(AdminSet, AdminSet), String> {
+        let mut old = AdminSet::NONE;
         self.update_user(name, actor, |u| {
-            if admin && u.service {
+            if !set.is_empty() && u.service {
                 return Err(format!("{} is a service user, and a service user never holds the admin role. Choose a person.", name));
             }
-            u.admin = admin;
-            if !admin {
+            old = u.admin_privileges;
+            u.admin_privileges = set;
+            u.admin = !set.is_empty();
+            if set.is_empty() {
                 u.admin_hash = None;
             }
             Ok(())
         })?;
-        self.audit_note(actor, "local", Action::PermissionChange, Outcome::Success, name, &Note::new("user.role", if admin { "admin role given" } else { "admin role taken" }).b("admin", admin))
+        if old != set {
+            self.audit_privileges_changed(name, old, set, actor, client, door, uid)?;
+        }
+        Ok((old, set))
+    }
+
+    /// The one entry of a change of an admin set (B14, C12).
+    #[allow(clippy::too_many_arguments)]
+    pub fn audit_privileges_changed(&self, name: &str, old: AdminSet, new: AdminSet, actor: &str, client: &str, door: &str, uid: Option<u32>) -> Result<(), String> {
+        let list = |s: AdminSet| s.names().iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let gained = old.gained_by(new);
+        let lost = new.gained_by(old);
+        let mut note = Note::new("admin.privileges_changed", format!("admin privileges of {} changed: {} -> {}", name, old.preset_name(), new.preset_name())).list("old", &list(old)).list("new", &list(new)).list("gained", &list(gained)).list("lost", &list(lost)).s("door", door);
+        if let Some(uid) = uid {
+            note = note.n("uid", uid as u64);
+        }
+        self.audit_note(actor, client, Action::PermissionChange, Outcome::Success, name, &note)
     }
 
     /// Locks (or unlocks) a user by an administrator's act; unlocking also clears an automatic lock-out.
@@ -848,6 +1004,12 @@ impl System {
     /// As `set_grant`, naming which entries are programs (the audit's `gained` / `lost` say `program` for those) and, for the word form,
     /// the sentence (`said`).
     pub fn set_grant_said(&self, name: &str, db_name: &str, grant: Option<Grant>, actor: &str, is_program: &dyn Fn(&str) -> bool, said: Option<&str>) -> Result<(), String> {
+        self.set_grant_marked(name, db_name, grant, actor, is_program, said, false)
+    }
+
+    /// As `set_grant_said`; `self_widened` marks the one `grant.changed` entry `self: true` (the editor widened their own rights, W3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_grant_marked(&self, name: &str, db_name: &str, grant: Option<Grant>, actor: &str, is_program: &dyn Fn(&str) -> bool, said: Option<&str>, self_widened: bool) -> Result<(), String> {
         let before = self.user(name)?.and_then(|u| self.effective_of(&u, db_name));
         let after = grant.as_ref().map(|g| self.grant_effective(g, db_name));
         let d = crate::rights::diff_named(before.as_ref(), after.as_ref(), is_program, &self.field_namer(db_name));
@@ -862,6 +1024,9 @@ impl System {
         }
         if let Some(s) = said {
             detail = detail.s("said", s);
+        }
+        if self_widened {
+            detail = detail.b("self", true);
         }
         self.update_user(name, actor, |u| {
             match grant {
@@ -1360,6 +1525,7 @@ impl System {
             ai: u.ai,
             os: g.is_some_and(|g| g.os),
             elevated: elevated && token.is_none() && u.admin,
+            privs: if elevated && token.is_none() { u.admin_privileges } else { AdminSet::NONE },
             raw_read: self.users_read_raw(db_name),
         })
     }
@@ -1378,6 +1544,8 @@ impl System {
             ai: u.ai,
             os: false,
             elevated: true,
+            // the LIVE set (authz-b1 W2): the inner checks of an admin route bind on it
+            privs: u.admin_privileges,
             raw_read: self.users_read_raw(db_name),
         }
     }

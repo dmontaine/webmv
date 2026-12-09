@@ -15,7 +15,7 @@ import { t } from './i18n.js';
 import { useTable } from './actionui.js';
 import { requireAdmin } from './admin.js';
 import { elevationNote, helpBubble, onRoute, runPlan, say, sayResult } from './adminui.js';
-import { LADDER, RIGHTS, buildGrantBody, createUserPlan, grantLines, grantPlan, grantShort, grantState, isLocked, ladderOf, presetBody, revokePlan, rightName, roleName, signInState, sortUsers, sourceLines, tokenPlan, userLine, userPlan } from './adminlib.js';
+import { ADMIN_PRIVILEGES, LADDER, RIGHTS, buildGrantBody, presetPrivileges, privilegePreset, privilegesPlan, createUserPlan, grantLines, grantPlan, grantShort, grantState, isLocked, ladderOf, presetBody, revokePlan, rightName, roleName, signInState, sortUsers, sourceLines, tokenPlan, userLine, userPlan } from './adminlib.js';
 import { PEOPLE, PERSON } from './tables.js';
 
 // ---- the list of people ---------------------------------------------------------------------------------------
@@ -205,6 +205,33 @@ async function personBody(main, name) {
     editor.querySelector('select')?.focus();
   }
 
+  // ---- administration: the twelve admin privileges (what this person may do in admin mode)
+  const privBox = h('div', { id: 'privileges-editor' });
+  async function openPrivileges() {
+    const cur = await call('GET', `/system/users/${enc(name)}/admin-privileges`);
+    if (!cur.ok) return say(status, problemText(cur), true);
+    const have = cur.data.privileges || [];
+    const etag = cur.etag || null;
+    const boxes = ADMIN_PRIVILEGES.map((p) => h('label', { class: 'check', 'data-privilege': p },
+      h('input', { type: 'checkbox', 'data-privilege': p, checked: have.includes(p), 'aria-label': t(`admin.priv.${p}`) }), ` ${t(`admin.priv.${p}`)}`,
+      h('small', { class: 'row-note' }, ` ${t(`admin.priv.${p}.hint`)}`)));
+    const chosen = () => ADMIN_PRIVILEGES.filter((p) => privBox.querySelector(`input[data-privilege="${p}"]`)?.checked);
+    const setAll = (list) => { for (const p of ADMIN_PRIVILEGES) { const i = privBox.querySelector(`input[data-privilege="${p}"]`); if (i) i.checked = list.includes(p); } };
+    const review = async () => {
+      const after = chosen();
+      const pv = await call('PUT', `/system/users/${enc(name)}/admin-privileges?preview=true`, { privileges: after });
+      await act(privilegesPlan({ user: name, before: have, after, preview: pv && pv.ok ? pv.data : null, etag }), t('ppl.priv.saved', { name }));
+    };
+    mount(privBox, h('form', { class: 'card', id: 'privileges-form', onsubmit: (e) => { e.preventDefault(); review(); } },
+      h('h2', {}, t('ppl.priv.title', { name })),
+      h('p', {}, t('ppl.priv.now', { preset: t(`admin.preset.${privilegePreset(have)}`) })),
+      h('div', { class: 'toolbar' }, ['full_admin', 'operator', 'auditor'].map((n) => button(t(`admin.preset.${n}`), () => setAll(presetPrivileges(n)), { 'data-preset': n })), button(t('admin.preset.none'), () => setAll([]), { 'data-preset': 'none' })),
+      boxes,
+      h('p', { class: 'crumbs' }, t('ppl.priv.credentials')),
+      h('div', { class: 'toolbar' }, h('button', { type: 'submit', class: 'primary', id: 'privileges-review' }, t('ppl.priv.review')), button(t('dialog.close'), () => mount(privBox), { id: 'privileges-close' }))));
+    privBox.querySelector('input')?.focus();
+  }
+
   const tokenRows = tokens.map((k) => h('tr', { 'data-token': k.id },
     h('td', {}, k.name || k.id), h('td', {}, k.db), h('td', {}, roleName(k.role)), h('td', {}, (k.scopes || []).map(rightName).join(t('sep.comma'))),
     h('td', {}, timeEl(k.expires_at)),
@@ -227,6 +254,7 @@ async function personBody(main, name) {
       btn(u.api ? t('ppl.btn.api_off') : t('ppl.btn.api_on'), doApi, 'act-api'),
       btn(t('adm.users.remove'), doRemove, 'act-remove', { class: 'danger' })) : h('p', { class: 'locked' }, t('ppl.removed_note')),
     aiBody,
+    live && !service ? h('div', {}, h('h2', {}, t('ppl.priv.heading')), h('p', {}, t('ppl.priv.intro')), button(t('ppl.priv.open'), openPrivileges, { id: 'act-privileges' }), privBox) : null,
     h('h2', {}, t('ppl.access.title')),
     h('div', { class: 'scroll' }, h('table', { id: 'access-table' },
       h('thead', {}, h('tr', {}, ['db', 'role', 'means', ''].map((c) => h('th', {}, c ? t(`ppl.access.col.${c}`) : '')))),

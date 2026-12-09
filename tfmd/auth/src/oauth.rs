@@ -1069,6 +1069,30 @@ impl System {
         Ok(v.into_iter().map(|(_, j)| j).collect())
     }
 
+    /// A notice to a privileged person (authz-b1 W17, C13): `what` was done to their credentials or admin privileges `by` another
+    /// person (or by the local command line).  Kept until seen (never swept by age), shown once in the sign-in's `notices` as
+    /// `{"kind": "credential.changed", "what", "by", "at"}`.  The audit entry is written regardless, by the caller.
+    pub fn credential_notice(&self, user: &str, what: &str, by: &str) -> Result<(), String> {
+        let _g = self.oauth_guard();
+        let at = audit::now_ms();
+        let key = format!("{}{}/cred-{}-{}", NOTICES, user, at, self.oauth_hash(&format!("{}{}{}", what, by, at)).chars().take(8).collect::<String>());
+        let n = jx::obj(vec![("kind", jx::s("credential.changed")), ("what", jx::s(what)), ("by", jx::s(by)), ("at", jx::n(at))]);
+        self.oauth_commit(&[(key, n)], &[])
+    }
+
+    /// The credential notices a person is owed, taken: they are returned (oldest first) and removed in one step, so each is told once
+    /// (W17, C13: kept until seen - the session answer that carries them is the seeing; they are never swept by age).
+    pub fn credential_notices_take(&self, user: &str) -> Result<Vec<Json>, String> {
+        let _g = self.oauth_guard();
+        let mut rows: Vec<(String, Json)> = self.oauth_scan(&format!("{}{}/", NOTICES, user))?.into_iter().filter(|(_, j)| j.str("kind") == Some("credential.changed")).collect();
+        rows.sort_by(|a, b| a.1.num("at").cmp(&b.1.num("at")));
+        let dels: Vec<String> = rows.iter().map(|(k, _)| k.clone()).collect();
+        if !dels.is_empty() {
+            self.oauth_commit(&[], &dels)?;
+        }
+        Ok(rows.into_iter().map(|(_, j)| j).collect())
+    }
+
     /// Takes a person's notice for an authorization away (the app was signed in again).
     pub fn oauth_clear_notices(&self, user: &str, client_id: &str) -> Result<(), String> {
         let _g = self.oauth_guard();
@@ -1106,7 +1130,7 @@ impl System {
             }
         }
         for (k, j) in self.oauth_scan(NOTICES)? {
-            if j.num("at").unwrap_or(0) + 30 * 86_400_000 < now {
+            if j.num("at").unwrap_or(0) + 30 * 86_400_000 < now && j.str("kind") != Some("credential.changed") {
                 dels.push(k);
             }
         }

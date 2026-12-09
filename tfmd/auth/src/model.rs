@@ -4,6 +4,7 @@
 
 //! The records of the system database: users, grants, tokens, and what a caller may do.
 
+use crate::adminpriv::AdminSet;
 use crate::jx::{self, Get};
 use std::collections::BTreeMap;
 use text::json::Json;
@@ -405,8 +406,11 @@ pub struct User {
     pub state: State,
     pub created: u64,
     pub last_signin: u64,
-    /// Holds the admin role: system-wide rights, usable only while a session is elevated.
+    /// Holds the admin role: system-wide rights, usable only while a session is elevated.  DERIVED (authz-b1 B2): true exactly when
+    /// `admin_privileges` is not empty; kept in step by `set_admin_privileges`.
     pub admin: bool,
+    /// The admin privileges the person holds (authz-b1 B1, B2): all twelve is Full administrator.
+    pub admin_privileges: AdminSet,
     /// The separate admin password (Argon2id), set at the first sign-in of a new admin; it must
     /// differ from the sign-in password. None until set.
     pub admin_hash: Option<String>,
@@ -456,6 +460,7 @@ impl User {
             ("created", jx::n(self.created)),
             ("last_signin", jx::n(self.last_signin)),
             ("admin", jx::b(self.admin)),
+            ("admin_privileges", jx::arr_s(self.admin_privileges.names())),
             ("admin_hash", self.admin_hash.as_deref().map_or(Json::Null, jx::s)),
             ("language", self.language.as_deref().map_or(Json::Null, jx::s)),
             ("locale", self.locale.as_deref().map_or(Json::Null, jx::s)),
@@ -519,6 +524,23 @@ impl User {
             }
             retired.push(what);
         }
+        // authz-b1 B3: a record from before the privileges (no `admin_privileges` member) that holds the admin role holds all twelve;
+        // a stored set is read as stored (an unknown name makes the record invalid, never a quiet widening).
+        let was_admin = j.boolean("admin").unwrap_or(false);
+        let admin_privileges = match j.arr("admin_privileges") {
+            Some(a) => {
+                let mut names = Vec::new();
+                for x in a {
+                    match x {
+                        Json::Str(s) => names.push(s.as_str()),
+                        _ => return Err(inv()),
+                    }
+                }
+                AdminSet::from_names(names).map_err(|_| inv())?
+            }
+            None if was_admin => AdminSet::FULL,
+            None => AdminSet::NONE,
+        };
         Ok(User {
             name,
             display: j.str("display").ok_or_else(inv)?.to_string(),
@@ -527,7 +549,8 @@ impl User {
             state: State::parse(j.str("state").ok_or_else(inv)?).ok_or_else(inv)?,
             created: j.num("created").ok_or_else(inv)?,
             last_signin: j.num("last_signin").ok_or_else(inv)?,
-            admin: j.boolean("admin").unwrap_or(false),
+            admin: !admin_privileges.is_empty(),
+            admin_privileges,
             admin_hash: j.str("admin_hash").map(str::to_string),
             ai: j.boolean("ai").unwrap_or(false),
             api: j.boolean("api").unwrap_or(false),
@@ -558,6 +581,7 @@ impl User {
             ("display", jx::s(&self.display)),
             ("state", jx::s(self.state.name())),
             ("role", jx::s(if self.admin { "admin" } else { "none" })),
+            ("admin_privileges", jx::arr_s(self.admin_privileges.names())),
             ("totp_enrolled", jx::b(self.totp.is_some())),
             ("admin_password_set", jx::b(self.admin_hash.is_some())),
             ("created_at", jx::s(&http::timefmt::iso8601(self.created))),
@@ -768,6 +792,8 @@ pub struct Principal {
     /// The call comes from a session in admin mode (a person holding the admin role who
     /// elevated). Never true for a token.
     pub(crate) elevated: bool,
+    /// The admin privileges the person holds NOW (authz-b1 W1): what the inner admin checks ask.  Empty unless `elevated`.
+    pub(crate) privs: AdminSet,
     /// The database's `users_read_raw` setting: users (not only developers) may read raw records.
     pub(crate) raw_read: bool,
 }
@@ -779,6 +805,7 @@ impl Principal {
         self.decrypt.clear();
         self.os = false;
         self.elevated = false;
+        self.privs = AdminSet::NONE;
         self
     }
 
@@ -793,7 +820,7 @@ impl Principal {
     pub fn for_test(user: &str, level: Level, files: BTreeMap<String, Rights>, decrypt: BTreeMap<String, Vec<u32>>) -> Principal {
         let mut g = Grant::new(level);
         g.files = files;
-        Principal { user: user.to_string(), level, parts: vec![Part::of_grant(&g)], decrypt, token: None, ai: false, os: false, elevated: false, raw_read: false }
+        Principal { user: user.to_string(), level, parts: vec![Part::of_grant(&g)], decrypt, token: None, ai: false, os: false, elevated: false, privs: AdminSet::NONE, raw_read: false }
     }
 
     /// Names a file in the principal's grant with exactly these rights: as a grant that names a file does (a principal that named none has

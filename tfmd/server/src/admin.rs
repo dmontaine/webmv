@@ -41,6 +41,9 @@ const USER_USAGE: &str = "Usage:
   wmv user remove NAME     (deactivates: deletes password, second factor, grants and tokens; the record stays for the audit trail)
   wmv user role NAME admin|none   (the admin role: system-wide rights, used only in admin mode; `none` also forgets the admin password)
   wmv user role NAME developer|user --db DB   (the role in one database; keeps the files, encrypted fields and os of an existing grant)
+  wmv user admin NAME (--privileges a,b,c | --all | --none)   (the admin privileges of a person: admin_grants_admin, agents_admin,
+        audit_read, backup_make, backup_restore, breakglass, db_create_drop, grants_admin, keys_admin, settings_admin, trust_admin, users_admin; --all is Full
+        administrator; the last person who can give and take them is never taken away: admin.last_holder)
   wmv user admin-password-reset NAME   (forgets the admin password; the person sets a new one at the next sign-in)
   wmv user grant NAME --db DB [--file FILE=read,create,update,...]... [--decrypt FILE=FIELD,FIELD...]... [--os]
                               [--default-files RIGHTS] [--default-programs RIGHTS] [--role NAME]... [--allow-lost]
@@ -1525,12 +1528,47 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
                 Some(other) => return Err(format!("\"{}\" is not a role to give to a person as a whole. Say `admin` or `none`; for the role in one database say `wmv user role NAME developer|user --db DB`. {}", other, auth::ROLES)),
                 None => return Err(uerr("Say `admin` or `none`, or a role in a database: `wmv user role NAME developer|user --db DB`.")),
             };
-            sys.set_admin_role(name, admin, &actor())?;
+            use std::os::unix::fs::MetadataExt;
+            let uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
+            let (old, new) = sys.set_admin_privileges(name, if admin { auth::AdminSet::FULL } else { auth::AdminSet::NONE }, &actor(), "local", "local", uid)?;
+            let _ = sys.audit_note(&actor(), "local", journal::audit::Action::PermissionChange, journal::audit::Outcome::Success, name, &auth::Note::new("user.role", if admin { "admin role given" } else { "admin role taken" }).b("admin", admin));
+            // W14, W17: a local change is told to every usable holder
+            if old != new {
+                for h in sys.usable_holders().unwrap_or_default() {
+                    let _ = sys.credential_notice(&h, &format!("the admin privileges of {} were changed at the machine", name), "local administration");
+                }
+            }
             if admin {
                 oslayer::outln!("{} holds the admin role; the admin password and the second factor are set at the next sign-in", name);
             } else {
                 oslayer::outln!("{} no longer holds the admin role (the admin password is forgotten)", name);
             }
+        }
+        "admin" => {
+            // authz-b1 B11, B13: local administration - not limited by "no self-widening" (root acts as the local actor, not as the
+            // person), still guarded: the last usable holder of admin_grants_admin is never taken away
+            let set = if a.flag("all") {
+                auth::AdminSet::FULL
+            } else if a.flag("none") {
+                auth::AdminSet::NONE
+            } else if let Some(list) = a.opt("privileges") {
+                auth::AdminSet::from_names(list.split(',').map(str::trim).filter(|s| !s.is_empty())).map_err(|bad| {
+                    format!("admin.privilege_unknown: {} is not an admin privilege. The privileges are: {}.", bad, auth::AdminPrivilege::ALL.map(|p| p.name()).join(", "))
+                })?
+            } else {
+                return Err(uerr("say what to give: --privileges a,b,c | --all | --none"));
+            };
+            let (sys, _) = open_system_with(a, false, true)?;
+            use std::os::unix::fs::MetadataExt;
+            let uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
+            let (old, new) = sys.set_admin_privileges(name, set, &actor(), "local", "local", uid)?;
+            // W14, W17: a local change is told to every usable holder
+            if old != new {
+                for h in sys.usable_holders().unwrap_or_default() {
+                    let _ = sys.credential_notice(&h, &format!("the admin privileges of {} were changed at the machine", name), "local administration");
+                }
+            }
+            oslayer::outln!("{} now holds: {} ({})", name, if new.is_empty() { "no admin privilege".to_string() } else { new.names().join(", ") }, new.preset_name());
         }
         "admin-password-reset" => {
             let (sys, _) = open_system_with(a, false, true)?;
@@ -1660,6 +1698,7 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
                             ("name", auth::jx::s(&u.name)),
                             ("state", auth::jx::s(u.state.name())),
                             ("admin", text::json::Json::Bool(u.admin)),
+                            ("admin_privileges", auth::jx::arr_s(u.admin_privileges.names())),
                             ("totp", text::json::Json::Bool(u.totp.is_some())),
                             ("grants", text::json::Json::Arr(grants)),
                             ("kind", auth::jx::s(u.kind())),
@@ -1704,8 +1743,8 @@ fn run_user_inner(a: &Args) -> Result<(), String> {
 pub fn run_user(raw: &[Vec<u8>]) -> i32 {
     let a = match Args::parse(
         raw,
-        &["data-dir", "key-file", "display", "password-file", "file", "decrypt", "owner", "db", "format", "role", "default-files", "default-programs"],
-        &["admin", "service", "generate-password", "password-stdin", "must-change", "os", "allow-lost"],
+        &["data-dir", "key-file", "display", "password-file", "file", "decrypt", "owner", "db", "format", "role", "default-files", "default-programs", "privileges"],
+        &["admin", "service", "generate-password", "password-stdin", "must-change", "os", "allow-lost", "all", "none"],
     ) {
         Ok(a) => a,
         Err(m) => return usage("user", &format!("{}\n{}", m, USER_USAGE)),

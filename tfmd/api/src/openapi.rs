@@ -345,6 +345,7 @@ const SPECS: &[(&str, &str)] = &[
     ("RoleRemoved", "{removed:boolean, role:Role, reached:[RoleReached]}"),
     ("RolePreview","{role:Role, reached:[RoleReached], widens:boolean, in_use:boolean, needs_confirm_name:boolean}"),
     ("SayRequest", "{say:string, apply?:boolean, digest?:string}"),
+    ("AdminPrivilegesRequest", "{privileges:[(users_admin|grants_admin|admin_grants_admin|settings_admin|keys_admin|audit_read|backup_make|backup_restore|db_create_drop|trust_admin|breakglass|agents_admin)]}"),
     ("SayShownRequest", "{method:(PUT|DELETE), path:string, body:Grant|null}"),
     (
         "SayAnswer",
@@ -1159,6 +1160,10 @@ pub fn document() -> Json {
             op.push(("x-webmv-json-api", jx::b(false)));
         }
         op.push(("x-webmv-codes", jx::arr_s(route_codes(route))));
+        // authz-b1 B7, C2: each admin door names the admin privilege it asks, from the door map (the one source)
+        if matches!(route.access, Access::Admin | Access::AdminDb | Access::Promote | Access::DevOrAdmin) || !crate::doormap::also(route.id).is_empty() {
+            op.push(("x-webmv-admin-privilege", crate::doormap::mark(route.id)));
+        }
         if let Some(rq) = route.request {
             op.push(("requestBody", jx::obj(vec![("required", jx::b(true)), ("content", content(rq, &all_schemas))])));
         }

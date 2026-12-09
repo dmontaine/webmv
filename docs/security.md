@@ -316,6 +316,37 @@ The admin role belongs to the person, not to a database: there is no per-databas
 per-database `admin` no longer exist; naming one in a command, in the API or in a stored database is an error that names the three
 roles (it is never quietly mapped to another). A read-only person is a `user` whose grants allow reading only.
 
+### The admin role is twelve privileges (8 Dec 2026)
+
+A person who holds the admin role holds a **set of admin privileges**: `users_admin`, `grants_admin`, `admin_grants_admin`,
+`settings_admin`, `keys_admin`, `audit_read`, `backup_make`, `backup_restore`, `db_create_drop`, `trust_admin`, `breakglass`,
+`agents_admin`. A person who holds all twelve (a **full administrator**) can do everything the admin role could do before; every
+administrator already stored reads as holding all twelve; nothing is written when the store is opened, and the set is written the
+next time that person's record changes (the audit entry of a change of their set then says the old set was all twelve). Three names stand for sets and are never stored: `full_admin` (all twelve), `operator` (`backup_make`)
+and `auditor` (`audit_read`); a set that is none of them is shown as `custom`, and an empty set as `none` (no admin role).
+
+- **Every admin door names its privilege** (`x-webmv-admin-privilege` in `/api/v1/openapi.json`; a few doors name `any`, one that has
+  no named privilege names `all`, which only a full administrator holds). The refusals come in this order: a token (403 `role`), a
+  person with no privilege (403 `role`), admin mode not entered (403 `admin_mode`), then the privilege (403 `permission.denied`,
+  reason `privilege`; the detail names the privilege, or says every privilege is needed, and the audit entry's `params.privilege` holds it, a name or `all`). Every list of privileges is in alphabetical order. A **token is never an administrator**, whatever its owner holds.
+- **A partial administrator never takes the developer arm** of a door that lets "a developer or an administrator" in: that arm is
+  the full administrator's alone.
+- **`admin_grants_admin`** is the privilege that gives privileges. It is also asked to give `decrypt` or `os` in a grant, to widen
+  one's own rights, to loosen a security setting or turn on one that sends data out, and to act on the sign-in of another administrator
+  (lock, password, second factor, admin password, API and AI flags, sessions, tokens, removal, the role itself) - what
+  `users_admin` alone may do is limited to people with no admin privilege. Nobody gives themself a privilege (403 `rights.self`), and
+  a self-widening of grants is audited and told to the other holders.
+- **Somebody is always able to give privileges**: a change that would leave no usable holder of `admin_grants_admin` (a person, active,
+  with an admin password and a second factor) is refused with 409 `admin.last_holder` by every route and the command line,
+  and nothing is stored. A preview says so first. The check and the change are one step: the system store has one owner (the
+  exclusive lock on its file, so two processes cannot both hold it) and a write lock inside it, so two requests cannot both pass.
+- **Told, not secret**: an act on an administrator's password, second factor or admin password leaves a notice that they see at their
+  next sign-in, naming who and what.
+- The routes: `GET` and `PUT /system/users/{name}/admin-privileges` (ETag and `If-Match`; `?preview=true`); the old `role: admin|none`
+  of `PATCH /system/users/{name}` still means all twelve or none. The sentences `grant admin audit_read to pat` and
+  `revoke operator from pat`, and the command `wmv user admin NAME --privileges a,b | --all | --none`, do the same. The console's
+  People page has an Administration card with the twelve boxes and the three presets.
+
 Every door asks one function: the API's routes, a handler's own checks, the agent door, the sign-in for apps and the apps themselves all put the same question - who is asking, what for (a privilege), of what - to one place, and the privileges it knows (`db.use`, `db.develop`, `db.raw_read`, `file.read`, `file.create`, `file.update`, `file.delete`, `file.run`, `program.run`, `db.promote`, `system.admin`, `db.admin` and the rest) are the names a later page of graded rights will use.
 
 A grant narrows a developer or a user to particular files and rights (`read`, `create`, `update`, `delete`, `run`) with

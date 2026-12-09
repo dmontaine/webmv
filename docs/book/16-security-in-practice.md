@@ -72,6 +72,31 @@ These commands are **local administration**: they run on the server, as the pers
 `sudo wmv ...`), and need no admin mode. That is how the first administrator is made, and how a lost admin password is recovered.
 Everything else about people is done in the studio or the API, in admin mode.
 
+The admin role is not all or nothing. It is made of twelve **admin privileges** (`users_admin`, `grants_admin`, `admin_grants_admin`,
+`settings_admin`, `keys_admin`, `audit_read`, `backup_make`, `backup_restore`, `db_create_drop`, `trust_admin`, `breakglass`,
+`agents_admin`), and alice, made with `--admin`, holds all twelve: a full administrator. Give rita only the right to read the audit
+trail, look at the list, and take it back:
+
+```wmv-run
+cd ch16
+wmv user admin rita --privileges audit_read --data-dir data
+wmv user list --data-dir data
+wmv user admin rita --none --data-dir data
+```
+
+```output
+rita now holds: audit_read (auditor)
+alice	active	admin(no-admin-password)	no-totp	shop=developer	person	-	no-api
+dan	active	-	no-totp	shop=developer	person	-	no-api
+rita	active	admin(no-admin-password)	no-totp	shop=user	person	-	no-api
+rita now holds: no admin privilege (none)
+```
+
+A set that is exactly `audit_read` is shown as the **auditor**, `backup_make` as the **operator**, all twelve as the **full
+administrator**; anything else is **custom**. A partial administrator enters admin mode as alice does, but each admin page and route asks
+for its own privilege and refuses with the name of the one that is missing. Whoever holds `admin_grants_admin` gives the privileges
+and acts on other administrators' sign-in, and a change that would leave nobody able to do that is refused (409 `admin.last_holder`).
+
 **Try it.** Run `wmv user list --data-dir data` yourself after `wmv user add erin --generate-password --data-dir data`. What does the
 state say for erin? (The password is shown once; copy it.)
 

@@ -20,7 +20,7 @@ const joined = (items) => (items || []).join(t('sep.comma'));
 /** The card of a person's own apps; `again` draws the page it is on once more. */
 export async function appsCard(again) {
   const [list, ses] = await Promise.all([call('GET', '/system/session/authorizations'), call('GET', '/system/session')]);
-  const notices = ses.ok ? ses.data.notices || [] : [];
+  const notices = ses.ok ? (ses.data.notices || []).filter((n) => n.kind !== 'credential.changed') : [];
   const rows = list.ok ? list.data.items : [];
   const result = h('div', { id: 'apps-result', role: 'status' });
   const end = (a) => button(t('oauth.mine.end'), async () => {

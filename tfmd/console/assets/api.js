@@ -13,7 +13,7 @@ export const BASE = '/api/v1';
  * is in admin mode and until when (the server's `expires_at`); `roles` maps each database to the
  * person's role there ('developer' or 'user'; null in admin mode for a database they have no grant in).
  */
-export const session = { state: 'none', user: null, role: 'none', elevated: false, until: 0, adminPasswordSet: false, csrf: null, roles: {}, rawRead: {}, language: null, locale: null };
+export const session = { state: 'none', user: null, role: 'none', privileges: [], credentialNotices: [], elevated: false, until: 0, adminPasswordSet: false, csrf: null, roles: {}, rawRead: {}, language: null, locale: null };
 
 /** Called when the server says the session is gone, or that admin mode is not on. */
 export const hooks = { authLost: () => {}, elevationLost: () => {}, sessionChanged: () => {} };
@@ -22,6 +22,11 @@ export function applySession(d) {
   session.state = d.state;
   session.user = d.user;
   session.role = d.role || 'none';
+  session.privileges = Array.isArray(d.admin_privileges) ? d.admin_privileges : [];
+  // what was done to this person's sign-in by someone else is told once by the server; kept here until the person dismisses it
+  for (const n of d.notices || []) {
+    if (n.kind === 'credential.changed' && !session.credentialNotices.some((x) => x.at === n.at && x.what === n.what)) session.credentialNotices.push(n);
+  }
   session.adminPasswordSet = Boolean(d.admin_password_set);
   session.elevated = Boolean(d.elevated);
   const end = d.expires_at ? Date.parse(d.expires_at) : NaN;
@@ -35,12 +40,23 @@ export function clearSession() {
   session.state = 'none';
   session.user = null;
   session.role = 'none';
+  session.privileges = [];
+  session.credentialNotices = [];
   session.adminPasswordSet = false;
   session.elevated = false;
   session.until = 0;
   session.csrf = null;
   session.roles = {};
   session.rawRead = {};
+}
+
+/**
+ * True when the person holds the admin privilege `name` (a session from an older server, with no list, counts as holding every
+ * one: the server decides in any case, this only chooses what the pages show).
+ */
+export function holdsPrivilege(name) {
+  if (session.role !== 'admin') return false;
+  return session.privileges.length === 0 ? true : session.privileges.includes(name);
 }
 
 /** True when the person holds the admin role. */

@@ -86,6 +86,8 @@ fn client_body(c: &Client, secret: Option<&str>, warnings: Vec<&str>) -> Json {
 
 /// `POST /system/oauth/clients`: registers a client.  A secret client's secret is in the answer, once.
 pub fn create_client(ctx: &mut Ctx) -> ApiResult<Response> {
+    // authz-b1 W4: an OAuth client is a door through which data leaves: admin_grants_admin as well
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     let b = ctx.json_body()?;
     only_members(&b, &MEMBERS)?;
     let name = crate::req_str(&b, "name")?.to_string();
@@ -132,6 +134,8 @@ pub fn get_client(ctx: &mut Ctx) -> ApiResult<Response> {
 
 /// `PATCH /system/oauth/clients/{name}`: changes the properties sent; `disabled` disables or enables it.
 pub fn update_client(ctx: &mut Ctx) -> ApiResult<Response> {
+    // authz-b1 W4: as creating one
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     let b = ctx.json_body()?;
     only_members(&b, &["flows", "redirect_uris", "allow_localhost", "databases", "audiences", "scopes", "device_scopes", "people", "disabled"])?;
     let c = find_client(ctx)?;
@@ -168,6 +172,8 @@ pub fn delete_client(ctx: &mut Ctx) -> ApiResult<Response> {
 
 /// `POST /system/oauth/clients/{name}/rotate-secret`: a new secret, shown once; the old one ends at once or after `overlap_hours` (72 at most).
 pub fn rotate_secret(ctx: &mut Ctx) -> ApiResult<Response> {
+    // authz-b1 C25 b: a new secret is a way into the data, as creating a client is: settings_admin (the door) and admin_grants_admin
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     let b = ctx.json_body_or_empty()?;
     only_members(&b, &["overlap_hours"])?;
     let overlap = match b.get("overlap_hours") {

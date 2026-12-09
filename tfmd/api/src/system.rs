@@ -266,6 +266,16 @@ pub fn get_health(ctx: &mut Ctx) -> ApiResult<Response> {
             "Repair it as root at the machine: `wmv profile set standard` (it lists what loosens and asks for the name typed).",
         ));
     }
+    // authz-b1 W5: nobody can give admin privileges (reachable after a restore, or before the first administrator is enrolled)
+    if ctx.api.sys.usable_holders().map(|h| h.is_empty()).unwrap_or(false) {
+        items.push(capacity::item(
+            "admin.no_holder",
+            None,
+            "warning",
+            "no person is able to give admin privileges: nobody holds admin_grants_admin with an admin password and a second factor",
+            "Repair it as root at the machine: `wmv user admin NAME --all` gives a person every admin privilege; they then set their admin password and second factor at the next sign-in.",
+        ));
+    }
     // authz-a X13: a job whose owner lacks the run right of its program stands as a health item, naming the job, until it is put right
     items.extend(crate::progs::run_right_health(ctx.api));
     Ok(Response::new(200).json(jx::obj(vec![("items", Json::Arr(items)), ("next", Json::Null)]).to_text()))

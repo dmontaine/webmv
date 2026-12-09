@@ -8,7 +8,7 @@
 //! of the databases, the settings a restored database starts with - and the system database's own restore, whose
 //! summary is a difference in security terms and whose swap keeps what is tighter in the live system.
 
-use crate::jx;
+use crate::jx::{self, Get};
 use crate::system::{parse_token, parse_user, Note, System};
 use db::backup::line::Line;
 use db::backup::restore::{self, Prepared, PreparedInfo, Target};
@@ -438,7 +438,17 @@ impl System {
         }
         let info = self.restore_info(names::SYSTEM, id)?;
         let paths = db::Paths::of(&restore::prepared_dir(&self.dir, names::SYSTEM).join(names::SYSTEM));
-        let (_, batch) = self.system_merge(&paths.data).map_err(|m| BackupError::failed(format!("the security of the live system could not be merged into the prepared copy: {}", m)))?;
+        let (merge_diff, mut batch) = self.system_merge(&paths.data).map_err(|m| BackupError::failed(format!("the security of the live system could not be merged into the prepared copy: {}", m)))?;
+        // authz-b1 W5, C8: a person who returns without the admin privileges the backup held: one entry each, door `restore`.  The rows
+        // go into the prepared copy, so they exist only if the swap happens; the first open of the swapped system writes the entries.
+        // a marker row always: the first open after the swap checks that somebody can give privileges (admin.no_holder)
+        batch.put(store::ks::ACTION_CONFIRMATIONS, format!("{}#swap", Self::RESTORE_AUDIT_PREFIX).as_bytes(), jx::obj(vec![("marker", Json::Bool(true))]).to_text().as_bytes());
+        for d in merge_diff.arr("admin_privileges_dropped").into_iter().flatten() {
+            if let (Some(person), Some(list)) = (d.str("person"), d.arr("privileges")) {
+                let row = jx::obj(vec![("person", jx::s(person)), ("privileges", Json::Arr(list.to_vec()))]);
+                batch.put(store::ks::ACTION_CONFIRMATIONS, format!("{}{}", Self::RESTORE_AUDIT_PREFIX, person).as_bytes(), row.to_text().as_bytes());
+            }
+        }
         {
             let st = store::SqlStore::open(&paths.data, Some(self.db.key_file().db_key.key())).map_err(|e| BackupError::failed(e.to_string()))?;
             store::Store::batch(&st, batch).map_err(|e| BackupError::failed(e.to_string()))?;
@@ -492,6 +502,11 @@ impl System {
             l_tokens.insert(t.id.clone(), t);
         }
         let mut batch = store::Batch::new();
+        // C25 e: a `restore-audit/` row carried in the backup is never believed: it is deleted before this restore writes its own
+        let carried_end = store::prefix_end(Self::RESTORE_AUDIT_PREFIX.as_bytes());
+        for (k, _) in st.range(ks::ACTION_CONFIRMATIONS, Some(Self::RESTORE_AUDIT_PREFIX.as_bytes()), carried_end.as_deref(), store::Direction::Forward, None).map_err(|e| e.to_string())? {
+            batch.delete(ks::ACTION_CONFIRMATIONS, &k);
+        }
         // the named roles (authz-a X14): the live definitions win; a role only in the backup comes back only when no live role has its
         // name; a restore never replaces a live role with another
         let role_end = store::prefix_end(crate::rights::ROLES_PREFIX.as_bytes());
@@ -535,6 +550,7 @@ impl System {
         let mut final_users: BTreeMap<String, crate::User> = BTreeMap::new();
         let (mut people, mut grants, mut tokens, mut set_diff) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut tokens_revoked, mut people_disabled, mut passwords, mut second_factors) = (0u64, 0u64, 0u64, 0u64);
+        let mut admin_dropped: Vec<Json> = Vec::new();
         for (name, ru) in &r_users {
             match l_users.get(name) {
                 None => {
@@ -542,7 +558,16 @@ impl System {
                     for (d, g) in &ru.grants {
                         grants.push(grant_entry(name, d, g));
                     }
-                    final_users.insert(name.clone(), ru.clone());
+                    // authz-b1 W5: a person absent live comes back with NO admin privileges (a restore never gives anyone administration)
+                    let mut back = ru.clone();
+                    if !back.admin_privileges.is_empty() {
+                        admin_dropped.push(jx::obj(vec![("person", jx::s(name)), ("privileges", jx::arr_s(back.admin_privileges.names()))]));
+                        back.admin_privileges = crate::AdminSet::NONE;
+                        back.admin = false;
+                        back.admin_hash = None;
+                        batch.put(ks::USERS, name.as_bytes(), back.to_json().to_text().as_bytes());
+                    }
+                    final_users.insert(name.clone(), back);
                 }
                 Some(lu) => {
                     passwords += 1;
@@ -682,6 +707,10 @@ impl System {
         ];
         if let Some(n) = &profile_note {
             diff_items.push(("profile", jx::s(n)));
+        }
+        // authz-b1 W5: the people who return without the admin privileges the backup held, and whether anyone can give them back
+        if !admin_dropped.is_empty() {
+            diff_items.push(("admin_privileges_dropped", Json::Arr(admin_dropped)));
         }
         let diff = jx::obj(diff_items);
         Ok((diff, batch))

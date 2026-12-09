@@ -7,7 +7,7 @@
 
 import { auditPage, elevatePage, settingsPage, tokensPage, usersPage } from './admin.js';
 import { oauthPage } from './oauth.js';
-import { applySession, call, clearSession, hooks, isAdmin, isDeveloperSomewhere, isElevated, loadRoles, refreshSession, secondsLeft, session } from './api.js';
+import { applySession, call, clearSession, holdsPrivilege, hooks, isAdmin, isDeveloperSomewhere, isElevated, loadRoles, refreshSession, secondsLeft, session } from './api.js';
 import { STALE, announce, button, errorBox, h, mount, rich } from './dom.js';
 import { t } from './i18n.js';
 import { ensureLanguage } from './i18nui.js';
@@ -35,9 +35,12 @@ const main = document.getElementById('main');
 const bar = document.getElementById('bar');
 
 /** An administration link: shown to everyone, greyed with its reason (and the page says it again) while the person is not in admin mode. */
-function adminLink(href, text) {
-  const open = isElevated();
-  return h('a', { href, class: open ? null : 'disabled', 'aria-disabled': open ? null : 'true', title: open ? null : adminReason(isAdmin()) }, text);
+function adminLink(href, text, privilege) {
+  // a partial administrator sees a page that needs a privilege they do not hold greyed, naming it (the server refuses it in any case)
+  const lacks = Boolean(privilege) && isAdmin() && !holdsPrivilege(privilege);
+  const open = isElevated() && !lacks;
+  const why = lacks ? t('admin.reason.privilege', { name: privilege }) : adminReason(isAdmin());
+  return h('a', { href, class: open ? null : 'disabled', 'aria-disabled': open ? null : 'true', title: open ? null : why }, text);
 }
 
 /** The approvals link, with the number of AI agents' requests waiting (live) when there are any. */
@@ -72,9 +75,9 @@ function renderBar() {
       canHaveApprovals() ? approvalsLink() : null,
       h('a', { href: '#/ai', id: 'nav-ai' }, t('nav.ai')),
       h('a', { href: '#/access', id: 'nav-access' }, t('nav.access')),
-      adminLink('#/people', t('nav.people')),
-      adminLink('#/roles', t('nav.roles')),
-      adminLink('#/activity', t('nav.activity')),      adminLink('#/system', t('nav.system'))));
+      adminLink('#/people', t('nav.people'), 'users_admin'),
+      adminLink('#/roles', t('nav.roles'), 'grants_admin'),
+      adminLink('#/activity', t('nav.activity'), 'audit_read'),      adminLink('#/system', t('nav.system'), 'settings_admin')));
     const role = isAdmin() ? 'admin' : isDeveloperSomewhere() ? 'developer' : 'user';
     items.push(h('span', { class: 'who' }, session.user, h('span', { class: 'tag', id: 'role' }, t(`rolename.${role}`))));
     if (isAdmin()) {
@@ -85,6 +88,10 @@ function renderBar() {
         items.push(h('span', { class: 'tag mode', id: 'mode' }, t('bar.own_rights')));
         items.push(button(t('bar.enter_admin'), () => { location.hash = '#/elevate'; }, { id: 'enter-admin', class: 'primary' }));
       }
+    }
+    for (const n of session.credentialNotices) {
+      items.push(h('span', { class: 'tag error', 'data-notice': 'credential.changed', role: 'alert' }, t('notice.credential_changed', { what: n.what, by: n.by }),
+        button(t('dialog.close'), () => { session.credentialNotices = session.credentialNotices.filter((x) => x !== n); renderBar(); }, { 'data-action': 'dismiss-notice' })));
     }
     items.push(button(t('bar.sign_out'), async () => {
       await call('DELETE', '/system/session');

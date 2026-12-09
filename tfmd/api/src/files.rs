@@ -131,6 +131,10 @@ pub fn create_file(ctx: &mut Ctx) -> ApiResult<Response> {
 pub fn configure_file(ctx: &mut Ctx) -> ApiResult<Response> {
     let (dbh, p, file) = (ctx.dbh()?.clone(), ctx.principal()?.clone(), ctx.param("file").to_string());
     let b = ctx.json_body()?;
+    // authz-b1 W4 amended: un-marking a file sensitive is a loosening: admin_grants_admin as well
+    if b.boolean("sensitive") == Some(false) {
+        ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
     let _g = dbh.catalog_lock.lock().unwrap_or_else(|e| e.into_inner());
     let Some(info) = dbh.file(&file)? else {
         return Err(ApiError::new(404, "file.not_found", "There is no such file in this database.").with("file", jx::s(&file)));

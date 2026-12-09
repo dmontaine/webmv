@@ -10,7 +10,7 @@
 use crate::err::{ApiError, ApiResult};
 use crate::{req_str, Ctx, Ident};
 use auth::jx::{self, Get};
-use auth::{Grant, ModelError};
+use auth::{AdminNeed, AdminPrivilege, AdminSet, Grant, ModelError};
 use http::Response;
 use text::json::Json;
 
@@ -87,6 +87,10 @@ pub fn create_user(ctx: &mut Ctx) -> ApiResult<Response> {
     let b = ctx.json_body()?;
     let name = req_str(&b, "name")?;
     let admin = wants_admin(&b)?;
+    // authz-b1 W6, W7: giving the admin role at creation is giving admin privileges; decided before anything is written
+    if admin {
+        id.require_privilege(AdminNeed::One(AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
     if b.boolean("service") == Some(true) {
         // A service user: no password, no sign-in; an owning person; tokens only.
         if b.str("password").is_some() || admin || b.boolean("must_change") == Some(true) {
@@ -103,7 +107,7 @@ pub fn create_user(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(p) => (p.to_string(), false),
         None => (ctx.api.sys.generate_password(), true),
     };
-    let u = ctx.api.sys.add_user(name, b.str("display").unwrap_or(""), &pw, admin, generated || b.boolean("must_change").unwrap_or(false), &actor).map_err(|m| ApiError::new(422, "user.invalid", m))?;
+    let u = ctx.api.sys.add_user_door(name, b.str("display").unwrap_or(""), &pw, admin, generated || b.boolean("must_change").unwrap_or(false), &actor, "api").map_err(|m| ApiError::new(422, "user.invalid", m))?;
     let mut items = vec![("user", user_json(ctx, &u))];
     if generated {
         items.push(("one_time_password", jx::s(&pw)));
@@ -146,12 +150,82 @@ pub(crate) fn existing(ctx: &Ctx, name: &str) -> ApiResult<auth::User> {
 /// forgets the admin password: any of them in one request.
 pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
     let actor = actor_of(ctx.ident()?);
+    let me = ctx.ident()?.user.name.clone();
     let name = ctx.param("name").to_string();
-    existing(ctx, &name)?;
     let b = ctx.json_body()?;
+    // authz-b1 C22: the door asks any privilege; a body whose only member is `role` needs admin_grants_admin ALONE, any other member
+    // needs users_admin (and the member's own privilege below)
+    // (a `role` that is null counts as no role member, C25 f)
+    let only_role = matches!(&b, Json::Obj(m) if !m.is_empty() && m.iter().all(|(k, v)| k == "role" && !matches!(v, Json::Null)));
+    if !only_role {
+        ctx.ident()?.require_privilege(AdminNeed::One(AdminPrivilege::UsersAdmin), "")?;
+    }
+    let target = existing(ctx, &name)?;
+    // authz-b1 W6, W7, B10, B11: every privilege the body needs is decided, and the last-holder guard asked, BEFORE anything is written
+    let want_role = match b.get("role") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(t)) if t == "admin" || t == "none" => Some(t == "admin"),
+        Some(_) => return Err(ApiError::new(422, "user.invalid", "The role is \"admin\" or \"none\". The roles in a database (developer, user) are set with a grant.").with("field", jx::s("role"))),
+    };
+    let privileged = !target.admin_privileges.is_empty();
+    let credential_act = b.boolean("locked").is_some() || b.boolean("ai").is_some() || b.boolean("api").is_some() || b.boolean("reset_admin_password") == Some(true) || b.boolean("reset_totp") == Some(true) || b.boolean("reset_password") == Some(true) || b.str("password").is_some();
+    if want_role.is_some() || (privileged && credential_act) {
+        ctx.ident()?.require_privilege(AdminNeed::One(AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
+    // B11: nobody gives themself a privilege they lack
+    if want_role == Some(true) && name == me && !target.admin_privileges.is_full() {
+        return Err(self_widening());
+    }
+    {
+        let mut after = target.clone();
+        if b.boolean("locked") == Some(true) {
+            after.state = auth::State::Locked;
+        }
+        match want_role {
+            Some(false) => {
+                after.admin_privileges = AdminSet::NONE;
+                after.admin = false;
+                after.admin_hash = None;
+            }
+            Some(true) => {
+                after.admin_privileges = AdminSet::FULL;
+                after.admin = true;
+            }
+            None => {}
+        }
+        if b.boolean("reset_admin_password") == Some(true) {
+            after.admin_hash = None;
+        }
+        if b.boolean("reset_totp") == Some(true) {
+            after.totp = None;
+        }
+        ctx.api.sys.guard_last_holder(&target, &after).map_err(user_fail)?;
+    }
     let sys = &ctx.api.sys;
     let mut shown = None;
-    let fail = |m: String| ApiError::new(422, "user.invalid", m);
+    let fail = user_fail;
+    // authz-b1 W7, C25 i: EVERY member is validated before any is applied, so a refused body stores nothing
+    {
+        if let Some(v) = b.get("owner") {
+            let Json::Str(o) = v else { return Err(ApiError::new(422, "user.invalid", "The owner is the name of a person. Send a name.").with("field", jx::s("owner"))) };
+            if sys.user(o).map_err(ApiError::internal)?.is_none_or(|u| u.state == auth::State::Removed) {
+                return Err(ApiError::new(422, "user.invalid", format!("There is no user {}. Name an existing person as the owner.", o)).with("field", jx::s("owner")));
+            }
+        }
+        if want_role == Some(true) && target.service {
+            return Err(ApiError::new(422, "user.invalid", format!("{} is a service user, and a service user never holds the admin role. Choose a person.", name)));
+        }
+        let will_admin = want_role.unwrap_or(target.admin);
+        if b.boolean("reset_admin_password") == Some(true) && !will_admin {
+            return Err(ApiError::new(422, "user.invalid", format!("{} does not hold the admin role. Give it the admin role first.", name)));
+        }
+        if b.boolean("reset_totp") == Some(true) && target.totp.is_none() {
+            return Err(ApiError::new(422, "user.invalid", format!("{} has no second factor to reset.", name)));
+        }
+        if let Some(p) = b.str("password") {
+            sys.check_password(&name, p).map_err(fail)?;
+        }
+    }
     // Handing a service user to another owner comes first, so one request may hand it over and unlock it.
     if let Some(v) = b.get("owner") {
         let Json::Str(o) = v else { return Err(ApiError::new(422, "user.invalid", "The owner is the name of a person. Send a name.").with("field", jx::s("owner"))) };
@@ -173,10 +247,8 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
     if let Some(a) = b.boolean("api") {
         sys.set_api(&name, a, &actor).map_err(fail)?;
     }
-    match b.get("role") {
-        None | Some(Json::Null) => {}
-        Some(Json::Str(t)) if t == "admin" || t == "none" => sys.set_admin_role(&name, t == "admin", &actor).map_err(fail)?,
-        Some(_) => return Err(ApiError::new(422, "user.invalid", "The role is \"admin\" or \"none\". The roles in a database (developer, user) are set with a grant.").with("field", jx::s("role"))),
+    if let Some(admin) = want_role {
+        sys.set_admin_role_door(&name, admin, &actor, &ctx.client, "api").map_err(fail)?;
     }
     if b.boolean("reset_admin_password") == Some(true) {
         sys.reset_admin_password(&name, &actor).map_err(fail)?;
@@ -197,6 +269,28 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
             shown = Some(pw);
         }
     }
+    // W17: a credential act by ANOTHER person on a privileged person is told to them at their next sign-in
+    if privileged && credential_act && me != name {
+        let mut what = Vec::new();
+        if b.boolean("locked").is_some() {
+            what.push(if b.boolean("locked") == Some(true) { "account locked" } else { "account unlocked" });
+        }
+        if b.boolean("reset_admin_password") == Some(true) {
+            what.push("admin password reset");
+        }
+        if b.boolean("reset_totp") == Some(true) {
+            what.push("second factor reset");
+        }
+        if b.boolean("reset_password") == Some(true) || b.str("password").is_some() {
+            what.push("password reset");
+        }
+        if b.boolean("ai").is_some() || b.boolean("api").is_some() {
+            what.push("ai or api flag changed");
+        }
+        for w in what {
+            let _ = ctx.api.sys.credential_notice(&name, w, &me);
+        }
+    }
     let u = existing(ctx, &name)?;
     let mut items = vec![("user", user_json(ctx, &u))];
     if let Some(p) = shown {
@@ -205,11 +299,33 @@ pub fn update_user(ctx: &mut Ctx) -> ApiResult<Response> {
     Ok(Response::new(200).json(jx::obj(items).to_text()))
 }
 
+/// A refusal of the system store's own words: the last-holder guard is 409 `admin.last_holder`, anything else 422 `user.invalid`.
+pub(crate) fn user_fail(m: String) -> ApiError {
+    if m.starts_with(auth::LAST_HOLDER) {
+        ApiError::new(409, "admin.last_holder", m.trim_start_matches(auth::LAST_HOLDER).trim_start_matches(": ").to_string())
+    } else {
+        ApiError::new(422, "user.invalid", m)
+    }
+}
+
+/// B11: nobody gives themself an admin privilege they lack, by any door.
+pub(crate) fn self_widening() -> ApiError {
+    ApiError::new(403, "rights.self", "You may not give yourself an admin privilege you do not hold. Someone else who holds admin_grants_admin gives it.")
+}
+
 pub fn remove_user(ctx: &mut Ctx) -> ApiResult<Response> {
     let actor = actor_of(ctx.ident()?);
     let name = ctx.param("name").to_string();
-    existing(ctx, &name)?;
-    ctx.api.sys.remove_user(&name, &actor, &ctx.client).map_err(|m| ApiError::new(422, "user.invalid", m))?;
+    let target = existing(ctx, &name)?;
+    // authz-b1 W6: removing a privileged person is a credential act on them
+    if !target.admin_privileges.is_empty() {
+        ctx.ident()?.require_privilege(AdminNeed::One(AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
+    let had = target.admin_privileges;
+    ctx.api.sys.remove_user(&name, &actor, &ctx.client).map_err(user_fail)?;
+    if !had.is_empty() {
+        let _ = ctx.api.sys.audit_privileges_changed(&name, had, AdminSet::NONE, &actor, &ctx.client, "api", None);
+    }
     ctx.api.sessions.end_all(Some(&name));
     Ok(Response::new(204))
 }
@@ -314,6 +430,7 @@ pub fn my_access(ctx: &mut Ctx) -> ApiResult<Response> {
         ("user", jx::s(&u.name)),
         ("display", jx::s(&u.display)),
         ("role", jx::s(if u.admin { "admin" } else { "none" })),
+        ("admin_privileges", jx::arr_s(u.admin_privileges.names())),
         ("admin_password_set", jx::b(u.admin_hash.is_some())),
         ("totp_enrolled", jx::b(u.totp.is_some())),
         ("elevated", jx::b(id.elevated())),

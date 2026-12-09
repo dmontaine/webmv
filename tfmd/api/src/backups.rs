@@ -45,7 +45,7 @@ fn problem_of(name: &str, e: &BackupError) -> ApiError {
 /// the backups that were made in `items` and every failure in `failures`.
 pub fn create(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
-    id.require_admin("Making a backup is administration.")?;
+    id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::BackupMake), "Making a backup is administration.")?;
     let actor = actor_of(id);
     let client = ctx.client.clone();
     let b = ctx.json_body()?;
@@ -117,7 +117,7 @@ fn machine_only(db: &str) -> ApiError {
 /// summary.  No member takes a server path: `from` and `out` are the command line's.
 pub fn restore_create(ctx: &mut Ctx) -> ApiResult<Response> {
     let id = ctx.ident()?;
-    id.require_admin("Preparing a restore is administration.")?;
+    id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::BackupRestore), "Preparing a restore is administration.")?;
     let actor = actor_of(id);
     let client = ctx.client.clone();
     let b = ctx.json_body()?;
@@ -161,6 +161,10 @@ pub fn restore_create(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(Json::Str(a)) if names::valid_new_db_name(a) => Some(a.clone()),
         Some(_) => return Err(ApiError::bad("The member as is the name of the new database: 1 to 64 characters, lower-case letters, digits, '_', '-' and '.', not system, not ending in .prepared and without .before-restore-.").with("pointer", jx::s("/as"))),
     };
+    // authz-b1 W15: a COPY (a new database) needs db_create_drop as well
+    if as_name.is_some() {
+        ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::DbCreateDrop), "")?;
+    }
     let sys = ctx.api.sys.clone();
     let r = RestoreRequest { db: &db, target, as_name: as_name.as_deref(), from: None };
     let answer = sys.restore_prepare(&r, &actor, &client).map_err(|e| restore_problem(&db, e))?;
@@ -171,7 +175,9 @@ pub fn restore_create(ctx: &mut Ctx) -> ApiResult<Response> {
 /// database (the old data kept in `main.before-restore-STAMP`).  200 with the swap's summary.
 pub fn restore_swap(ctx: &mut Ctx) -> ApiResult<Response> {
     let ident = ctx.ident()?;
-    ident.require_admin("Swapping a restore in is administration.")?;
+    // authz-b1 W15: a swap replaces a live database (it can roll back settings, trust and grants): backup_restore and admin_grants_admin
+    ident.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::BackupRestore), "Swapping a restore in is administration.")?;
+    ident.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     let actor = actor_of(ident);
     let client = ctx.client.clone();
     let rid = ctx.param("id").to_string();
@@ -200,7 +206,7 @@ pub fn restore_swap(ctx: &mut Ctx) -> ApiResult<Response> {
 
 /// `GET /system/backups?db=NAME`: the backups, newest first within each database.
 pub fn list(ctx: &mut Ctx) -> ApiResult<Response> {
-    ctx.ident()?.require_admin("Listing the backups is administration.")?;
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::BackupMake), "Listing the backups is administration.")?;
     let db = ctx.req.query_param("db");
     if let Some(d) = &db {
         if !names::valid_db_name(d) {
@@ -213,7 +219,7 @@ pub fn list(ctx: &mut Ctx) -> ApiResult<Response> {
 
 /// `GET /system/backups/status`: per database the newest backup and what needs attention, with its remedy; the schedule.
 pub fn status(ctx: &mut Ctx) -> ApiResult<Response> {
-    ctx.ident()?.require_admin("The backup status is administration.")?;
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::BackupMake), "The backup status is administration.")?;
     let mut doc = ctx.api.sys.backup_status_json(names::ms_now());
     // authz-a X13: a job whose owner lacks the run right of its program stands as a health entry until it is put right
     let jobs = crate::progs::run_right_health(ctx.api);

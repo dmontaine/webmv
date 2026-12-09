@@ -395,6 +395,13 @@ with F1 for help.
 
 ### People
 
+An administrator holds some or all of twelve **admin privileges** (security.md, section 4). The bar greys a page whose privilege
+the person does not hold, and its tooltip names it: People needs `users_admin`, Roles `grants_admin`, Activity `audit_read`, System
+`settings_admin`. Each person's page has an **Administration** card: twelve boxes, the three sets (Full administrator, Operator,
+Auditor) and None as buttons, and **Review the change**, which shows what is gained and lost - and the refusal the server foresees, such
+as "somebody must always be able to give privileges" - before anything is sent. Giving a person the privilege that gives privileges, or
+taking away all of theirs, asks for the name to be typed.
+
 The list shows everyone with an account: the name (with a line under it saying who they are in words), the role in each database
 (narrowed or not, how many encrypted fields they read in clear), whether they can sign in (active, locked by an administrator,
 locked after failed sign-ins and until when, must choose a new password), whether an authenticator is set up, and their last

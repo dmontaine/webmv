@@ -302,7 +302,20 @@ pub fn put_audience(ctx: &mut Ctx) -> ApiResult<Response> {
         }
     }
     let aud = jx::obj(vec![("roles", jx::arr_s(roles.iter().map(String::as_str))), ("people", jx::arr_s(people.iter().map(String::as_str)))]);
-    let probs = if roles.is_empty() && people.is_empty() { vec![] } else { problems(ctx, &dbh, &st, &loaded, &app_json, &aud)? };
+    // authz-b1 W3 amended: an audience edit that ADDS the editor (by name, or by the role they hold in this database) needs admin_grants_admin
+    {
+        let me = ctx.ident()?.user.clone();
+        let level = ctx.api.sys.principal(&me, &dbh.name, None, false).map(|p| p.role_name().to_string());
+        let includes = |aud: &Json| {
+            let list = |k: &str| -> Vec<String> { aud.arr(k).map(|a| a.iter().filter_map(|x| if let Json::Str(s) = x { Some(s.clone()) } else { None }).collect()).unwrap_or_default() };
+            list("people").contains(&me.name) || level.as_ref().is_some_and(|l| list("roles").contains(l))
+        };
+        let before_in = crate::apps::audience_of(&dbh, &app)?.is_some_and(|a| includes(&a));
+        if includes(&aud) && !before_in {
+            ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+        }
+    }
+    let probs =if roles.is_empty() && people.is_empty() { vec![] } else { problems(ctx, &dbh, &st, &loaded, &app_json, &aud)? };
     if !probs.is_empty() {
         return Err(ApiError::new(422, "audience.denied", "Some members of the audience could not use the app, so the audience was not set. Change their grants or the audience and try again.")
             .with("count", jx::n(probs.len() as u64))

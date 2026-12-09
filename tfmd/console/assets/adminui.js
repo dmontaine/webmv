@@ -35,7 +35,7 @@ export function clock(s) {
 export async function runPlan(p) {
   const ok = await confirmBox({ title: p.title, lines: p.lines, expert: p.expert, confirmLabel: p.confirmLabel, typed: p.typed });
   if (!ok) return null;
-  return call(p.method, p.path, p.body === null ? undefined : p.body);
+  return call(p.method, p.path, p.body === null ? undefined : p.body, p.headers || undefined);
 }
 
 /** Says something in a status area, as text, and aloud: an error is red, an answer green. */

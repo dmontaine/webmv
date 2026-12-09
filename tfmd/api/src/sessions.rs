@@ -306,6 +306,12 @@ impl Registry {
         v
     }
 
+    /// The session with this public id, without ending it.
+    pub fn find_public(&self, public: &str) -> Option<Arc<ApiSession>> {
+        let m = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        m.iter().find(|(k, _)| Registry::public_id(k) == public).map(|(_, s)| s.clone())
+    }
+
     /// Ends the session with this public id (its locks go with it); the session, if there was one.
     pub fn end_public(&self, public: &str) -> Option<Arc<ApiSession>> {
         let key = {

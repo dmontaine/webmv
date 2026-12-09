@@ -101,6 +101,32 @@ fn grant_narrows(d: &Diff) -> ApiError {
     ApiError::new(409, "rights.grant_narrows", format!("A grant never takes rights away as a side effect, and this one would: {}. Say keeping decrypt or keeping os to keep a wide right, or revoke what is to go.", d.lost_words())).with("lost", d.lost_json())
 }
 
+/// authz-b1 W3: a grant change that GAINS `decrypt` or `os` for anyone, or widens the EDITOR's own rights, needs `admin_grants_admin` too
+/// (403, reason `privilege`).  True when the change widens the editor's own rights (allowed for a holder of the privilege; audited and
+/// told to every other usable holder by `note_self_widened`).
+fn grant_privilege_gate(ctx: &Ctx, user: &str, d: &Diff) -> ApiResult<bool> {
+    let id = ctx.ident()?;
+    let gains_secret = d.gained.iter().any(|i| i.kind == "decrypt" || i.kind == "os");
+    let widens_editor = user == id.user.name && !d.gained.is_empty();
+    if gains_secret || widens_editor {
+        id.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+    }
+    Ok(widens_editor)
+}
+
+/// W3 amended: a self-widening by a holder of `admin_grants_admin` is audited with `params.self: true`, and every OTHER usable holder
+/// is told (W17).  Best effort: the change is made.
+fn note_self_widened(ctx: &Ctx, what: &str) {
+    let Ok(id) = ctx.ident() else { return };
+    let me = id.user.name.clone();
+    let _ = ctx.api.sys.audit_note(&actor_of(id), &ctx.client, journal::audit::Action::PermissionChange, journal::audit::Outcome::Success, &me, &auth::Note::new("adminpriv.self_widened", format!("{} widened their own rights through {}", me, what)).b("self", true).s("what", what));
+    for h in ctx.api.sys.usable_holders().unwrap_or_default() {
+        if h != me {
+            let _ = ctx.api.sys.credential_notice(&h, &format!("{} widened their own rights", me), &me);
+        }
+    }
+}
+
 /// `PUT /system/users/{name}/grants/{db}`: `{role, files, decrypt, os, default_files?, default_programs?, roles?, allow_lost?}` - the grant REPLACES the
 /// stored one.  A body without the defaults means today's rule applied to the body (X1); what is stored always carries both (Y2).
 /// `?preview=true` writes nothing and answers what would be gained and lost; `If-Match` is checked when sent; a change that takes rights
@@ -129,6 +155,7 @@ pub fn put_grant(ctx: &mut Ctx) -> ApiResult<Response> {
     check_if_match(ctx, &rights::grant_etag(before))?;
     let names = Names::of(ctx.api, &db);
     let (preview, d) = grant_preview(ctx.api, &name, &db, before, Some(&g), &names);
+    let self_widened = grant_privilege_gate(ctx, &name, &d)?;
     if preview_wanted(ctx)? {
         return Ok(Response::new(200).json(preview.to_text()));
     }
@@ -137,7 +164,10 @@ pub fn put_grant(ctx: &mut Ctx) -> ApiResult<Response> {
     if !d.nothing_lost() && !allow_lost && !old_contract {
         return Err(would_lose(&d));
     }
-    ctx.api.sys.set_grant_said(&name, &db, Some(g.clone()), &actor, &|n| names.is_program(n), None).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
+    ctx.api.sys.set_grant_marked(&name, &db, Some(g.clone()), &actor, &|n| names.is_program(n), None, self_widened).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
+    if self_widened {
+        note_self_widened(ctx, "a grant");
+    }
     let dbh = ctx.api.dbs.get(&db).ok().flatten();
     if old_shape {
         // C45 5, 7: the body is exactly today's; a loss is said in a header
@@ -302,6 +332,8 @@ pub fn update_role(ctx: &mut Ctx) -> ApiResult<Response> {
         return Ok(Response::new(200).json(body.to_text()));
     }
     if widens && holders.iter().any(|(p, _)| *p == me) {
+        // authz-b1 W3, C4: widening a role the editor holds needs admin_grants_admin first (the privilege refusal comes before X8's)
+        ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
         return Err(ApiError::new(403, "rights.self", "You hold this role, and this edit gives it more. Someone else widens a role you hold.").with("role", jx::s(&old.name)));
     }
     if widens && !holders.is_empty() && confirm.as_deref() != Some(old.name.as_str()) {
@@ -442,6 +474,64 @@ fn sentence_parts(stmt: &crate::say::Stmt) -> (&str, &str) {
     }
 }
 
+/// authz-b1 B12: `grant admin PRIV[, PRIV] to NAME`, `revoke admin PRIV from NAME`, `grant full_admin to NAME`: two steps with the digest, as
+/// the rights sentences; a sentence that changes admin privileges needs `admin_grants_admin` (the door of `say` is `grants_admin`).
+fn say_admin(ctx: &mut Ctx, st: &crate::say::AdminStmt, text: &str, apply: bool, b: &Json) -> ApiResult<Response> {
+    use auth::AdminSet;
+    let id = ctx.ident()?;
+    let (actor, me) = (actor_of(id), id.user.name.clone());
+    let Some(target) = ctx.api.sys.user(&st.user)?.filter(|u| u.state != auth::State::Removed) else { return Err(say_unknown(&st.user)) };
+    let named = match &st.preset {
+        Some(p) => AdminSet::preset(p).unwrap_or(AdminSet::NONE),
+        None => AdminSet::from_names(st.names.iter().map(String::as_str)).map_err(|bad| ApiError::new(422, "admin.privilege_unknown", format!("{} is not an admin privilege.", bad)))?,
+    };
+    let old = target.admin_privileges;
+    if !st.grant && named.iter().all(|p| !old.has(p)) {
+        return Err(not_held(&st.user));
+    }
+    let new = named.iter().fold(old, |a, p| if st.grant { a.with(p) } else { a.without(p) });
+    if !new.is_empty() && target.service {
+        return Err(ApiError::new(422, "admin.service_user", format!("{} is a service user, and a service user never holds an admin privilege. Choose a person.", st.user)));
+    }
+    if st.user == me && !old.gained_by(new).is_empty() {
+        return Err(crate::users::self_widening());
+    }
+    let mut after = target.clone();
+    after.admin_privileges = new;
+    after.admin = !new.is_empty();
+    if new.is_empty() {
+        after.admin_hash = None;
+    }
+    let refused = ctx.api.sys.guard_last_holder(&target, &after);
+    let path = format!("/api/v1/system/users/{}/admin-privileges", st.user);
+    let request = jx::obj(vec![("method", jx::s("PUT")), ("path", jx::s(&path)), ("body", jx::obj(vec![("privileges", jx::arr_s(new.names()))]))]);
+    let digest = crypto::to_hex(&crypto::hash(format!("{}\n{}", crate::adminprivs::etag(&target), request.to_text()).as_bytes())[..16]);
+    let mut members = vec![
+        ("say".to_string(), jx::s(text)),
+        ("request".to_string(), request),
+        ("digest".to_string(), jx::s(&digest)),
+        ("gained".to_string(), jx::arr_s(old.gained_by(new).names())),
+        ("lost".to_string(), jx::arr_s(new.gained_by(old).names())),
+        ("preset_after".to_string(), jx::s(new.preset_name())),
+    ];
+    if refused.is_err() {
+        members.push(("would_refuse".to_string(), jx::s(auth::LAST_HOLDER)));
+    }
+    if !apply {
+        return Ok(Response::new(200).json(Json::Obj(members).to_text()));
+    }
+    if b.str("digest") != Some(digest.as_str()) {
+        return Err(ApiError::new(409, "rights.preview_stale", "The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives.").with("digest", jx::s(&digest)));
+    }
+    refused.map_err(crate::users::user_fail)?;
+    ctx.api.sys.set_admin_privileges(&st.user, new, &actor, &ctx.client, "say", None).map_err(crate::users::user_fail)?;
+    if me != st.user {
+        let _ = ctx.api.sys.credential_notice(&st.user, "admin privileges changed", &me);
+    }
+    members.push(("applied".to_string(), Json::Bool(true)));
+    Ok(Response::new(200).json(Json::Obj(members).to_text()))
+}
+
 /// `POST /system/rights/say`: `{"say": "grant read_only on main to pat"}` answers the preview of the request the sentence becomes, with a
 /// `digest`; the same body with `"apply": true` and that `digest` makes the change (409 `rights.preview_stale` when anything has moved).
 pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
@@ -456,6 +546,17 @@ pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
         Some(Json::Bool(x)) => *x,
         Some(_) => return Err(ApiError::bad("The apply member is true or false.").with("field", jx::s("apply"))),
     };
+    // authz-b1 B12, C22: the admin-privilege sentences ask admin_grants_admin ALONE, a rights sentence grants_admin (decided before the
+    // sentence is read further, so a person without it learns nothing of the sentence's words)
+    let admin_sentence = crate::say::parse_admin(&text);
+    let asks = if matches!(admin_sentence, Ok(Some(_))) { auth::AdminPrivilege::AdminGrantsAdmin } else { auth::AdminPrivilege::GrantsAdmin };
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(asks), "")?;
+    if let Some(st) = admin_sentence.map_err(|e| match e {
+        crate::say::SayError::Invalid(m) => ApiError::new(422, "rights.say_invalid", m),
+        crate::say::SayError::Unknown(w) => say_unknown(&w),
+    })? {
+        return say_admin(ctx, &st, &text, apply, &b);
+    }
     let stmt = crate::say::parse(&text).map_err(|e| match e {
         crate::say::SayError::Invalid(m) => ApiError::new(422, "rights.say_invalid", m),
         crate::say::SayError::Unknown(w) => say_unknown(&w),
@@ -474,6 +575,7 @@ pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
         rights::check_defaults(g).map_err(refuse)?;
     }
     let (preview, d) = grant_preview(ctx.api, &user, &db, before, planned.after.as_ref(), &names);
+    let self_widened = grant_privilege_gate(ctx, &user, &d)?;
     let revoking = matches!(stmt, crate::say::Stmt::Revoke { .. } | crate::say::Stmt::RevokeRights { .. });
     if !revoking && !d.nothing_lost() {
         return Err(grant_narrows(&d));
@@ -495,7 +597,10 @@ pub fn say(ctx: &mut Ctx) -> ApiResult<Response> {
     if b.str("digest") != Some(digest.as_str()) {
         return Err(ApiError::new(409, "rights.preview_stale", "The preview no longer matches what is stored, or no digest was sent. Preview the sentence again and send the digest it gives.").with("digest", jx::s(&digest)));
     }
-    ctx.api.sys.set_grant_said(&user, &db, planned.after.clone(), &actor, &|n| names.is_program(n), Some(&text)).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
+    ctx.api.sys.set_grant_marked(&user, &db, planned.after.clone(), &actor, &|n| names.is_program(n), Some(&text), self_widened).map_err(|m| ApiError::new(422, "grant.invalid", m))?;
+    if self_widened {
+        note_self_widened(ctx, "a sentence");
+    }
     members.push(("applied".to_string(), Json::Bool(true)));
     Ok(Response::new(200).json(Json::Obj(members).to_text()))
 }

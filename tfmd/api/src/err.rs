@@ -17,18 +17,21 @@ pub struct ApiError {
     pub headers: Vec<(String, String)>,
     /// Further members of the problem document.
     pub extra: Vec<(String, Json)>,
+    /// The admin privilege a refusal by privilege names (a privilege, or `all`): never a member of the problem (C21), only the audit
+    /// entry's `params.privilege`.
+    pub privilege: Option<&'static str>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
     pub fn new(status: u16, code: &'static str, detail: impl Into<String>) -> ApiError {
-        ApiError { status, code: std::borrow::Cow::Borrowed(code), detail: detail.into(), headers: Vec::new(), extra: Vec::new() }
+        ApiError { status, code: std::borrow::Cow::Borrowed(code), detail: detail.into(), headers: Vec::new(), extra: Vec::new(), privilege: None }
     }
 
     /// An error whose code is computed (a BASIC run-time error's own code).
     pub fn dynamic(status: u16, code: String, detail: impl Into<String>) -> ApiError {
-        ApiError { status, code: std::borrow::Cow::Owned(code), detail: detail.into(), headers: Vec::new(), extra: Vec::new() }
+        ApiError { status, code: std::borrow::Cow::Owned(code), detail: detail.into(), headers: Vec::new(), extra: Vec::new(), privilege: None }
     }
 
     pub fn header(mut self, k: &str, v: &str) -> ApiError {
@@ -125,7 +128,7 @@ impl ApiError {
 impl From<auth::authz::Denied> for ApiError {
     fn from(d: auth::authz::Denied) -> ApiError {
         // (the code is `decide`'s own: the registry test reads the codes of `auth/src/authz.rs` as it does these sources)
-        let mut e = ApiError { status: d.status, code: std::borrow::Cow::Borrowed(d.code), detail: d.detail, headers: Vec::new(), extra: Vec::new() };
+        let mut e = ApiError { status: d.status, code: std::borrow::Cow::Borrowed(d.code), detail: d.detail, headers: Vec::new(), extra: Vec::new(), privilege: d.privilege };
         if let Some(r) = d.reason {
             e = e.with("reason", jx::s(r));
         }

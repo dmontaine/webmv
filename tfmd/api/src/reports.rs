@@ -623,6 +623,8 @@ pub fn get_admin_printers(ctx: &mut Ctx) -> ApiResult<Response> {
 /// empty list turns printing off).  The change is the database setting `report_printers`, audited with the old and
 /// the new value like any setting.
 pub fn put_admin_printers(ctx: &mut Ctx) -> ApiResult<Response> {
+    // authz-b1 W4: a printer address is a door through which data leaves: admin_grants_admin as well
+    ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
     let db = ctx.dbh()?.name.clone();
     let b = ctx.json_body()?;
     let Some(Json::Arr(items)) = b.get("printers") else { return Err(ApiError::bad("The printers member is missing. Send a list of objects with a queue and a name.")) };

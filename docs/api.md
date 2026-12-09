@@ -234,6 +234,7 @@ record as it is now, with a `412`), `gate`, `limit`, `why`. A query's own proble
 | `grant` | the person's grant does not give the right on this file or program, or a query reads what they may not | `file`, `program`, `position`, `suggestions` |
 | `scope` | the token lacks the scope the route needs, or a token tries what only a person may | |
 | `admin_mode` | an admin who has not entered admin mode | `op` for a catalog change |
+| `privilege` | an administrator in admin mode lacks the admin privilege the route needs (security.md section 4); the OpenAPI mark `x-webmv-admin-privilege` names it; the detail says which, or that every privilege is needed | |
 | `row_scope` | the record is outside the form's row scope | |
 | `field` | an encrypted field the caller may not decrypt (read or change) | `field` |
 | `gate` | a closed switch: `ai`, `ai_enabled`, `api`, `api_enabled`, `apps_enabled`, `users_read_raw` | `gate` |
@@ -338,6 +339,7 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 405 | `route.method_not_allowed` | This path does not answer that method. The Allow header lists the methods it does answer. |
 | 406 | `request.not_acceptable` | This route cannot answer in the format the Accept header asks for. It offers {offers}; send an Accept header that names one of them. |
 | 408 | `http.timeout` | The request did not arrive in time. Send it again. |
+| 409 | `admin.last_holder` | This would leave nobody who can give and take admin privileges (a person, not locked, with an admin password and a second factor). Give another person admin_grants_admin first; nothing was changed. |
 | 409 | `ai.not_available` | The AI helper is not available here. The status route says why. |
 | 409 | `approval.ai_off` | Agents are switched off for this person or this database. Nothing was run, and the approval waits until it expires. |
 | 409 | `approval.api_off` | API tokens are switched off for this person or this database. Nothing was run. |
@@ -400,6 +402,8 @@ answers it, with no sign-in), so it cannot drift from the server; each route's o
 | 413 | `record.too_large` | The record is larger than the limit. Store less in one record. |
 | 414 | `http.uri_too_long` | The request path and query are too long. Send a shorter one. |
 | 415 | `request.unsupported_media_type` | The body must be application/json. Send it with that Content-Type. |
+| 422 | `admin.privilege_unknown` | That is not an admin privilege. The problem names it; the privileges are users_admin, grants_admin, admin_grants_admin, settings_admin, keys_admin, audit_read, backup_make, backup_restore, db_create_drop, trust_admin, breakglass and agents_admin. |
+| 422 | `admin.service_user` | A service user never holds an admin privilege. Choose a person. |
 | 422 | `ai.invalid` | The AI request is not acceptable. Read the detail and correct it. |
 | 422 | `ai.standing_secret` | The standing text holds something shaped like a key, token or password. Take it out; the text was not saved. |
 | 422 | `approval.tampered` | The stored request does not match its signature: it was changed after it was made, and nothing was run. |
@@ -1790,6 +1794,8 @@ The table below is generated from the routing table that also serves the API and
 | `getGrant` | `GET /api/v1/system/users/{name}/grants/{db}` | read | the admin role, in admin mode (elevated); the database must exist | A user's stored grant in a database, with its defaults made explicit, and its ETag. |
 | `deleteGrant` | `DELETE /api/v1/system/users/{name}/grants/{db}` | delete | the admin role, in admin mode (elevated); the database must exist | Remove a user's grant in a database (No access). ?preview=true lists what goes, decrypt and os included, and writes nothing. |
 | `getUserRights` | `GET /api/v1/system/users/{name}/rights` | read | the admin role, in admin mode (elevated) | What a person holds in one database - the grant's own part and every named role, merged - and where each right came from. |
+| `getAdminPrivileges` | `GET /api/v1/system/users/{name}/admin-privileges` | read | the admin role, in admin mode (elevated) | The admin privileges a person holds (users_admin, grants_admin, admin_grants_admin, settings_admin, keys_admin, audit_read, backup_make, backup_restore, db_create_drop, trust_admin, breakglass, agents_admin), the preset the set equals (full_admin, operator, auditor, custom, none) and its ETag. |
+| `putAdminPrivileges` | `PUT /api/v1/system/users/{name}/admin-privileges` | update | the admin role, in admin mode (elevated) | Replace the whole set of admin privileges of a person ({"privileges": [...]}); If-Match is required. ?preview=true answers what would be gained and lost and stores nothing. Nobody gives themself a privilege they lack; the last usable holder of admin_grants_admin stays. |
 | `listRoles` | `GET /api/v1/system/roles` | read | the admin role, in admin mode (elevated) | The named roles every database may give: the three presets (read_only, read_write, developer) and the roles an administrator defined, each with its ETag. |
 | `createRole` | `POST /api/v1/system/roles` | create | the admin role, in admin mode (elevated) | Define a named role for every database: a level and the rights on named files. A role only adds rights; it never carries decrypt or os. |
 | `updateRole` | `PUT /api/v1/system/roles/{name}` | update | the admin role, in admin mode (elevated) | Replace a system role (If-Match required). ?preview=true lists the people reached and what each gains and loses, and writes nothing. A widening edit of a role in use needs confirm_name. |

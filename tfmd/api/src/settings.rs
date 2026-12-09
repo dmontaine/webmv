@@ -172,10 +172,82 @@ pub fn get_profile(ctx: &mut Ctx) -> ApiResult<Response> {
     Ok(Response::new(200).json(ctx.api.sys.profile_json().to_text()))
 }
 
+/// Settings that are not a matter of security either way (authz-b1 W4 amended): a change of one of these needs `settings_admin` alone
+/// even though its registry direction is `Neither`.  Every other setting the registry marks `Neither` is decided as a loosening.
+const NEUTRAL: &[&str] = &[
+    "table_count_cap", "health_sample", "health_window_days", "backup_drill_enabled", "backup_time", "formats.locale", "heavy_slots",
+    "http_workers", "http_wait_queue", "http_body_allowance", "query_held_cells", "time_zone",
+];
+
+/// The settings whose registry direction is `Neither` but whose one direction puts data at risk (C25 k): turning backups off,
+/// keeping fewer days, fewer backups or fewer changes, covering fewer databases.  The other direction is `settings_admin` alone.
+fn puts_data_at_risk(name: &str, old: &Value, new: &Value) -> Option<bool> {
+    let scope = |v: &Value| -> Option<std::collections::BTreeSet<String>> {
+        let t = v.to_text();
+        let t = t.trim();
+        if t == "all" {
+            None
+        } else {
+            Some(t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        }
+    };
+    match (name, old, new) {
+        ("backup_enabled", Value::Bool(_), Value::Bool(n)) => Some(!*n),
+        ("backup_keep_days" | "backup_keep_min" | "changes_keep", Value::Num(o), Value::Num(n)) => Some(n < o),
+        ("backup_scope", _, _) => Some(match (scope(old), scope(new)) {
+            (None, None) => false,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (Some(o), Some(n)) => o.iter().any(|x| !n.contains(x)),
+        }),
+        _ => None,
+    }
+}
+
+/// Settings that point WebMV's outward doors (authz-b1 W4): a change needs `admin_grants_admin` too, whichever way it goes.
+const LEAVING: &[&str] = &["cors_origins", "backup_offsite_folder", "helper_enabled", "helper_provider", "helper_allow_outside", "report_printers", "ai_egress_base", "public_url", "oauth_enabled"];
+
+/// W4: does changing `def` from `old` to `new` need `admin_grants_admin` as well as `settings_admin`?  A loosening, a data-leaving door,
+/// or a `Neither` setting the neutral list does not name.  No change needs nothing.
+fn needs_security_officer(def: &Def, old: &Value, new: &Value) -> bool {
+    if old == new {
+        return false;
+    }
+    if LEAVING.contains(&def.name) {
+        return true;
+    }
+    if let Some(risky) = puts_data_at_risk(def.name, old, new) {
+        return risky;
+    }
+    match def.direction(old, new) {
+        settings::Direction::Looser => true,
+        settings::Direction::Neither => !NEUTRAL.contains(&def.name),
+        settings::Direction::Tighter => false,
+    }
+}
+
+/// Audits each loosening (`admin.loosen`: setting, old, new) once the change is made.
+fn note_loosened(ctx: &Ctx, scope: &str, def: &Def, old: &Value, new: &Value, actor: &str) {
+    if needs_security_officer(def, old, new) {
+        let _ = ctx.api.sys.audit_note(actor, &ctx.client, journal::audit::Action::PermissionChange, journal::audit::Outcome::Success, scope, &auth::Note::new("admin.loosen", format!("{} changed to a looser or outward-facing value ({})", def.name, scope)).s("setting", def.name).s("scope", scope).s("old", &old.to_text()).s("new", &new.to_text()));
+    }
+}
+
 pub fn patch_system(ctx: &mut Ctx) -> ApiResult<Response> {
     let changes = parse_patch(ctx, Scope::System)?;
     let actor = actor_of(ctx.ident()?);
     let mut warnings: Vec<Json> = Vec::new();
+    // W4, W7: every privilege the body needs is decided before anything is written
+    let o = ctx.api.sys.system_overrides().map_err(ApiError::internal)?;
+    let mut loosened: Vec<(&'static Def, Value, Value)> = Vec::new();
+    for (def, v) in &changes {
+        let old = if def.is_by_profile() { ctx.api.sys.effective(def).value } else { o.value(def) };
+        let new = v.clone().unwrap_or_else(|| def.default_value());
+        if needs_security_officer(def, &old, &new) {
+            ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+            loosened.push((def, old, new));
+        }
+    }
     for (def, v) in changes {
         let bad = |m: String| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name));
         let changed = match v {
@@ -191,6 +263,9 @@ pub fn patch_system(ctx: &mut Ctx) -> ApiResult<Response> {
         }
     }
     // a pin of heavy_slots is followed at once (the machine is read again every few seconds besides)
+    for (def, old, new) in &loosened {
+        note_loosened(ctx, "system", def, old, new, &actor);
+    }
     ctx.api.refresh_capacity();
     Ok(Response::new(200).json(system_body(ctx, warnings)?))
 }
@@ -203,9 +278,22 @@ pub fn patch_db(ctx: &mut Ctx) -> ApiResult<Response> {
     let changes = parse_patch(ctx, Scope::Database)?;
     let actor = actor_of(ctx.ident()?);
     let db = ctx.param("db").to_string();
+    let o = ctx.api.sys.db_overrides(&db).map_err(ApiError::internal)?;
+    let mut loosened: Vec<(&'static Def, Value, Value)> = Vec::new();
+    for (def, v) in &changes {
+        let old = o.value(def);
+        let new = v.clone().expect("null is taken for a system setting only");
+        if needs_security_officer(def, &old, &new) {
+            ctx.ident()?.require_privilege(auth::AdminNeed::One(auth::AdminPrivilege::AdminGrantsAdmin), "")?;
+            loosened.push((def, old, new));
+        }
+    }
     for (def, v) in changes {
         let v = v.expect("null is taken for a system setting only");
         ctx.api.sys.set_db_setting_value(&db, def.name, v, &actor, &ctx.client).map_err(|m| ApiError::new(422, "settings.invalid", sentence(m)).with("setting", jx::s(def.name)))?;
+    }
+    for (def, old, new) in &loosened {
+        note_loosened(ctx, &db, def, old, new, &actor);
     }
     Ok(Response::new(200).json(db_body(ctx)?))
 }

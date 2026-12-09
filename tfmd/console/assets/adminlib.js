@@ -159,6 +159,45 @@ export function userPlan(kind, u) {
   return plan(t(`${base}.title`, { name }), lines, method, `/system/users/${enc(name)}`, body(), t(`${base}.confirm`), typed ? name : null);
 }
 
+/** The twelve admin privileges, in the order the page lists them (their names are the API's). */
+export const ADMIN_PRIVILEGES = ['users_admin', 'grants_admin', 'admin_grants_admin', 'settings_admin', 'keys_admin', 'audit_read', 'backup_make', 'backup_restore', 'db_create_drop', 'trust_admin', 'breakglass', 'agents_admin'];
+
+/** The presets: names only, never stored; a set is shown as its preset, else "custom", or "none" when empty. */
+const PRESETS = { full_admin: ADMIN_PRIVILEGES, operator: ['backup_make'], auditor: ['audit_read'] };
+
+export function privilegePreset(set) {
+  const have = new Set(set || []);
+  if (have.size === 0) return 'none';
+  for (const [name, list] of Object.entries(PRESETS)) if (list.length === have.size && list.every((p) => have.has(p))) return name;
+  return 'custom';
+}
+
+/** The privileges a preset stands for ([] for an unknown name). */
+export function presetPrivileges(name) {
+  return [...(PRESETS[name] || [])];
+}
+
+/**
+ * The plan of setting a person's admin privileges (PUT /system/users/NAME/admin-privileges).  The sentences say what is gained and
+ * lost, from the server's preview when there is one, and name the refusal the server foresaw (the last holder).  The name is typed
+ * when the person gains the privilege that gives privileges, or a privilege the others cannot undo.
+ */
+export function privilegesPlan({ user, before, after, preview, etag }) {
+  const gained = after.filter((p) => !before.includes(p));
+  const lost = before.filter((p) => !after.includes(p));
+  const lines = [t('admin.plan.privileges.preset', { name: user, preset: t(`admin.preset.${privilegePreset(after)}`) })];
+  if (gained.length) lines.push(t('admin.plan.privileges.gained', { names: gained.join(', ') }));
+  if (lost.length) lines.push(t('admin.plan.privileges.lost', { names: lost.join(', ') }));
+  if (!gained.length && !lost.length) lines.push(t('admin.plan.privileges.same'));
+  if (gained.includes('admin_grants_admin')) lines.push(t('admin.plan.privileges.delegate'));
+  if (gained.includes('breakglass')) lines.push(t('admin.plan.privileges.breakglass'));
+  if (preview && preview.would_refuse) lines.push(t('admin.plan.privileges.refuse', { code: preview.would_refuse }));
+  const p = plan(t('admin.plan.privileges.title', { name: user }), lines, 'PUT', `/system/users/${enc(user)}/admin-privileges`, { privileges: after }, t('admin.plan.privileges.confirm'),
+    gained.includes('admin_grants_admin') || gained.includes('breakglass') || (after.length === 0 && before.length > 0) ? user : null);
+  p.headers = etag ? { 'If-Match': etag } : null;
+  return p;
+}
+
 /** The plan of adding a person. A person with the admin role asks for the name to be typed. */
 export function createUserPlan({ name, display, admin }) {
   const body = { name };

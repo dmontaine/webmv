@@ -161,6 +161,67 @@ fn keyword(t: Option<&Tok>, kw: &str) -> Result<(), SayError> {
 }
 
 /// Parses one sentence.
+/// An admin-privilege sentence (authz-b1 B12): `grant admin PRIV[, PRIV...] to NAME`, `revoke admin PRIV[, PRIV...] from NAME`,
+/// `grant full_admin to NAME`, `revoke operator from NAME` (a preset by name stands for its privileges).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminStmt {
+    pub grant: bool,
+    /// The privilege names, as written (a preset is expanded by the caller: it is named here as `preset`).
+    pub names: Vec<String>,
+    pub preset: Option<String>,
+    pub user: String,
+}
+
+/// Some sentence of the admin forms, None when the sentence is another form (a rights sentence).  A sentence that starts like an admin
+/// one and is not well formed is an error naming the word.
+pub fn parse_admin(s: &str) -> Result<Option<AdminStmt>, SayError> {
+    let toks = lex(s)?;
+    let grant = match toks.first() {
+        Some(t) if t.is("grant") => true,
+        Some(t) if t.is("revoke") => false,
+        _ => return Ok(None),
+    };
+    let second = match toks.get(1) {
+        Some(t) => t,
+        None => return Ok(None),
+    };
+    let preset = ["full_admin", "operator", "auditor"].into_iter().find(|p| second.is(p));
+    if !second.is("admin") && preset.is_none() {
+        return Ok(None);
+    }
+    let join = if grant { "to" } else { "from" };
+    let mut i = 2;
+    let mut names = Vec::new();
+    if preset.is_none() {
+        let mut expect_word = true;
+        while i < toks.len() && !toks[i].is(join) {
+            match (&toks[i], expect_word) {
+                (Tok::Comma, false) => expect_word = true,
+                (Tok::Word(w), true) => {
+                    names.push(w.to_ascii_lowercase());
+                    expect_word = false;
+                }
+                (t, _) => return unknown(t),
+            }
+            i += 1;
+        }
+        if names.is_empty() || expect_word {
+            return Err(SayError::Unknown(join.into()));
+        }
+    }
+    keyword(toks.get(i), join)?;
+    i += 1;
+    let user = match toks.get(i) {
+        Some(Tok::Word(w)) | Some(Tok::Quoted(w)) => w.clone(),
+        Some(t) => return unknown(t),
+        None => return Err(SayError::Unknown("(a person)".into())),
+    };
+    if let Some(t) = toks.get(i + 1) {
+        return unknown(t);
+    }
+    Ok(Some(AdminStmt { grant, names, preset: preset.map(str::to_string), user }))
+}
+
 pub fn parse(s: &str) -> Result<Stmt, SayError> {
     let toks = lex(s)?;
     let mut i = 0;
